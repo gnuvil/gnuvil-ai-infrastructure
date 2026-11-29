@@ -778,8 +778,9 @@ class WebTests(unittest.TestCase):
     def test_dashboard_shows_external_gpu_container_without_controls(self):
         self.data["external_gpu"] = {"containers": [{"name": "sage-test", "processes": 1}], "unknown_processes": 0}
         response = self.client.get("/", headers=self.headers)
-        self.assertIn("등록되지 않은 GPU 사용", response.text)
+        self.assertIn("등록되지 않은 컨테이너 · GPU", response.text)
         self.assertIn("sage-test", response.text)
+        self.assertLess(response.text.index('id="services"'), response.text.index("sage-test"))
         self.assertNotIn('hx-post="/services/sage-test/', response.text)
 
     def test_dashboard_shows_resource_usage_bars_and_percentages(self):
