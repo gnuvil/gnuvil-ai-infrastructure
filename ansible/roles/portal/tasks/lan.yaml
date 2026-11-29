@@ -6,6 +6,14 @@
       - portal_lan_address != '0.0.0.0'
     fail_msg: Set portal_lan_address to this VM's LAN IPv4 address.
 
+- name: Require an HTTPS public origin included in the allowed hosts
+  ansible.builtin.assert:
+    that:
+      - portal_public_origin is match('^https://[^/]+$')
+      - (portal_public_origin | urlsplit('hostname')) in portal_allowed_hosts
+      - "'*' not in portal_allowed_hosts"
+    fail_msg: Set portal_public_origin to an HTTPS origin and include its host in portal_allowed_hosts without wildcards.
+
 - name: Initialize root-only proxy credentials and a local TLS certificate
   ansible.builtin.command:
     argv:
@@ -18,15 +26,15 @@
     creates: /etc/gnuvil-ai/proxy-token.conf
   no_log: true
 
-- name: Read the existing service catalog before setting the LAN origin
+- name: Read the existing service catalog before setting the public origin
   ansible.builtin.slurp:
     src: "{{ ai_project_root }}/configs/portal.yaml"
   register: portal_catalog
 
-- name: Set the HTTPS origin while preserving registered services
+- name: Set the public origin and allowed hosts while preserving registered services
   ansible.builtin.copy:
     dest: "{{ ai_project_root }}/configs/portal.yaml"
-    content: "{{ (portal_catalog.content | b64decode | from_yaml) | combine({'public_origin': 'https://' ~ portal_public_hostname, 'allowed_hosts': [portal_public_hostname, portal_lan_address, 'localhost', '127.0.0.1']}) | to_nice_yaml }}"
+    content: "{{ (portal_catalog.content | b64decode | from_yaml) | combine({'public_origin': portal_public_origin, 'allowed_hosts': portal_allowed_hosts}) | to_nice_yaml }}"
     owner: root
     group: root
     mode: "0644"

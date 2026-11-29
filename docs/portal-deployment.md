@@ -51,7 +51,9 @@ sudo make portal-up
 sudo make portal-access-up
 ```
 
-LAN 설정은 opt-in이다. `portal_public_hostname`의 기본값은 `ai.gnuvil.org`다. 위 Ansible 변수로 정식 HTTPS origin과 허용 호스트를 설정하며 서비스 카드는 보존한다. `portal-access.py`는 기존 토큰 snippet 또는 인증서가 있으면 덮어쓰지 않는다. 기존 키와 토큰을 보존하므로 원래 파일을 지우고 다시 초기화하는 방식으로 일상 업데이트하지 않는다.
+LAN 설정은 opt-in이다. `portal_lan_address`는 내부 바인딩 주소이며, 공개 주소는 `portal_public_origin` (기본값 `https://ai.gnuvil.org`)과 `portal_allowed_hosts`로 독립적으로 지정한다. 허용 호스트에 공개 origin의 호스트명이 포함되어야 한다. Ansible은 서비스 카드를 보존한다. `portal-access.py`는 기존 토큰 snippet 또는 인증서가 있으면 덮어쓰지 않는다. 기존 키와 토큰을 보존하므로 원래 파일을 지우고 다시 초기화하는 방식으로 일상 업데이트하지 않는다.
+
+Origin 또는 허용 호스트가 변경되면 Portal 프로세스가 설정을 다시 읽도록 운영자가 Portal 컨테이너를 재생성해야 한다. 파일 bind mount는 원자적 파일 교체 후 이전 파일을 계속 가리킬 수 있으므로 단순 프로세스 재시작만으로 갱신된다고 가정하지 않는다. 적용 전에 인증 프록시 설정과 기존 컨테이너 상태를 확인한다.
 
 인증서 교체 시 동일 IP SAN과 새 키·인증서 일치를 확인하고, 컨테이너 UID/GID가 파일을 읽을 수 있게 root:10001/0440을 유지한다. 비밀 파일이나 nginx 설정을 원자적으로 교체한 후에는 파일 bind mount를 새로 연결하기 위해 Proxy만 재생성한다.
 

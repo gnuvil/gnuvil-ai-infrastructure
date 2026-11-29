@@ -548,7 +548,7 @@ class StaticStreamingTests(unittest.TestCase):
 
 class WebTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(web.app, base_url="http://localhost:8080")
+        self.client = TestClient(web.app, base_url=web.SETTINGS["public_origin"])
         self.addCleanup(self.client.close)
         web._cache, web._cache_until = None, 0
         # Fresh locks per isolated TestClient event loop.
@@ -567,7 +567,7 @@ class WebTests(unittest.TestCase):
 
     def csrf_headers(self):
         self.client.get("/", headers=self.headers)
-        return {**self.headers, "Origin": "http://localhost:8080", "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        return {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
 
     def test_unauthenticated_rejected_but_liveness_works(self):
         self.assertEqual(self.client.get("/").status_code, 403)
