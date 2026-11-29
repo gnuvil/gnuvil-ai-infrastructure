@@ -67,7 +67,7 @@
 .service-facts dd{margin:4px 0 0;font-size:.9rem;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
 .recent-control{margin:0 0 14px;color:var(--muted);font-size:.75rem;line-height:1.5;overflow-wrap:anywhere}
 .recent-control span{margin-right:4px}
-.service-activity{padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
+.service-activity{margin-top:auto;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
 .activity-heading{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}
 .activity-heading strong{font-size:.8125rem;line-height:1.4}
 .activity-heading>span{color:var(--muted);font-size:.72rem;text-align:right;line-height:1.4}
@@ -80,6 +80,7 @@
 .activity-idle-dot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--muted)}
 .service-card .service-reason{min-height:0;margin:12px 0 0;line-height:1.5}
 .service-card .card-actions{padding-top:18px}
+.service-activity~.card-actions{margin-top:0}
 .card-actions .button{padding-inline:8px;word-break:keep-all}
 
 .status-meta{display:flex;flex-direction:column;align-items:flex-end;gap:2px}.collected-at{font-size:.8125rem;color:var(--muted)}@media(max-width:620px){.status-meta{max-width:72%;text-align:right}.collected-at time{display:inline-block}}
