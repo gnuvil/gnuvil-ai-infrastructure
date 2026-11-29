@@ -22,7 +22,7 @@ services:
     description: 채팅형 이미지·영상 생성 · ComfyUI와 함께 켜지고 꺼집니다
     category: 이미지 생성
     icon: image
-    url: null
+    url: https://ai-studio.gnuvil.org
     gpu_service: comfyui
   llamacpp:
     name: llama.cpp
