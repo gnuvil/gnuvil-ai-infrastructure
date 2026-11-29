@@ -1,8 +1,7 @@
 ---
 title: Gnuvil AI Lab
-# Set the real HTTPS origin/host before exposing the portal through an authenticated proxy.
-public_origin: http://localhost:8080
-allowed_hosts: [localhost, 127.0.0.1]
+public_origin: https://ai.gnuvil.org
+allowed_hosts: [ai.gnuvil.org, localhost, 127.0.0.1]
 services:
   gpu-smoke:
     name: GPU 동작 확인
@@ -23,7 +22,7 @@ services:
     description: 채팅형 이미지·영상 생성 · ComfyUI와 함께 켜지고 꺼집니다
     category: 이미지 생성
     icon: image
-    url: http://192.168.50.14:8190
+    url: null
     gpu_service: comfyui
   llamacpp:
     name: llama.cpp

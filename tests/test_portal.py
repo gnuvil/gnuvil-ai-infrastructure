@@ -81,6 +81,16 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_portal(self.portal, self.policy)
 
+    def test_studio_is_loopback_only_and_has_a_lifecycle_probe(self):
+        studio = load_yaml(ROOT / "services/studio/compose.yaml")["services"]["studio"]
+        self.assertEqual(studio["ports"], ["127.0.0.1:8190:8000"])
+        self.assertIsNone(self.portal["services"]["studio"]["url"])
+        self.assertEqual(service_spec("comfyui", self.policy["services"]["comfyui"])["companion_probe_sockets"],
+                         ["/run/gnuvil-studio/lifecycle.sock"])
+    def test_two_cards_can_control_one_registered_gpu_group(self):
+        self.portal["services"]["second-card"] = dict(self.portal["services"]["comfyui"])
+        validate_portal(self.portal, self.policy)
+
     def test_cpu_cannot_control_gpu_or_portal(self):
         for name in ("gpu-smoke", "portal"):
             self.portal["services"]["cpu"] = {"name": "CPU", "description": "Test", "category": "cpu", "icon": "chip", "cpu_service": {"service": name}}
@@ -164,6 +174,26 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 runtime.drain_services([self.spec, self.spec])
             self.assertEqual([call.args[1] for call in probe.call_args_list], ["drain", "drain", "resume", "resume"])
+
+    def test_companion_drains_first_and_resumes_if_main_is_busy(self):
+        self.spec["companion_probe_sockets"] = ["/run/gnuvil-studio/lifecycle.sock"]
+        ready = {"ready": True, "busy": False, "drained": True}
+        busy = {"ready": True, "busy": True, "drained": False}
+        with patch.object(runtime, "probe", side_effect=[ready, busy, {}, {}]) as probe:
+            with self.assertRaises(runtime.ControlRefused):
+                runtime.drain_services([self.spec])
+            self.assertEqual(probe.call_args_list[0].args[0]["probe_socket"], "/run/gnuvil-studio/lifecycle.sock")
+            self.assertEqual([c.args[1] for c in probe.call_args_list], ["drain", "drain", "resume", "resume"])
+
+    def test_companion_busy_prevents_stop(self):
+        self.spec["companion_probe_sockets"] = ["/run/gnuvil-studio/lifecycle.sock"]
+        busy = {"ready": True, "busy": True, "drained": False}
+        idle = {"ready": True, "busy": False, "drained": False}
+        with patch.object(runtime, "probe", side_effect=[busy, idle]):
+            state = runtime.container_state(Mock(return_value=json.dumps({"Status": "running", "Health": {"Status": "healthy"}})),
+                                            ("docker",), "test", self.spec, Mock(return_value=["id"]))
+        self.assertEqual(state["state"], "busy")
+        self.assertFalse(state["can_stop"])
 
     def test_idle_shutdown_rechecks_activity_after_draining(self):
         for idle_seconds in (None, True, 0, 14399, 14400):
@@ -552,7 +582,7 @@ class StaticStreamingTests(unittest.TestCase):
 
 class WebTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(web.app, base_url="http://localhost:8080")
+        self.client = TestClient(web.app, base_url=web.SETTINGS["public_origin"])
         self.addCleanup(self.client.close)
         web._cache, web._cache_until = None, 0
         # Fresh locks per isolated TestClient event loop.
@@ -571,7 +601,7 @@ class WebTests(unittest.TestCase):
 
     def csrf_headers(self):
         self.client.get("/", headers=self.headers)
-        return {**self.headers, "Origin": "http://localhost:8080", "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        return {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
 
     def test_unauthenticated_rejected_but_liveness_works(self):
         self.assertEqual(self.client.get("/").status_code, 403)

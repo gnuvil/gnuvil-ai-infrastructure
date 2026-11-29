@@ -26,13 +26,13 @@ services:
       LOCAL_AI_IDLE_FREE_SECONDS: "0"
     ports:
       - "127.0.0.1:8190:8000"
-      - "192.168.50.14:8190:8000"
     volumes:
       - /srv/ai-data/state/studio:/data/state
       - /srv/ai-data/outputs/studio:/data/outputs
       # LoRA metadata (read-only); ComfyUI outputs are writable so the gallery can delete them
       - /srv/ai-data/models/comfyui/loras:/models/loras:ro
       - /srv/ai-data/outputs/comfyui:/comfyui-output
+      - /run/gnuvil-studio:/run/gnuvil-studio
     pull_policy: never
     restart: "no"
     read_only: true

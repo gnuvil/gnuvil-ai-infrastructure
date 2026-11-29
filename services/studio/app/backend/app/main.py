@@ -4,10 +4,11 @@ from fastapi.staticfiles import StaticFiles
 
 from app.core.config import CORS_ORIGINS, FRONTEND_DIST, OUTPUTS_DIR, UPLOADS_DIR
 from app.services.db import init_db
-from app.services import output_files, queue_service
+from app.services import lifecycle, output_files, queue_service
 from app.api import generate, models, img2img, inpaint, queue, controlnet, ipadapter, video, characters, qwen, monitor, gallery
 
 app = FastAPI(title="Local Image AI Studio")
+app.add_middleware(lifecycle.AdmissionMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -24,6 +25,13 @@ async def on_startup():
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     output_files.reconcile_outputs()
     queue_service.start_worker()
+    app.state.lifecycle_runner = await lifecycle.start_control()
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    await app.state.lifecycle_runner.cleanup()
+    lifecycle.SOCKET.unlink(missing_ok=True)
 
 
 # StaticFiles checks the folders at import time, so create them before mounting (fresh server volumes).

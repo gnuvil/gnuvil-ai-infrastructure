@@ -48,7 +48,7 @@ make validate test PYTHON=services/portal/.venv/bin/python
 
 AI VM 운영 명령은 `sudo make portal-build`, `portal-up`, `portal-down`, `portal-logs`다. 실제 실행 전에 [포털 설치·인증·서비스 등록·장애 대응](docs/portal.md)을 따른다.
 
-실제 AI VM 배포 주소와 인증서·공용 암호 조회, 운영 명령은 [배포 기록](docs/portal-deployment.md)에 있다.
+실제 AI VM 배포 주소와 인증서, 운영 명령은 [배포 기록](docs/portal-deployment.md)에 있다.
 
 ## 운영 문서
 

@@ -22,7 +22,7 @@ help:
 		'sudo make portal-up                Start the portal (authenticated proxy required)' \
 		'sudo make portal-down              Stop only the portal' \
 		'sudo make portal-logs              Read portal logs' \
-		'sudo make portal-access-pull        Fetch the pinned LAN auth proxy' \
+		'sudo make portal-access-pull        Fetch the pinned LAN HTTPS proxy' \
 		'sudo make portal-access-up          Start the optional HTTPS LAN proxy' \
 		'sudo make portal-access-down        Stop only the LAN proxy'
 

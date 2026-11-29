@@ -28,6 +28,7 @@ for path in sorted(yaml_paths):
         list(yaml.load_all(stream, Loader=UniqueKeyLoader))
 python_paths = [path for folder in ("scripts", "services/portal", "services/comfyui/gnuvil_lifecycle", "services/llamacpp", "tests")
                 for path in (root / folder).glob("*.py")]
+python_paths.extend((root / "services/studio/app/backend/app").rglob("*.py"))
 for path in sorted(python_paths):
     ast.parse(path.read_text(), filename=str(path))
 print(f"PASS: {len(yaml_paths)} YAML files and Python script syntax")
@@ -75,10 +76,10 @@ if docker:
         address = ipaddress.ip_address(ports[0].get("host_ip", "0.0.0.0"))
         if not address.is_private or address.is_unspecified:
             raise ValueError("LAN proxy must bind an explicit private/loopback address")
-        expected_mounts = {"/etc/nginx/nginx.conf", "/etc/nginx/portal-token.conf", "/etc/nginx/portal.htpasswd",
+        expected_mounts = {"/etc/nginx/nginx.conf", "/etc/nginx/portal-token.conf",
                            "/etc/nginx/portal.crt", "/etc/nginx/portal.key"}
         mounts = proxy.get("volumes", [])
-        if {mount["target"] for mount in mounts} != expected_mounts or len(mounts) != 5 or any(not mount.get("read_only") for mount in mounts):
+        if {mount["target"] for mount in mounts} != expected_mounts or len(mounts) != 4 or any(not mount.get("read_only") for mount in mounts):
             raise ValueError("LAN proxy may only mount its read-only configuration and credentials")
     print("PASS: Compose include, portal/proxy isolation, default profiles and GPU policy")
 else:
