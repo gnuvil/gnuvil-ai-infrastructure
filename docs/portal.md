@@ -4,7 +4,7 @@
 
 포털에는 `gpu-smoke`, ComfyUI, llama.cpp를 표시한다. ComfyUI와 llama.cpp는 Health Check 또는 `ready_url`로 준비 상태를 확인하고, 전용 Unix 소켓으로 작업 상태와 안전한 종료 가능 여부를 확인한다.
 
-실제 VM의 LAN 공용 암호·TLS 배포는 [배포 기록](portal-deployment.md)을 따른다. `portal_lan_enabled=true`, `portal_lan_address`로 선택적으로 활성화한다.
+실제 VM의 LAN TLS 배포는 [배포 기록](portal-deployment.md)을 따른다. `portal_lan_enabled=true`, `portal_lan_address`로 선택적으로 활성화한다.
 
 ## 구조와 수정 위치
 
@@ -67,12 +67,10 @@ Controller를 시작하기 전 root 소유권 검사에 실패하면 자동으�
 
 운영자는 충분한 무작위 토큰을 생성해 `PORTAL_PROXY_TOKEN`에 넣고, **인증을 통과한 요청에만** Proxy가 `X-Portal-Token` 헤더를 덮어써 전달하도록 한다. 32자 미만 토큰은 거부한다. 이 토큰은 사용자의 비밀번호나 API 키가 아닌 Proxy→포털 경로 확인용 비밀이다. 브라우저에 전달하거나 저장소에 기록하지 않는다. 명령줄 인자로 토큰을 넘기지 않는다.
 
-동아리 인증이 이미 있으면 해당 Proxy 인증을 재사용한다. 아직 없다면 초기에는 Proxy의 HTTP Basic 인증을 이용할 수 있다. 아래 예시는 nginx의 **이미 TLS가 설정된 서버 블록 내부**에 넣는 참고 구성이다. htpasswd 생성·계정/공유 암호 정책과 인증 인프라 선택은 운영자가 결정한다.
+앞단 인증을 사용하고 인증되지 않은 요청이 이 프록시에 직접 도달하지 않도록 네트워크 접근을 제한한다. 아래는 nginx의 **이미 TLS가 설정된 서버 블록 내부**에 넣는 참고 구성이다.
 
 ```nginx
 location / {
-    auth_basic "Gnuvil AI Lab";
-    auth_basic_user_file /etc/nginx/gnuvil-ai.htpasswd;
     # Root-only snippet containing: proxy_set_header X-Portal-Token "<same token>";
     include /etc/nginx/snippets/gnuvil-ai-proxy-token.conf;
     proxy_set_header Host $host;
@@ -83,7 +81,7 @@ location / {
 }
 ```
 
-기존 SSO의 `auth_request`로 대체해도 되지만 인증 실패 요청이 upstream에 도달하지 않아야 한다. 클라이언트가 보낸 `X-Portal-Token`을 그대로 전달하지 않는다. 인증되지 않은 별도 location이 같은 upstream으로 우회하지 않게 한다. 포털은 전달된 사용자 이름을 권한 근거로 사용하지 않고 사용자별 정보를 저장하지 않는다.
+앞단 인증에 실패한 요청이 이 Proxy에 도달하지 않아야 한다. 클라이언트가 보낸 `X-Portal-Token`을 그대로 전달하지 않는다. 인증되지 않은 별도 location이 같은 upstream으로 우회하지 않게 한다. 포털은 전달된 사용자 이름을 권한 근거로 사용하지 않고 사용자별 정보를 저장하지 않는다.
 
 변경 요청은 POST이며 정확한 Origin, SameSite 쿠키와 CSRF 토큰을 검증한다. Host 허용 목록(컨테이너 생존 검사에 필요한 `127.0.0.1`은 항상 허용), CSP, 템플릿 escaping을 적용하고 외부 서비스 링크는 HTTP(S)만 허용한다. 기본 localhost origin은 개발용이며 외부 공개 전에 HTTPS로 바꾼다.
 

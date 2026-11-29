@@ -5,15 +5,8 @@
 ## 접속
 
 - 포털: **https://192.168.50.14**
-- LAN Proxy 공용 사용자 이름: `lab`
-- 공용 암호: VM의 root 전용 `/etc/gnuvil-ai/portal-access.json`에서 조회한다. 저장소·빌드 입력·이 문서에는 저장하지 않는다.
-- 기존 ComfyUI: http://192.168.50.14:8188 — 기존 공개 방식 그대로다. 포털의 공용 암호가 ComfyUI 자체 인증까지 제공하지는 않는다.
-
-운영자는 다음 명령으로 로그인 정보를 확인하고 승인된 동아리원에게 전달한다.
-
-```bash
-ssh gnuvil@192.168.50.14 'sudo cat /etc/gnuvil-ai/portal-access.json'
-```
+- 인증은 앞단에서 처리한다. 포털 Proxy 자체에는 Basic Auth가 없다.
+- 기존 ComfyUI: http://192.168.50.14:8188 — 기존 공개 방식 그대로다.
 
 도메인이 없어 IP용 자체 서명 TLS 인증서를 사용한다. 사용자 기기에서 인증서를 신뢰하도록 등록해야 브라우저 인증서 오류 없이 접속할 수 있다. 기기의 신뢰 목록은 자동으로 변경하지 않았다. 공개 인증서는 VM의 `/etc/gnuvil-ai/portal.crt`이며 개인 키는 `/etc/gnuvil-ai/portal.key`에만 있다. 인증서 만료는 **2027-11-26 09:23:32 KST**다. 도메인과 공인 인증서가 준비되면 교체한다.
 
@@ -32,9 +25,9 @@ D8:E0:FE:EF:B2:E5:CD:49:D2:63:27:BC:7E:43:89:2E:FD:18:6B:91:18:23:80:EF:8E:DC:A9
 | `gnuvil-ai-controller.service` | 호스트 systemd, 제한된 Unix 소켓 API | `/run/gnuvil-ai/controller.sock` |
 | 기존 ComfyUI | 기존 Docker 컨테이너 유지 | 기존 8188 포트 유지 |
 
-포털과 Proxy에는 GPU·Docker 소켓·privileged 권한이 없다. Proxy는 모든 경로에서 공용 암호를 확인한 뒤 포털용 비밀 헤더를 덮어쓴다. 포털은 비밀 헤더 없는 직접 접근을 거부한다. nginx의 임시 경로는 모두 `/tmp` tmpfs로 지정한다. [nginx Basic Auth 공식 문서](https://nginx.org/en/docs/http/ngx_http_auth_basic_module.html) · [nginx HTTPS 공식 문서](https://nginx.org/en/docs/http/configuring_https_servers.html)
+포털과 Proxy에는 GPU·Docker 소켓·privileged 권한이 없다. Proxy는 포털용 비밀 헤더를 덮어쓴다. 인증은 앞단에서 처리하므로 인증되지 않은 클라이언트가 Proxy에 직접 접근하지 않도록 네트워크를 제한해야 한다. 포털은 비밀 헤더 없는 직접 접근을 거부한다. nginx의 임시 경로는 모두 `/tmp` tmpfs로 지정한다. [nginx HTTPS 공식 문서](https://nginx.org/en/docs/http/configuring_https_servers.html)
 
-Proxy는 `portal-access` Profile에만 포함되며 기본 Profile에는 포털만 있다. LAN 주소·토큰·소켓 GID는 root 전용 `/etc/gnuvil-ai/portal.env`에 있다. 사용자 이름·암호, htpasswd, 토큰 snippet과 개인 키는 모두 저장소 밖에서 생성했다.
+Proxy는 `portal-access` Profile에만 포함되며 기본 Profile에는 포털만 있다. LAN 주소·토큰·소켓 GID는 root 전용 `/etc/gnuvil-ai/portal.env`에 있다. 토큰 snippet과 개인 키는 저장소 밖에서 생성한다.
 
 ComfyUI 준비 상태는 Compose Health Check와 `ready_url: http://127.0.0.1:8188/system_stats`로 확인한다. 현재 Compose 구성은 저장소의 종료 제어 확장을 읽기 전용으로 연결한다. 확장이 등록된 컨테이너에서는 포털이 전용 Unix 소켓을 통해 작업 상태를 확인하고, 실행·대기 작업이 모두 없을 때 종료 버튼을 활성화한다. 기존 이미지로 실행하며, 확장이 연결된 새 컨테이너가 필요하다.
 
@@ -57,9 +50,9 @@ sudo make portal-up
 sudo make portal-access-up
 ```
 
-LAN 설정은 opt-in이다. 위 Ansible 변수로 실제 origin과 허용 호스트를 설정하며 서비스 카드는 보존한다. `portal-access.py`는 비밀 파일이 이미 있으면 새로 만들지 않는다. 공용 암호와 키를 보존하므로 원래 파일을 지우고 다시 초기화하는 방식으로 일상 업데이트하지 않는다.
+LAN 설정은 opt-in이다. 위 Ansible 변수로 실제 origin과 허용 호스트를 설정하며 서비스 카드는 보존한다. `portal-access.py`는 기존 토큰 snippet 또는 인증서가 있으면 덮어쓰지 않는다. 기존 키와 토큰을 보존하므로 원래 파일을 지우고 다시 초기화하는 방식으로 일상 업데이트하지 않는다.
 
-인증서 교체 시 동일 IP SAN과 새 키·인증서 일치를 확인하고, 컨테이너 UID/GID가 파일을 읽을 수 있게 root:10001/0440을 유지한다. 공용 암호 변경 시 htpasswd와 운영자용 JSON을 함께 갱신한다. 비밀 파일이나 nginx 설정을 원자적으로 교체한 후에는 파일 bind mount를 새로 연결하기 위해 Proxy만 재생성한다.
+인증서 교체 시 동일 IP SAN과 새 키·인증서 일치를 확인하고, 컨테이너 UID/GID가 파일을 읽을 수 있게 root:10001/0440을 유지한다. 비밀 파일이나 nginx 설정을 원자적으로 교체한 후에는 파일 bind mount를 새로 연결하기 위해 Proxy만 재생성한다.
 
 ```bash
 cd /opt/gnuvil-ai
@@ -69,17 +62,21 @@ sudo docker compose --env-file /etc/gnuvil-ai/portal.env --profile portal-access
 
 ## 실제 확인 결과
 
+2026-11-29에는 Proxy의 Basic Auth를 제거하고 Proxy만 재생성했다. VM에서 암호 없이 `https://192.168.50.14/`에 요청해 HTTP 200을 확인했다. LAN 443에 직접 접근할 수 있으므로 앞단 인증을 우회하지 못하도록 네트워크에서 접근을 제한해야 한다.
+
+다음은 2026-11-26 최초 배포 당시의 확인 결과다.
+
 - 기존 ComfyUI 컨테이너 ID `4336ea9c7942`와 시작 시각이 유지되었다. 재시작·추론·모델 로딩/언로딩은 수행하지 않았다.
 - 대상 Ivy Bridge VM에서 포털 이미지를 빌드하고 CPython 3.12.16·잠금 Python 의존성으로 컨테이너를 실행했다.
 - 포털·Proxy Health Check 정상, Controller active 상태를 확인했다.
 - 실제 V100 모델·GPU 사용량·온도·소비 전력, CPU·RAM, ComfyUI ready 상태를 Unix 소켓과 HTTPS 화면에서 확인했다.
-- LAN 개발 머신에서 인증서를 검증한 HTTPS 요청이 401로 거부됨을 확인했다. 암호 없는 요청과 잘못된 암호는 거부되고, 올바른 공용 암호는 화면·정적 리소스·상태 영역에 HTTP 200을 반환했다.
+- 당시 배포에서는 LAN 개발 머신에서 Basic Auth의 401 거부와 올바른 암호의 HTTP 200 응답을 확인했다. 이후 Basic Auth는 제거되었다.
 - 포털 직접 접근은 403, CSRF 없는 변경 요청은 403이었다. 실제 인증·CSRF를 통과한 ComfyUI 중복 시작은 접수되었고 기존 컨테이너를 재생성하지 않았다.
 - 적용 후 같은 Ansible Role의 `--check --diff` 결과는 `changed=0`, 실패 0이었다.
 - 로컬 단위·Unix 소켓 테스트 **50개 성공**, 최종 실행에서 skip 없음. VM에서 YAML 21개·Compose·Ansible syntax check가 성공했다. `ansible-lint`는 설치되지 않아 생략했다.
 - 측정 시점 포털 메모리는 약 42 MiB, nginx Proxy는 약 3 MiB였다. 접속자·작업량에 따라 달라진다.
 
-실제 CUDA 진단 job 실행, ComfyUI 종료·GPU 전환, 추론 결과, VM 재부팅 후 복구는 이번 배포에서 시험하지 않았다. 기존 작업을 유지하기 위해 GPU 수명 주기를 변경하는 검증은 생략했다. 브라우저의 인증서 신뢰 설정과 공용 암호 입력은 사용자 기기에서 마무리한다.
+실제 CUDA 진단 job 실행, ComfyUI 종료·GPU 전환, 추론 결과, VM 재부팅 후 복구는 이번 배포에서 시험하지 않았다. 기존 작업을 유지하기 위해 GPU 수명 주기를 변경하는 검증은 생략했다. 브라우저의 인증서 신뢰 설정은 사용자 기기에서 마무리한다.
 
 ## 조회 및 포털만 내리기
 
@@ -95,7 +92,7 @@ sudo make portal-access-down portal-down
 sudo systemctl disable --now gnuvil-ai-controller
 ```
 
-`docker compose down`으로 프로젝트 전체를 내리지 않는다. 기존 AI 서비스를 유지하려면 서비스명을 지정한 명령만 사용한다. 운영 코드는 GitHub main에서 관리하며 공용 암호·Proxy 토큰·개인 키·실제 사용자 데이터는 포함하지 않는다.
+`docker compose down`으로 프로젝트 전체를 내리지 않는다. 기존 AI 서비스를 유지하려면 서비스명을 지정한 명령만 사용한다. 운영 코드는 GitHub main에서 관리하며 Proxy 토큰·개인 키·실제 사용자 데이터는 포함하지 않는다.
 
 ## 포털 수정 기록
 

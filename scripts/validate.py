@@ -75,10 +75,10 @@ if docker:
         address = ipaddress.ip_address(ports[0].get("host_ip", "0.0.0.0"))
         if not address.is_private or address.is_unspecified:
             raise ValueError("LAN proxy must bind an explicit private/loopback address")
-        expected_mounts = {"/etc/nginx/nginx.conf", "/etc/nginx/portal-token.conf", "/etc/nginx/portal.htpasswd",
+        expected_mounts = {"/etc/nginx/nginx.conf", "/etc/nginx/portal-token.conf",
                            "/etc/nginx/portal.crt", "/etc/nginx/portal.key"}
         mounts = proxy.get("volumes", [])
-        if {mount["target"] for mount in mounts} != expected_mounts or len(mounts) != 5 or any(not mount.get("read_only") for mount in mounts):
+        if {mount["target"] for mount in mounts} != expected_mounts or len(mounts) != 4 or any(not mount.get("read_only") for mount in mounts):
             raise ValueError("LAN proxy may only mount its read-only configuration and credentials")
     print("PASS: Compose include, portal/proxy isolation, default profiles and GPU policy")
 else:

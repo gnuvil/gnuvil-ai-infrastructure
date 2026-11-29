@@ -15,7 +15,7 @@
       - "{{ portal_lan_address }}"
       - --gid
       - "{{ portal_socket_gid | string }}"
-    creates: /etc/gnuvil-ai/portal-access.json
+    creates: /etc/gnuvil-ai/proxy-token.conf
   no_log: true
 
 - name: Read the existing service catalog before setting the LAN origin
