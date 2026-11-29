@@ -40,3 +40,4 @@ nvidia_container_smoke_service: gpu-smoke
 portal_socket_gid: 10001
 portal_lan_enabled: false
 portal_lan_address: 127.0.0.1
+portal_public_hostname: ai.gnuvil.org

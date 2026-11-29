@@ -26,7 +26,7 @@
 - name: Set the HTTPS origin while preserving registered services
   ansible.builtin.copy:
     dest: "{{ ai_project_root }}/configs/portal.yaml"
-    content: "{{ (portal_catalog.content | b64decode | from_yaml) | combine({'public_origin': 'https://' ~ portal_lan_address, 'allowed_hosts': [portal_lan_address, 'localhost', '127.0.0.1']}) | to_nice_yaml }}"
+    content: "{{ (portal_catalog.content | b64decode | from_yaml) | combine({'public_origin': 'https://' ~ portal_public_hostname, 'allowed_hosts': [portal_public_hostname, portal_lan_address, 'localhost', '127.0.0.1']}) | to_nice_yaml }}"
     owner: root
     group: root
     mode: "0644"
