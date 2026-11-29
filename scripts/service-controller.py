@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import socketserver
 import subprocess
 import threading
@@ -26,6 +27,7 @@ module_spec.loader.exec_module(gpu)
 LOG = logging.getLogger("gnuvil.controller")
 IDLE_STOP = "idle-stop"
 IDLE_RETRY_SECONDS = 60
+DOCKER_CGROUP = re.compile(r"(?:^|/)(?:docker-|docker/)([0-9a-f]{64})(?:\.scope|/|$)")
 
 
 def valid_actor(actor):
@@ -37,6 +39,48 @@ def valid_actor(actor):
             and all(isinstance(v, str) and len(v) <= 256
                     and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in v)
                     for v in actor.values()))
+
+
+def external_gpu_containers(registered_ids, *, run=None, proc_root=Path("/proc")):
+    """Read GPU PIDs and match Docker cgroups; never infer ownership from a name."""
+    if registered_ids is None:
+        return None
+    run = run or gpu.run
+    try:
+        raw = run(("nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"), timeout=3)
+        lines = [line.strip() for line in raw.splitlines() if line.strip()]
+        if len(lines) > 128 or any(not line.isascii() or not line.isdecimal() or int(line) <= 0 for line in lines):
+            raise ValueError("Invalid GPU process list")
+        pids = set(lines)
+        if not pids:
+            return {"containers": [], "unknown_processes": 0}
+        listing = run((*gpu.DOCKER, "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"), timeout=3)
+        names = {}
+        for row in listing.splitlines():
+            container_id, name = row.split("\t", 1)
+            if (re.fullmatch(r"[0-9a-f]{64}", container_id)
+                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name)):
+                names[container_id] = name
+        found, unknown = {}, 0
+        for pid in pids:
+            try:
+                cgroup = (proc_root / pid / "cgroup").read_text()
+                match = DOCKER_CGROUP.search(cgroup)
+                container_id = match.group(1) if match else None
+            except (OSError, UnicodeError):
+                container_id = None
+            if container_id in registered_ids:
+                continue
+            if container_id not in names:
+                unknown += 1
+                continue
+            name = names[container_id]
+            found[name] = found.get(name, 0) + 1
+        containers = [{"name": name, "processes": count} for name, count in sorted(found.items())[:16]]
+        unknown += sum(count for name, count in sorted(found.items())[16:])
+        return {"containers": containers, "unknown_processes": unknown}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def system_metrics(previous_cpu=None):
@@ -118,13 +162,18 @@ class Controller:
                 states[key] = {"state": "unknown", "reason": "서비스 상태를 확인할 수 없습니다.", "can_stop": False}
             group_states[targets] = states[key]
         try:
-            active_gpu = [name for name, value in self.policy["services"].items()
-                          if gpu.active_containers(self.project, portal_spec({"gpu_service": name}, self.policy)["targets"])]
+            active_gpu, registered_ids = [], set()
+            for name in self.policy["services"]:
+                ids = gpu.active_containers(self.project, portal_spec({"gpu_service": name}, self.policy)["targets"])
+                if ids:
+                    active_gpu.append(name)
+                    registered_ids.update(ids)
         except Exception:
-            active_gpu = None
+            active_gpu, registered_ids = None, None
+        external_gpu = external_gpu_containers(registered_ids)
         metrics, self.cpu_sample = system_metrics(self.cpu_sample)
         with self.cache_lock:
-            self.cache = {"services": states, "metrics": metrics, "active_gpu": active_gpu,
+            self.cache = {"services": states, "metrics": metrics, "active_gpu": active_gpu, "external_gpu": external_gpu,
                           "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             self.cache_time = time.monotonic()
         self.schedule_idle_shutdown(states)

@@ -36,6 +36,14 @@
       <small>CPU {{ '%g'|format(metrics.cpu_percent) ~ '%' if metrics.get('cpu_percent') is not none else '확인 불가' }}</small>
     </article>
   </section>
+  {% if not stale and data.external_gpu is defined and data.external_gpu is not none %}
+    {% if data.external_gpu.containers or data.external_gpu.unknown_processes %}
+    <div class="notice" role="status">등록되지 않은 GPU 사용:
+      {% for container in data.external_gpu.containers %}<strong>{{ container.name }}</strong> (프로세스 {{ container.processes }}개){% if not loop.last %}, {% endif %}{% endfor %}
+      {% if data.external_gpu.unknown_processes %} · 출처를 확인할 수 없는 GPU 프로세스 {{ data.external_gpu.unknown_processes }}개{% endif %}
+    </div>
+    {% endif %}
+  {% elif not stale %}<div class="notice" role="status">등록되지 않은 GPU 사용을 확인할 수 없습니다.</div>{% endif %}
   <section id="services" class="service-section" aria-labelledby="service-title">
     <div class="section-heading"><div><h2 id="service-title">서비스</h2></div><span class="service-count">{{ services|length }}개 서비스</span></div>
     <div class="service-grid">

@@ -435,6 +435,28 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.controller.submit(key, action, confirm)
 
+    def test_external_gpu_processes_are_mapped_to_actual_docker_cgroups(self):
+        registered, external = "a" * 64, "b" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid, content in (("101", f"0::/system.slice/docker-{registered}.scope\n"),
+                                 ("102", f"0::/system.slice/docker-{external}.scope\n"),
+                                 ("103", "0::/user.slice\n")):
+                (root / pid).mkdir()
+                (root / pid / "cgroup").write_text(content)
+            def run(command, **_kwargs):
+                if command[0] == "nvidia-smi":
+                    return "101\n102\n103\n"
+                return f"{registered}\tmanaged\n{external}\tsage-test\n"
+            result = controller_module.external_gpu_containers({registered}, run=run, proc_root=root)
+        self.assertEqual(result, {"containers": [{"name": "sage-test", "processes": 1}], "unknown_processes": 1})
+
+    def test_external_gpu_lookup_failure_and_empty_gpu_are_distinct(self):
+        self.assertIsNone(controller_module.external_gpu_containers(None))
+        self.assertIsNone(controller_module.external_gpu_containers(set(), run=Mock(side_effect=OSError())))
+        self.assertEqual(controller_module.external_gpu_containers(set(), run=Mock(return_value="")),
+                         {"containers": [], "unknown_processes": 0})
+
     def test_successful_start_attribution_survives_duplicate_but_not_new_instance(self):
         actor = {"uid": "u1", "name": "홍길동", "username": "hong"}
         self.controller.cache = {"services": {key: {"state": "ready", "reason": "", "can_stop": True,
@@ -752,6 +774,13 @@ class WebTests(unittest.TestCase):
         self.assertNotIn("SECRET_PATH", response.text)
         self.assertNotIn("0%", response.text)
         self.assertNotIn("<meter ", response.text)
+
+    def test_dashboard_shows_external_gpu_container_without_controls(self):
+        self.data["external_gpu"] = {"containers": [{"name": "sage-test", "processes": 1}], "unknown_processes": 0}
+        response = self.client.get("/", headers=self.headers)
+        self.assertIn("등록되지 않은 GPU 사용", response.text)
+        self.assertIn("sage-test", response.text)
+        self.assertNotIn('hx-post="/services/sage-test/', response.text)
 
     def test_dashboard_shows_resource_usage_bars_and_percentages(self):
         self.data["metrics"] = {
