@@ -58,6 +58,30 @@
 .service-icon svg{display:block;width:23px;height:23px}
 @media(max-width:620px){.header{flex-wrap:wrap}.header-actions{max-width:100%}}
 
+.badge.ready,.badge.busy{display:inline-flex;align-items:center;gap:7px}
+.badge.ready::before,.badge.busy::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:currentColor}
+.service-card .description{min-height:0;margin:0 0 18px;color:var(--muted);font-size:.875rem;line-height:1.55}
+.service-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 12px}
+.service-facts div{min-width:0}
+.service-facts dt{color:var(--muted);font-size:.75rem;line-height:1.4}
+.service-facts dd{margin:4px 0 0;font-size:.9rem;font-weight:650;line-height:1.4;overflow-wrap:anywhere}
+.recent-control{margin:0 0 14px;color:var(--muted);font-size:.75rem;line-height:1.5;overflow-wrap:anywhere}
+.recent-control span{margin-right:4px}
+.service-activity{padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
+.activity-heading{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px}
+.activity-heading strong{font-size:.8125rem;line-height:1.4}
+.activity-heading>span{color:var(--muted);font-size:.72rem;text-align:right;line-height:1.4}
+.activity-person{display:flex;align-items:center;gap:8px;min-width:0;margin-top:9px}
+.activity-avatar{display:grid;place-items:center;width:25px;height:25px;flex:none;border-radius:50%;background:var(--blue-soft);color:var(--blue);font-size:.72rem;font-weight:700;line-height:1}
+.activity-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.8125rem;font-weight:600}
+.activity-status{color:var(--muted);font-size:.72rem;line-height:1.4;text-align:right}
+.activity-empty,.activity-unavailable{color:var(--muted);font-size:.8125rem;line-height:1.5}
+.activity-empty{display:flex;align-items:center;gap:7px}
+.activity-idle-dot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--muted)}
+.service-card .service-reason{min-height:0;margin:12px 0 0;line-height:1.5}
+.service-card .card-actions{padding-top:18px}
+.card-actions .button{padding-inline:8px;word-break:keep-all}
+
 .status-meta{display:flex;flex-direction:column;align-items:flex-end;gap:2px}.collected-at{font-size:.8125rem;color:var(--muted)}@media(max-width:620px){.status-meta{max-width:72%;text-align:right}.collected-at time{display:inline-block}}
 
 .badge.starting, .badge.stopping {

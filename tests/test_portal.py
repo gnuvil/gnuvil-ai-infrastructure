@@ -783,6 +783,32 @@ class WebTests(unittest.TestCase):
         self.assertLess(response.text.index('id="services"'), response.text.index("sage-test"))
         self.assertNotIn('hx-post="/services/sage-test/', response.text)
 
+    def test_activity_card_separates_summary_users_and_unknown_work(self):
+        self.data["services"]["comfyui"] = {
+            "state": "busy", "reason": "진행 중인 작업이 있습니다.", "can_stop": False,
+            "started_at": "2026-11-29T00:00:00Z", "started_by": {"name": "홍길동"},
+            "activity": {"active_users": [{"uid": "1", "name": "홍길동", "running": 1, "queued": 0},
+                                          {"uid": "2", "name": "김민수", "running": 0, "queued": 2}],
+                         "unknown_running": 0, "unknown_queued": 1},
+        }
+        response = self.client.get("/", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("시작 요청자", response.text)
+        self.assertIn("가동 시간", response.text)
+        self.assertIn("실행 1 · 대기 3", response.text)
+        self.assertIn("홍길동", response.text)
+        self.assertIn("김민수", response.text)
+        self.assertIn("사용자 미확인", response.text)
+
+    def test_llama_backend_busy_is_not_presented_as_idle(self):
+        self.data["services"]["llamacpp"] = {
+            "state": "busy", "reason": "작업 중", "can_stop": False,
+            "activity": {"active_users": [], "unknown_active_requests": 0, "backend_unattributed_busy": True},
+        }
+        response = self.client.get("/", headers=self.headers)
+        self.assertIn("백엔드 작업 상태 확인 중", response.text)
+        self.assertNotIn("현재 유휴 상태", response.text)
+
     def test_dashboard_shows_resource_usage_bars_and_percentages(self):
         self.data["metrics"] = {
             "gpu": {"name": "Tesla V100", "utilization": 0, "memory_used": 6144, "memory_total": 16384},
