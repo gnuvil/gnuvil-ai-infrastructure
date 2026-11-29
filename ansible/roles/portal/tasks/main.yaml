@@ -76,6 +76,7 @@
     mode: "0700"
   loop:
     - {service: comfyui, uid: "1000"}
+    - {service: studio, uid: "1000"}
     - {service: llamacpp, uid: "65534"}
 
 - name: Create lifecycle directories and the shared GPU lock at boot
@@ -84,6 +85,7 @@
     content: |
       d /run/gnuvil-ai 0750 root gnuvil-portal -
       d /run/gnuvil-comfyui 0700 1000 1000 -
+      d /run/gnuvil-studio 0700 1000 1000 -
       d /run/gnuvil-llamacpp 0700 65534 65534 -
       f /run/gnuvil-ai-gpu.lock 0600 root root -
     owner: root

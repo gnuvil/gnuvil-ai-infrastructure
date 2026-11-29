@@ -28,6 +28,7 @@ for path in sorted(yaml_paths):
         list(yaml.load_all(stream, Loader=UniqueKeyLoader))
 python_paths = [path for folder in ("scripts", "services/portal", "services/comfyui/gnuvil_lifecycle", "services/llamacpp", "tests")
                 for path in (root / folder).glob("*.py")]
+python_paths.extend((root / "services/studio/app/backend/app").rglob("*.py"))
 for path in sorted(python_paths):
     ast.parse(path.read_text(), filename=str(path))
 print(f"PASS: {len(yaml_paths)} YAML files and Python script syntax")

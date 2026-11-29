@@ -69,11 +69,16 @@ def idle_for(state, seconds):
     return type(idle_seconds) is int and idle_seconds >= seconds
 
 
+def lifecycle_probes(spec):
+    # Close companion admission first, before draining the service it submits to.
+    return [{"probe_socket": path} for path in spec.get("companion_probe_sockets", [])] + [spec]
+
+
 def drain_services(specs, *, min_idle_seconds=None):
     """All-or-nothing preparation. Resume even a failed probe: its POST may have arrived."""
     attempted = []
     try:
-        for spec in specs:
+        for spec in (probe_spec for group in specs for probe_spec in lifecycle_probes(group)):
             attempted.append(spec)
             if min_idle_seconds is None:
                 state = probe(spec, "drain")
@@ -127,7 +132,12 @@ def container_state(run, docker, project, spec, container_ids):
     if not running or not (healthy or http_ready(spec)):
         return {"state": "starting", "reason": "모든 컨테이너의 Health Check 통과를 기다리고 있습니다.", "can_stop": False}
     try:
-        work = probe(spec)
+        work_items = [probe(item) for item in lifecycle_probes(spec)]
+        work = {"ready": all(item["ready"] for item in work_items),
+                "busy": any(item["busy"] for item in work_items),
+                "drained": any(item["drained"] for item in work_items)}
+        if all(idle_for(item, 0) for item in work_items):
+            work["idle_seconds"] = min(item["idle_seconds"] for item in work_items)
     except Exception:
         return {"state": "ready", "reason": "접속은 가능하지만 작업 상태를 확인할 수 없어 웹 종료·전환이 제한됩니다.", "can_stop": False}
     if not work["ready"]:
