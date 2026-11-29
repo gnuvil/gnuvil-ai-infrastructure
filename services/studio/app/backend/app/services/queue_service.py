@@ -8,7 +8,7 @@ import aiohttp
 
 from app.core.comfyui_client import COMFYUI_OFF_MESSAGE, comfyui_client, ComfyUIUnavailableError
 from app.core.config import COMFYUI_WS_URL, OUTPUTS_DIR
-from app.services import db, output_files
+from app.services import db, output_files, lifecycle
 from app.services.generation_service import get_image_size
 from app.services.vram_manager import gpu_lock
 
@@ -117,16 +117,35 @@ _idle_task: asyncio.Task | None = None
 # (Premiere, games, the browser) are not starved of VRAM. 0 disables it. The next job pays a model reload.
 IDLE_FREE_SECONDS = float(os.environ.get("LOCAL_AI_IDLE_FREE_SECONDS", "20"))
 _job_started: dict[int, float] = {}
+_actors: dict[int, tuple[dict | None, int]] = {}
 
 
 def get_queue_snapshot() -> dict:
     return {"current": _current_generation_id, "queued": list(_queue_order)}
 
 
+def get_activity() -> dict:
+    users, unknown = {}, {"running": 0, "queued": 0}
+    ids = list(dict.fromkeys(_queue_order + ([_current_generation_id] if _current_generation_id is not None else [])))
+    for generation_id in ids:
+        kind = "running" if generation_id == _current_generation_id else "queued"
+        actor, submitted = _actors.get(generation_id, (None, 0))
+        if actor is None or len(actor["uid"]) > 80 or len(users) >= 8 and actor["uid"] not in users:
+            unknown[kind] += 1
+            continue
+        user = users.setdefault(actor["uid"], {"uid": actor["uid"], "name": actor["name"][:48],
+                                               "running": 0, "queued": 0, "oldest_submitted_at": submitted})
+        user[kind] += 1
+        user["oldest_submitted_at"] = min(user["oldest_submitted_at"], submitted)
+    return {"active_users": list(users.values()), "unknown_running": unknown["running"],
+            "unknown_queued": unknown["queued"]}
+
+
 async def enqueue(generation_id: int, workflow: dict, post_process=None, **job_options):
     if _idle_task and not _idle_task.done():
         _idle_task.cancel()
     _queue_order.append(generation_id)
+    _actors[generation_id] = (lifecycle.CURRENT_ACTOR.get(), int(time.time()))
     await _job_queue.put(GenerationJob(generation_id, workflow, post_process, **job_options))
 
 
@@ -176,6 +195,7 @@ async def request_cancel(generation_id: int) -> bool:
         # The worker skips it when it reaches the job; tell the user now instead of after the jobs ahead.
         _cancel_requested.add(generation_id)
         _queue_order.remove(generation_id)
+        _actors.pop(generation_id, None)
         db.update_generation_status(generation_id, "cancelled")
         await _publish(generation_id, {"type": "cancelled"})
         for waiting_id in list(_queue_order):
@@ -349,6 +369,7 @@ async def _worker_loop():
 
         if job.generation_id in _cancel_requested:
             _cancel_requested.discard(job.generation_id)
+            _actors.pop(job.generation_id, None)
             db.update_generation_status(job.generation_id, "cancelled")
             await _publish(job.generation_id, {"type": "cancelled"})
             if job.generation_id in _queue_order:
@@ -356,6 +377,7 @@ async def _worker_loop():
             continue
 
         _current_generation_id = job.generation_id
+        actor_token = lifecycle.CURRENT_ACTOR.set(_actors.get(job.generation_id, (None, 0))[0])
         output_files.current_generation.set(job.generation_id)
         _job_started[job.generation_id] = time.monotonic()
         db.update_generation_status(job.generation_id, "running")
@@ -390,6 +412,8 @@ async def _worker_loop():
             db.update_generation_status(job.generation_id, "failed")
             await _publish(job.generation_id, {"type": "failed", "error": str(e)})
         finally:
+            lifecycle.CURRENT_ACTOR.reset(actor_token)
+            _actors.pop(job.generation_id, None)
             _current_prompt_ids.pop(job.generation_id, None)
             _cancel_requested.discard(job.generation_id)
             _job_started.pop(job.generation_id, None)

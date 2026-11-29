@@ -22,6 +22,9 @@ services:
       COMFYUI_OUTPUT_DIR: /comfyui-output
       # UI and API share one origin; only needed for a separately hosted dev frontend.
       CORS_ORIGINS: ""
+      PYTHONPATH: /opt/gnuvil-shared
+      STUDIO_IDENTITY_ENCODING: ${STUDIO_IDENTITY_ENCODING:-raw}
+      STUDIO_TRUST_FORWARDED_IDENTITY: ${STUDIO_TRUST_FORWARDED_IDENTITY:-true}
       # 0 = keep models in VRAM: ComfyUI owns the GPU while it runs, and reloading from disk is slow on this VM
       LOCAL_AI_IDLE_FREE_SECONDS: "0"
     ports:
@@ -33,6 +36,23 @@ services:
       - /srv/ai-data/models/comfyui/loras:/models/loras:ro
       - /srv/ai-data/outputs/comfyui:/comfyui-output
       - /run/gnuvil-studio:/run/gnuvil-studio
+      - ./app/backend/app/main.py:/app/backend/app/main.py:ro
+      - ./app/backend/app/services/lifecycle.py:/app/backend/app/services/lifecycle.py:ro
+      - ./app/backend/app/services/queue_service.py:/app/backend/app/services/queue_service.py:ro
+      - ./app/backend/app/core/comfyui_client.py:/app/backend/app/core/comfyui_client.py:ro
+      - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
+      - type: bind
+        source: /etc/gnuvil-ai/studio-identity-token
+        target: /run/gnuvil-identity/studio-token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/gnuvil-ai/comfy-identity-token
+        target: /run/gnuvil-identity/comfy-token
+        read_only: true
+        bind:
+          create_host_path: false
     pull_policy: never
     restart: "no"
     read_only: true

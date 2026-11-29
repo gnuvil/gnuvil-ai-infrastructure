@@ -19,6 +19,7 @@
         <span class="brand-logo"><img src="/static/gnuvil-logo.png" alt="그누빌 동아리 로고" width="126" height="126"></span>
         <strong>{{ settings.title }}</strong>
       </a>
+      {% if identity %}<span>{{ identity.name }}</span>{% endif %}
       <button type="button" class="theme-button" id="theme-toggle" aria-label="화면 테마 전환">시스템 테마</button>
     </header>
     <main>

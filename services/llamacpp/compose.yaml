@@ -11,10 +11,20 @@ services:
     gpus: all
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      PYTHONPATH: /opt/gnuvil-shared
+      LLAMACPP_IDENTITY_ENCODING: ${LLAMACPP_IDENTITY_ENCODING:-raw}
     command: ["--models-dir", "/models", "--models-preset", "/etc/llamacpp/models.ini", "--models-max", "1", "--path", "/opt/llama.cpp/tools/server/public"]
     ports:
       - "127.0.0.1:8081:8080"
     volumes:
+      - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
+      - ./lifecycle.py:/opt/gnuvil-llamacpp/lifecycle.py:ro
+      - type: bind
+        source: /etc/gnuvil-ai/llamacpp-identity-token
+        target: /run/gnuvil-identity/token
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: /run/gnuvil-llamacpp
         target: /run/gnuvil-llamacpp

@@ -1,6 +1,7 @@
 """Studio admission must stay closed between a successful drain and shutdown."""
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -26,7 +27,8 @@ class StudioLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.queue = {"current": None, "queued": []}
         app = ModuleType("app")
         services = ModuleType("app.services")
-        services.queue_service = SimpleNamespace(get_queue_snapshot=lambda: self.queue)
+        services.queue_service = SimpleNamespace(get_queue_snapshot=lambda: self.queue,
+                                                 get_activity=lambda: {"active_users": [], "unknown_running": 0, "unknown_queued": 0})
         app.services = services
         self.patcher = patch.dict(sys.modules, {"app": app, "app.services": services})
         self.patcher.start()
@@ -74,7 +76,7 @@ class StudioLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     writer.close()
                     await writer.wait_closed()
                     return data
-                self.assertIn(b'"drained": true', await call("POST", "/drain", b"{}"))
-                self.assertIn(b'"drained": false', await call("POST", "/resume"))
+                self.assertTrue(json.loads((await call("POST", "/drain", b"{}")).split(b"\r\n\r\n", 1)[1])["drained"])
+                self.assertFalse(json.loads((await call("POST", "/resume")).split(b"\r\n\r\n", 1)[1])["drained"])
             finally:
                 await runner.cleanup()

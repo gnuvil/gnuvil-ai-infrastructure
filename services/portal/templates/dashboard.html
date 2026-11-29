@@ -54,6 +54,19 @@
         </div>
         <span class="category">{{ service.category }} · {{ 'GPU' if service.gpu_service is defined else 'CPU' }}</span>
         <h3>{{ service.name }}</h3><p class="description">{{ service.description }}</p>
+        {% if service.started_at %}<p>시작 요청자: {{ service.started_by.name if service.started_by else '사용자 미확인' }} · 가동 시간: {{ service.uptime or '확인 불가' }}</p>{% endif %}
+        {% if service.last_control %}<p>최근 제어: {{ service.last_control.actor.name if service.last_control.actor else '사용자 미확인' }} · {{ {'start': '시작', 'stop': '종료', 'switch': '전환'}.get(service.last_control.action, service.last_control.action) }}</p>{% endif %}
+        {% if service.activity and not stale %}
+        <div class="service-activity">
+          {% for person in service.activity.active_users %}
+          <p>{{ person.name }} · {% if person.active_requests is defined %}활성 추론 요청 {{ person.active_requests }}개{% else %}실행 {{ person.running }}개 · 대기 {{ person.queued }}개{% endif %}</p>
+          {% endfor %}
+          {% if service.activity.unknown_running or service.activity.unknown_queued %}<p>사용자 미확인 · 실행 {{ service.activity.unknown_running }}개 · 대기 {{ service.activity.unknown_queued }}개</p>{% endif %}
+          {% if service.activity.unknown_active_requests %}<p>사용자 미확인 · 활성 추론 요청 {{ service.activity.unknown_active_requests }}개</p>{% endif %}
+          {% if service.activity.backend_unattributed_busy %}<p>백엔드 작업 상태 확인 중 · 사용자 미확인</p>{% endif %}
+          {% if not service.activity.active_users and not service.activity.unknown_running and not service.activity.unknown_queued and not service.activity.unknown_active_requests and not service.activity.backend_unattributed_busy and service.state == 'ready' %}<p>추적 중인 작업 없음</p>{% endif %}
+        </div>
+        {% elif service.activity_error and not stale %}<p>사용자 작업 현황을 확인할 수 없습니다.</p>{% endif %}
         <p class="service-reason" role="status">{{ (service.start_reason if service.state in ['stopped', 'error'] and service.start_reason else service.reason) or ('시작할 수 있습니다.' if service.state == 'stopped' else '서비스가 준비되었습니다.') }}</p>
         <div class="card-actions">
           {% if service.url %}{% if service.state in ['ready', 'busy'] %}<a class="button primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">서비스 접속</a>{% else %}<button class="button primary" disabled>서비스 접속</button>{% endif %}{% endif %}

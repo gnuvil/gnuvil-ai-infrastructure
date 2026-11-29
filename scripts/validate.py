@@ -60,9 +60,11 @@ if docker:
                                 "published": "8080", "protocol": "tcp"}]:
         raise ValueError("Portal must only publish 127.0.0.1:8080")
     mounts = service.get("volumes", [])
-    if len(mounts) != 2 or any(not mount.get("read_only") for mount in mounts):
+    if len(mounts) != 8 or any(not mount.get("read_only") for mount in mounts):
         raise ValueError("Portal mounts must be restricted and read-only")
-    if {mount["target"] for mount in mounts} != {"/etc/gnuvil-ai/portal.yaml", "/run/gnuvil-ai"}:
+    if {mount["target"] for mount in mounts} != {"/etc/gnuvil-ai/portal.yaml", "/run/gnuvil-ai", "/run/gnuvil-identity/token",
+                                                   "/app/app.py", "/app/service_config.py", "/app/identity.py",
+                                                   "/app/templates/index.html", "/app/templates/dashboard.html"}:
         raise ValueError("Portal may not mount Docker or other host paths")
     proxy = config["services"].get("portal-proxy")
     if proxy:

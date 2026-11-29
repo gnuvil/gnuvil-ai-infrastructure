@@ -106,6 +106,14 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_portal(self.portal)
 
+    def test_embedded_portal_requires_explicit_https_origins(self):
+        self.portal["embed_origins"] = ["https://example.org"]
+        validate_portal(self.portal)
+        for origin in ("http://example.org", "https://evil.example/path", "https://evil.example;script-src *"):
+            self.portal["embed_origins"] = [origin]
+            with self.assertRaises(ValueError):
+                validate_portal(self.portal)
+
     def test_compose_gpu_allowlist_mismatch(self):
         with self.assertRaises(ValueError):
             gpu.validate_compose(self.policy, {"services": {}})
@@ -157,6 +165,33 @@ class ComfyLifecycleTests(unittest.TestCase):
         self.assertEqual(state["idle_seconds"], 1)
         self.assertFalse(state["drained"])
 
+    def test_queue_activity_is_keyed_by_trusted_uid_and_duplicate_ids_are_unknown(self):
+        self.queue.queue, self.queue.currently_running = [], {}
+        self.queue.get_tasks_remaining.side_effect = lambda: len(self.queue.queue) + len(self.queue.currently_running)
+        self.queue.put.side_effect = self.queue.queue.append
+        alice = {"uid": "u1", "name": "홍길동", "username": "a"}
+        bob = {"uid": "u2", "name": "홍길동", "username": "b"}
+        for actor, item in ((alice, (1, "id-a")), (bob, (2, "id-b"))):
+            token = comfy_lifecycle.CURRENT_ACTOR.set(actor)
+            try:
+                self.lifecycle.put(item)
+            finally:
+                comfy_lifecycle.CURRENT_ACTOR.reset(token)
+        activity = self.lifecycle.state()["activity"]
+        self.assertEqual({u["uid"] for u in activity["active_users"]}, {"u1", "u2"})
+        token = comfy_lifecycle.CURRENT_ACTOR.set(bob)
+        try:
+            self.lifecycle.put((3, "id-a"))
+        finally:
+            comfy_lifecycle.CURRENT_ACTOR.reset(token)
+        self.assertEqual(self.lifecycle.state()["activity"]["unknown_queued"], 2)
+        self.queue.currently_running[1] = self.queue.queue.pop(1)
+        self.assertEqual(self.lifecycle.state()["activity"]["active_users"][0]["running"], 1)
+        self.queue.queue.clear()
+        self.queue.currently_running.clear()
+        self.lifecycle.state()
+        self.assertEqual(self.lifecycle.actors, {})
+
 
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
@@ -194,6 +229,16 @@ class LifecycleTests(unittest.TestCase):
                                             ("docker",), "test", self.spec, Mock(return_value=["id"]))
         self.assertEqual(state["state"], "busy")
         self.assertFalse(state["can_stop"])
+
+    def test_invalid_activity_does_not_weaken_or_break_safe_state(self):
+        work = {"ready": True, "busy": True, "drained": False,
+                "activity": {"active_users": [{"uid": "u", "name": "n", "running": -1}]}}
+        with patch.object(runtime, "probe", return_value=work):
+            state = runtime.container_state(Mock(return_value=json.dumps({"Status": "running", "Health": {"Status": "healthy"}})),
+                                            ("docker",), "test", self.spec, Mock(return_value=["id"]))
+        self.assertEqual(state["state"], "busy")
+        self.assertFalse(state["can_stop"])
+        self.assertTrue(state["activity_error"])
 
     def test_idle_shutdown_rechecks_activity_after_draining(self):
         for idle_seconds in (None, True, 0, 14399, 14400):
@@ -389,6 +434,30 @@ class ControllerTests(unittest.TestCase):
                                      ("gpu-smoke", "idle-stop", False), ("gpu-smoke", "start", "yes")):
             with self.assertRaises(ValueError):
                 self.controller.submit(key, action, confirm)
+
+    def test_successful_start_attribution_survives_duplicate_but_not_new_instance(self):
+        actor = {"uid": "u1", "name": "홍길동", "username": "hong"}
+        self.controller.cache = {"services": {key: {"state": "ready", "reason": "", "can_stop": True,
+                                                         "_instance_id": "container-a", "_instance_started_at": "2026-11-29T00:00:00Z"}
+                                               for key in self.controller.portal["services"]},
+                                 "metrics": {}, "active_gpu": []}
+        self.controller.cache_time = time.monotonic()
+        with patch.object(controller_module.gpu, "transition", side_effect=[True, False]), \
+             patch.object(controller_module.gpu, "container_ids", return_value=["container-a"]), \
+             patch.object(controller_module.gpu, "run", return_value="2026-11-29T00:00:00Z"):
+            for user in (actor, {"uid": "u2", "name": "다른 사람", "username": "other"}):
+                self.controller.operation_lock.acquire()
+                self.controller.execute("comfyui", "start", False, user)
+        self.assertEqual(self.controller.snapshot()["services"]["comfyui"]["started_by"], actor)
+        self.controller.cache["services"]["comfyui"]["_instance_id"] = "container-b"
+        self.assertNotIn("started_by", self.controller.snapshot()["services"]["comfyui"])
+        self.controller.cache["services"]["comfyui"].update(_instance_id="container-a", _instance_started_at="2026-11-30T00:00:00Z")
+        self.assertNotIn("started_by", self.controller.snapshot()["services"]["comfyui"])
+
+    def test_untrusted_actor_schema_rejected(self):
+        for actor in ({"uid": "u\n1", "name": "x", "username": "y"}, {"uid": "1"}, {"uid": 1, "name": "x", "username": ""}):
+            with self.assertRaises(ValueError):
+                self.controller.submit("comfyui", "start", False, actor)
 
     def test_idle_shutdown_schedules_only_an_opted_in_ready_service_at_threshold(self):
         self.assertNotIn("gpu-smoke", self.controller.idle_shutdowns)
@@ -608,6 +677,48 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.post("/services/gpu-smoke/start").status_code, 403)
         self.assertEqual(self.client.get("/healthz").status_code, 200)
         self.request.assert_not_called()
+
+    def test_identity_requires_separate_proxy_secret_and_is_request_scoped(self):
+        token = "b" * 48
+        headers = {**self.headers, "X-Identity-Token": token, "X-Authentik-Uid": "user-1",
+                   "X-Authentik-Name": "%ED%99%8D%EA%B8%B8%EB%8F%99", "X-Authentik-Username": "hong"}
+        with patch.object(web, "IDENTITY_TOKEN", token), patch.object(web, "IDENTITY_ENCODING", "percent"):
+            self.assertIn("홍길동", self.client.get("/", headers=headers).text)
+            self.assertNotIn("홍길동", self.client.get("/", headers=self.headers).text)
+            headers["X-Identity-Token"] = "wrong"
+            self.assertNotIn("홍길동", self.client.get("/", headers=headers).text)
+
+    def test_configured_embed_preserves_csp_and_cookie_protection(self):
+        with patch.object(web, "EMBED_ORIGINS", ["https://example.org"]), \
+             patch.object(web, "FRAME_ANCESTORS", "'self' https://example.org"):
+            response = self.client.get("/", headers=self.headers)
+        self.assertIn("frame-ancestors 'self' https://example.org", response.headers["content-security-policy"])
+        self.assertIn("Partitioned", response.headers["set-cookie"])
+        self.assertIn("SameSite=none", response.headers["set-cookie"])
+
+    def test_duplicate_and_malformed_identity_fields_are_not_attributed(self):
+        from starlette.datastructures import Headers
+        token = "b" * 48
+        with patch.object(web, "IDENTITY_TOKEN", token), patch.object(web, "IDENTITY_ENCODING", "percent"):
+            for fields in ([('x-identity-token', token), ('x-authentik-uid', '1'), ('x-authentik-uid', '2'), ('x-authentik-name', 'name')],
+                           [('x-identity-token', token), ('x-authentik-uid', '1'), ('x-authentik-name', '%0A')],
+                           [('x-identity-token', token), ('x-authentik-uid', '1'), ('x-authentik-name', '%FF')]):
+                self.assertIsNone(web.trusted_identity(Headers(raw=[(k.encode(), v.encode()) for k, v in fields])))
+
+    def test_raw_utf8_identity_and_literal_percent(self):
+        from starlette.datastructures import Headers
+        fields = [(b"x-identity-token", b"b" * 48), (b"x-authentik-uid", b"1"),
+                  (b"x-authentik-name", "홍길동 100%".encode())]
+        with patch.object(web, "IDENTITY_TOKEN", "b" * 48), patch.object(web, "IDENTITY_ENCODING", "raw"):
+            self.assertEqual(web.trusted_identity(Headers(raw=fields))["name"], "홍길동 100%")
+
+    def test_forwarded_identity_can_be_enabled_for_existing_proxy(self):
+        from starlette.datastructures import Headers
+        headers = Headers(raw=[(b"x-authentik-uid", b"u1"), (b"x-authentik-name", b"Alice")])
+        with patch.object(web, "IDENTITY_TOKEN", ""), patch.object(web, "TRUST_FORWARDED_IDENTITY", True):
+            self.assertEqual(web.trusted_identity(headers)["uid"], "u1")
+        with patch.object(web, "IDENTITY_TOKEN", "x" * 48), patch.object(web, "TRUST_FORWARDED_IDENTITY", True):
+            self.assertIsNone(web.trusted_identity(headers))
 
     def test_unconfigured_or_wrong_proxy_token_rejected(self):
         with patch.object(web, "PROXY_TOKEN", ""):

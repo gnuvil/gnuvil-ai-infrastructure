@@ -10,12 +10,21 @@ services:
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       HOME: /data/user
+      PYTHONPATH: /opt/gnuvil-shared
+      COMFY_IDENTITY_ENCODING: ${COMFY_IDENTITY_ENCODING:-raw}
     ports:
       - "127.0.0.1:8188:8188"
       - "192.168.50.14:8188:8188"
     volumes:
       - ./entrypoint.sh:/usr/local/bin/gnuvil-comfyui:ro
       - ./gnuvil_lifecycle:/opt/ComfyUI/custom_nodes/gnuvil_lifecycle:ro
+      - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
+      - type: bind
+        source: /etc/gnuvil-ai/comfy-identity-token
+        target: /run/gnuvil-identity/token
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: /run/gnuvil-comfyui
         target: /run/gnuvil-comfyui

@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_NO_CACHE=1 UV_PYTHON_DOWNLOA
 COPY services/portal/pyproject.toml services/portal/uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY scripts/service_config.py ./
+COPY scripts/identity.py ./
 COPY services/portal/app.py ./
 COPY services/portal/templates ./templates
 COPY services/portal/static ./static

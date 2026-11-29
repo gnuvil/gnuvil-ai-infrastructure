@@ -1,11 +1,17 @@
 """Host-only cooperative drain for Studio's HTTP requests and job queue."""
 
 import time
+import contextvars
+import os
 from pathlib import Path
 
 from aiohttp import web
+from identity import extract_identity, read_identity_token
+from starlette.datastructures import Headers
 
 SOCKET = Path("/run/gnuvil-studio/lifecycle.sock")
+IDENTITY_TOKEN = read_identity_token("/run/gnuvil-identity/studio-token")
+CURRENT_ACTOR = contextvars.ContextVar("gnuvil_studio_actor", default=None)
 drained = False
 inflight = 0
 idle_since = None
@@ -27,7 +33,8 @@ def state(action="state", minimum_idle=0):
         drained = False
     elif action == "drain" and not busy and idle >= minimum_idle:
         drained = True
-    return {"ready": True, "busy": busy, "drained": drained, "idle_seconds": idle}
+    return {"ready": True, "busy": busy, "drained": drained, "idle_seconds": idle,
+            "activity": queue_service.get_activity()}
 
 
 class AdmissionMiddleware:
@@ -36,18 +43,29 @@ class AdmissionMiddleware:
 
     async def __call__(self, scope, receive, send):
         global inflight, idle_since
-        if scope["type"] != "http" or scope["method"] in {"GET", "HEAD", "OPTIONS"}:
+        if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        if drained:
+        write_request = scope["method"] not in {"GET", "HEAD", "OPTIONS"}
+        if drained and write_request:
             from starlette.responses import JSONResponse
             return await JSONResponse({"detail": "Studio is shutting down"}, status_code=503)(scope, receive, send)
-        inflight += 1
-        idle_since = None
+        scope = dict(scope)
+        scope.setdefault("headers", [])
+        actor = extract_identity(Headers(scope=scope), IDENTITY_TOKEN, os.environ.get("STUDIO_IDENTITY_ENCODING", "raw"),
+                                 os.environ.get("STUDIO_TRUST_FORWARDED_IDENTITY", "false").lower() == "true")
+        token = CURRENT_ACTOR.set(actor)
+        scope["headers"] = [(key, value) for key, value in scope["headers"]
+                            if not key.lower().startswith(b"x-authentik-") and key.lower() != b"x-identity-token"]
+        if write_request:
+            inflight += 1
+            idle_since = None
         try:
             await self.app(scope, receive, send)
         finally:
-            inflight -= 1
-            idle_since = None
+            CURRENT_ACTOR.reset(token)
+            if write_request:
+                inflight -= 1
+                idle_since = None
 
 
 async def start_control():
@@ -63,7 +81,9 @@ async def start_control():
                     raise ValueError()
             except (ValueError, TypeError):
                 raise web.HTTPBadRequest()
-        return web.json_response(state(request.path.lstrip("/"), minimum))
+        import json
+        return web.json_response(state(request.path.lstrip("/"), minimum),
+                                 dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
     app = web.Application(client_max_size=1024)
     app.add_routes([web.get("/state", handle), web.post("/drain", handle), web.post("/resume", handle)])

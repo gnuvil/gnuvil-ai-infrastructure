@@ -21,7 +21,20 @@ services:
       PORTAL_CONFIG: /etc/gnuvil-ai/portal.yaml
       PORTAL_SOCKET: /run/gnuvil-ai/controller.sock
       PORTAL_PROXY_TOKEN: ${PORTAL_PROXY_TOKEN:-}
+      PORTAL_IDENTITY_ENCODING: ${PORTAL_IDENTITY_ENCODING:-raw}
+      PORTAL_TRUST_FORWARDED_IDENTITY: ${PORTAL_TRUST_FORWARDED_IDENTITY:-true}
     volumes:
+      - ./app.py:/app/app.py:ro
+      - ./templates/index.html:/app/templates/index.html:ro
+      - ./templates/dashboard.html:/app/templates/dashboard.html:ro
+      - ../../scripts/service_config.py:/app/service_config.py:ro
+      - ../../scripts/identity.py:/app/identity.py:ro
+      - type: bind
+        source: /etc/gnuvil-ai/portal-identity-token
+        target: /run/gnuvil-identity/token
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ../../configs/portal.yaml
         target: /etc/gnuvil-ai/portal.yaml

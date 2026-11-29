@@ -231,9 +231,11 @@ def control_registered_service(project, spec, policy, config, action, *, gpu_ser
         elif running:
             if not all(container_ids(project, target, running=True) for target in spec["targets"]):
                 raise RuntimeError("서비스 일부만 실행 중입니다. 운영자가 확인해야 합니다.")
+            return False
         else:
             check_images(config, spec)
             start_service(project, spec, policy)
+            return True
 
 
 def transition(project, service, policy, config, *, confirm_stop=False, safe=False, confirm_switch=False):
@@ -248,7 +250,7 @@ def transition(project, service, policy, config, *, confirm_stop=False, safe=Fal
                 if active_others:
                     raise RuntimeError("여러 GPU 서비스가 동시에 실행 중입니다. 운영자가 확인해야 합니다.")
                 if all(container_ids(project, target, running=True) for target in spec["targets"]):
-                    return  # Idempotent start; never restart an existing job/service.
+                    return False  # Idempotent start; never restart an existing job/service.
                 raise RuntimeError("서비스 일부만 실행 중입니다. 운영자가 확인해야 합니다.")
             if safe and active_others and not confirm_switch:
                 raise ControlRefused("다른 GPU 서비스를 종료하는 전환입니다. 상태를 새로 확인하고 전환에 동의하세요.")
@@ -259,6 +261,7 @@ def transition(project, service, policy, config, *, confirm_stop=False, safe=Fal
                 run_job(project, service, policy)
             else:
                 start_service(project, spec, policy)
+            return True
 
 
 def run_job(project, service, policy):

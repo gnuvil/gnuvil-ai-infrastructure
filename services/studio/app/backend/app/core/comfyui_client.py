@@ -2,12 +2,15 @@ import json
 import uuid
 import asyncio
 import aiohttp
+from identity import read_identity_token
 
 from app.core.config import COMFYUI_BASE_URL
+from app.services import lifecycle
 
 
 COMFYUI_OFF_MESSAGE = "ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요."
 COMFYUI_STOPPING_MESSAGE = "ComfyUI가 종료(전환) 중이라 새 작업을 받지 않습니다. 다시 켜진 뒤 시도하세요."
+COMFY_IDENTITY_TOKEN = read_identity_token("/run/gnuvil-identity/comfy-token")
 
 
 class ComfyUIUnavailableError(Exception):
@@ -122,9 +125,14 @@ class ComfyUIClient:
 
     async def queue_prompt(self, workflow: dict, client_id: str) -> str:
         payload = {"prompt": workflow, "client_id": client_id}
+        actor = lifecycle.CURRENT_ACTOR.get()
+        headers = {}
+        if actor and len(COMFY_IDENTITY_TOKEN) >= 32:
+            headers = {"X-Identity-Token": COMFY_IDENTITY_TOKEN, "X-Authentik-Uid": actor["uid"],
+                       "X-Authentik-Name": actor["name"], "X-Authentik-Username": actor["username"]}
         async with aiohttp.ClientSession() as session:
             try:
-                async with session.post(f"{self.base_url}/prompt", json=payload) as resp:
+                async with session.post(f"{self.base_url}/prompt", json=payload, headers=headers) as resp:
                     body = await resp.json(content_type=None)
                     if resp.status != 200:
                         error = body.get("error", body) if isinstance(body, dict) else body

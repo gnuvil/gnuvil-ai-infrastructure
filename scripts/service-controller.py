@@ -28,6 +28,17 @@ IDLE_STOP = "idle-stop"
 IDLE_RETRY_SECONDS = 60
 
 
+def valid_actor(actor):
+    if actor is None:
+        return True
+    if not isinstance(actor, dict) or set(actor) != {"uid", "name", "username"}:
+        return False
+    return (bool(actor["uid"]) and bool(actor["name"])
+            and all(isinstance(v, str) and len(v) <= 256
+                    and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in v)
+                    for v in actor.values()))
+
+
 def system_metrics(previous_cpu=None):
     result = {"gpu": None, "cpu_percent": None, "ram_used_mib": None, "ram_total_mib": None}
     try:
@@ -81,6 +92,8 @@ class Controller:
         self.operation = None
         self.errors = {}
         self.notice = None
+        self.started_by = {}
+        self.last_control = {}
         self.cache = None
         self.cache_time = 0
         self.cpu_sample = None
@@ -188,6 +201,24 @@ class Controller:
                         state.update(state=phase, can_stop=False,
                                      reason="일회성 작업이 실행 중입니다. 완료될 때까지 기다려 주세요." if phase == "busy" else "요청을 처리하고 있습니다. 잠시 기다려 주세요.")
             for key, state in states.items():
+                instance_id = state.pop("_instance_id", None)
+                instance_started_at = state.pop("_instance_started_at", None)
+                companion_activities = state.pop("_companion_activities", {})
+                if key in companion_activities:
+                    state["activity"] = companion_activities[key]
+                group = self.portal["services"][key].get("gpu_service", key)
+                if instance_id and isinstance(instance_started_at, str) and not snapshot["stale"]:
+                    try:
+                        datetime.fromisoformat(instance_started_at.replace("Z", "+00:00"))
+                        state["started_at"] = instance_started_at
+                    except ValueError:
+                        pass
+                if group in self.last_control:
+                    state["last_control"] = self.last_control[group]
+                started = self.started_by.get(group)
+                if (started and instance_id == started["instance_id"] and instance_started_at == started["started_at"]
+                        and not snapshot["stale"]):
+                    state["started_by"] = started["actor"]
                 reason = self.start_block_reason(key, states, snapshot.get("active_gpu"))
                 state["start_reason"] = reason
                 state["can_start"] = state["state"] in {"stopped", "error"} and not reason and self.operation is None
@@ -196,12 +227,17 @@ class Controller:
             snapshot["notice"] = self.notice[0] if self.notice and time.monotonic() - self.notice[1] < 15 else None
         return snapshot
 
-    def submit(self, key, action, confirm):
-        if key not in self.portal["services"] or action not in {"start", "stop", "switch"} or type(confirm) is not bool:
+    def submit(self, key, action, confirm, actor=None):
+        if key not in self.portal["services"] or action not in {"start", "stop", "switch"} or type(confirm) is not bool or not valid_actor(actor):
             raise ValueError("등록되지 않은 서비스 또는 허용되지 않은 요청입니다.")
-        return self.queue_operation(key, action, confirm)
+        with self.state_lock:
+            group = self.portal["services"][key].get("gpu_service", key)
+            self.last_control[group] = {"action": action, "actor": actor}
+        LOG.info("operation requested: service=%s action=%s actor_uid=%s", key, action,
+                 actor["uid"] if actor else "unknown")
+        return self.queue_operation(key, action, confirm, actor) if actor else self.queue_operation(key, action, confirm)
 
-    def queue_operation(self, key, action, confirm):
+    def queue_operation(self, key, action, confirm, actor=None):
         if not self.operation_lock.acquire(blocking=False):
             with self.state_lock:
                 if self.operation == (key, action):
@@ -211,10 +247,10 @@ class Controller:
             self.operation = (key, action)
             self.errors.pop(key, None)
             self.notice = None
-        self.worker.submit(self.execute, key, action, confirm)
+        self.worker.submit(self.execute, key, action, confirm, actor)
         return {"ok": True, "message": "요청을 접수했습니다. 진행 상태가 자동으로 갱신됩니다."}
 
-    def execute(self, key, action, confirm):
+    def execute(self, key, action, confirm, actor=None):
         try:
             service = self.portal["services"][key]
             spec = portal_spec(service, self.policy)
@@ -228,22 +264,37 @@ class Controller:
                         self.notice = (f"{service['name']} 서비스가 유휴 시간 기준에 따라 종료되었습니다.", time.monotonic())
                     LOG.info("idle shutdown completed: service=%s threshold_seconds=%d", key, seconds)
             elif gpu_service and action != "stop":
-                gpu.transition(self.project, service["gpu_service"], self.policy, self.compose,
-                               safe=True, confirm_switch=confirm)
+                started = gpu.transition(self.project, service["gpu_service"], self.policy, self.compose,
+                                         safe=True, confirm_switch=confirm)
             else:
-                gpu.control_registered_service(self.project, spec, self.policy, self.compose, action,
-                                               gpu_service=gpu_service)
+                started = gpu.control_registered_service(self.project, spec, self.policy, self.compose, action,
+                                                         gpu_service=gpu_service)
+            if action in {"start", "switch"} and started and spec["mode"] == "service":
+                try:
+                    ids = gpu.container_ids(self.project, spec["targets"][0], running=True)
+                    if len(ids) == 1:
+                        raw = gpu.run((*gpu.DOCKER, "inspect", "--format", "{{.State.StartedAt}}", ids[0])).strip()
+                        datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                        with self.state_lock:
+                            self.started_by[service.get("gpu_service", key)] = {"instance_id": ids[0], "actor": actor,
+                                                                                 "started_at": raw}
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    LOG.warning("service start attribution unavailable: service=%s", key)
+            LOG.info("operation completed: service=%s action=%s actor_uid=%s", key, action,
+                     actor["uid"] if actor else "unknown")
         except ControlRefused as error:
             if action != IDLE_STOP:
                 with self.state_lock:
                     self.notice = (str(error), time.monotonic())
-            LOG.info("operation refused: service=%s action=%s", key, action)
+            LOG.info("operation refused: service=%s action=%s actor_uid=%s", key, action,
+                     actor["uid"] if actor else "unknown")
         except Exception as error:
             # Never serialize subprocess stderr, paths or probe bodies to a browser.
             message = str(error) if isinstance(error, RuntimeError) else "제어 작업에 실패했습니다. 운영자가 Controller 로그를 확인해야 합니다."
             with self.state_lock:
                 self.errors[key] = message
-            LOG.warning("operation failed: service=%s action=%s type=%s", key, action, type(error).__name__)
+            LOG.warning("operation failed: service=%s action=%s actor_uid=%s type=%s", key, action,
+                        actor["uid"] if actor else "unknown", type(error).__name__)
         finally:
             with self.state_lock:
                 self.operation = None
@@ -262,6 +313,8 @@ class Handler(socketserver.StreamRequestHandler):
                 result = {"ok": True, "data": self.server.controller.snapshot()}
             elif isinstance(request, dict) and set(request) == {"action", "service", "confirm"}:
                 result = self.server.controller.submit(request["service"], request["action"], request["confirm"])
+            elif isinstance(request, dict) and set(request) == {"action", "service", "confirm", "actor"}:
+                result = self.server.controller.submit(request["service"], request["action"], request["confirm"], request["actor"])
             else:
                 raise ValueError("Invalid action")
         except Exception:

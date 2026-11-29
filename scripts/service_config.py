@@ -93,7 +93,7 @@ def service_spec(name, value):
 
 
 def validate_portal(portal, policy=None, compose=None):
-    if set(portal) - {"title", "public_origin", "allowed_hosts", "services"}:
+    if set(portal) - {"title", "public_origin", "allowed_hosts", "embed_origins", "services"}:
         raise ValueError("Unknown portal setting")
     if not isinstance(portal.get("title"), str) or not portal["title"].strip():
         raise ValueError("Portal title is required")
@@ -106,6 +106,16 @@ def validate_portal(portal, policy=None, compose=None):
             or not all(isinstance(host, str) and re.fullmatch(r"[a-zA-Z0-9.-]+", host) for host in hosts)
             or origin.hostname not in hosts):
         raise ValueError("allowed_hosts must explicitly include the public_origin host")
+    embed = portal.get("embed_origins", [])
+    if not isinstance(embed, list):
+        raise ValueError("embed_origins must be a list of HTTPS origins")
+    for value in embed:
+        parsed = urlsplit(value) if isinstance(value, str) else None
+        if (parsed is None or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.path or parsed.query or parsed.fragment or not re.fullmatch(r"https://[a-zA-Z0-9.:\[\]-]+", value)):
+            raise ValueError("embed_origins must be HTTPS origins without a trailing slash")
+    if embed and origin.scheme != "https":
+        raise ValueError("embed_origins requires an HTTPS public_origin")
     services = portal.get("services")
     if not isinstance(services, dict):
         raise ValueError("Portal services must be a mapping")
