@@ -19,8 +19,10 @@
         <span class="brand-logo"><img src="/static/gnuvil-logo.png" alt="그누빌 동아리 로고" width="126" height="126"></span>
         <strong>{{ settings.title }}</strong>
       </a>
-      {% if identity %}<span>{{ identity.name }}</span>{% endif %}
-      <button type="button" class="theme-button" id="theme-toggle" aria-label="화면 테마 전환">시스템 테마</button>
+      <div class="header-actions">
+        {% if identity %}<span class="header-user" title="{{ identity.name }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg><span class="header-user-name">{{ identity.name }}</span></span>{% endif %}
+        <button type="button" class="theme-button" id="theme-toggle" aria-label="화면 테마 전환">시스템 테마</button>
+      </div>
     </header>
     <main>
       <h1 class="page-title">대시보드</h1>
