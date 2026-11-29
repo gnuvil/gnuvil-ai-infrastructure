@@ -30,6 +30,7 @@ IDENTITY_TOKEN = read_identity_token(os.environ.get("PORTAL_IDENTITY_TOKEN_FILE"
 IDENTITY_ENCODING = os.environ.get("PORTAL_IDENTITY_ENCODING", "raw")
 TRUST_FORWARDED_IDENTITY = os.environ.get("PORTAL_TRUST_FORWARDED_IDENTITY", "false").lower() == "true"
 COOKIE = "gnuvil_csrf"
+# Pages allowed to show the portal in an iframe (e.g. the club hub). Empty keeps framing disabled.
 EMBED_ORIGINS = SETTINGS.get("embed_origins", [])
 FRAME_ANCESTORS = "'self' " + " ".join(EMBED_ORIGINS) if EMBED_ORIGINS else "'none'"
 STATES = {"stopped": "중지됨", "starting": "시작 중", "ready": "접속 가능", "busy": "작업 중",

@@ -113,7 +113,7 @@ def validate_portal(portal, policy=None, compose=None):
         parsed = urlsplit(value) if isinstance(value, str) else None
         if (parsed is None or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                 or parsed.path or parsed.query or parsed.fragment or not re.fullmatch(r"https://[a-zA-Z0-9.:\[\]-]+", value)):
-            raise ValueError("embed_origins must be HTTPS origins without a trailing slash")
+            raise ValueError("embed_origins must be a list of HTTPS origins without a trailing slash")
     if embed and origin.scheme != "https":
         raise ValueError("embed_origins requires an HTTPS public_origin")
     services = portal.get("services")

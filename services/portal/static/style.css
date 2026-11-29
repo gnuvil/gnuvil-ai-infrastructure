@@ -91,3 +91,14 @@
   .card-heading { margin-bottom: 12px; }
   .description, .service-reason { min-height: 0; }
 }
+
+/* Scrollbars match the Club Hub windows: thin, transparent track, rounded thumb. */
+:root{--scroll-thumb:#c3ccd8;--scroll-thumb-hover:#a3afbf}
+:root[data-theme=dark]{--scroll-thumb:#2a323d;--scroll-thumb-hover:#3a4452}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--scroll-thumb:#2a323d;--scroll-thumb-hover:#3a4452}}
+*{scrollbar-width:thin;scrollbar-color:var(--scroll-thumb) transparent}
+*::-webkit-scrollbar{width:8px;height:8px}
+*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent}
+*::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:4px}
+*::-webkit-scrollbar-thumb:hover{background:var(--scroll-thumb-hover)}
+*::-webkit-scrollbar-button{display:none}

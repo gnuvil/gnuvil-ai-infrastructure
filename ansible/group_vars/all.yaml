@@ -43,5 +43,6 @@ portal_lan_address: 127.0.0.1
 portal_public_origin: https://ai.gnuvil.org
 portal_allowed_hosts:
   - ai.gnuvil.org
+  - 192.168.50.14
   - localhost
   - 127.0.0.1
