@@ -184,6 +184,16 @@ class ComfyUIClient:
         except (aiohttp.ClientError, asyncio.TimeoutError):
             pass
 
+    async def stop_all(self) -> None:
+        """Clears ComfyUI's waiting queue and interrupts whatever is running, including jobs sent
+        to ComfyUI directly rather than through Studio. Operator-only (GPU unload with stop_jobs)."""
+        try:
+            async with aiohttp.ClientSession() as session:
+                await session.post(f"{self.base_url}/queue", json={"clear": True}, timeout=aiohttp.ClientTimeout(total=5))
+                await session.post(f"{self.base_url}/interrupt", json={}, timeout=aiohttp.ClientTimeout(total=5))
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            pass
+
     async def prompt_active(self, prompt_id: str) -> bool:
         """True while the prompt is running or waiting in ComfyUI (True when unsure)."""
         try:

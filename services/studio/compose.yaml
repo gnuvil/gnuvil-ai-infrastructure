@@ -25,6 +25,8 @@ services:
       PYTHONPATH: /opt/gnuvil-shared
       STUDIO_IDENTITY_ENCODING: ${STUDIO_IDENTITY_ENCODING:-raw}
       STUDIO_TRUST_FORWARDED_IDENTITY: ${STUDIO_TRUST_FORWARDED_IDENTITY:-true}
+      # Authentik usernames allowed to unload the GPU from Studio (comma-separated); empty = nobody
+      STUDIO_GPU_ADMINS: ${STUDIO_GPU_ADMINS:-121214}
       # 0 = keep models in VRAM: ComfyUI owns the GPU while it runs, and reloading from disk is slow on this VM
       LOCAL_AI_IDLE_FREE_SECONDS: "0"
     ports:

@@ -499,3 +499,36 @@ export async function characterFromGeneration(generationId: number, name: string
   })
   return handleJson<Character>(res)
 }
+
+export interface StudioMe {
+  user: { name: string; username: string } | null
+  can_unload_gpu: boolean
+}
+
+export async function getMe(): Promise<StudioMe> {
+  const res = await fetch('/api/me')
+  return handleJson<StudioMe>(res)
+}
+
+export async function getQueueSnapshot(): Promise<{ current: number | null; queued: number[] }> {
+  const res = await fetch('/api/queue')
+  return handleJson(res)
+}
+
+export interface GpuUnloadResult {
+  status: 'unloaded' | 'scheduled'
+  waiting_jobs: number
+  cancelled: number[]
+  vram_before_mb: number | null
+  vram_after_mb: number | null
+  vram_total_mb: number | null
+}
+
+export async function unloadGpu(stopJobs: boolean): Promise<GpuUnloadResult> {
+  const res = await fetch('/api/gpu/unload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ stop_jobs: stopJobs }),
+  })
+  return handleJson<GpuUnloadResult>(res)
+}
