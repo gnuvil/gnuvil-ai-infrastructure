@@ -2,11 +2,11 @@
 services:
   llamacpp:
     platform: linux/amd64
-    image: gnuvil-ai/llamacpp:d12cc3d-cu129-router2
+    image: gnuvil-ai/llamacpp:2555826-cu129-router1
     build:
       context: .
       args:
-        LLAMACPP_BUILD_JOBS: ${LLAMACPP_BUILD_JOBS:-4}
+        LLAMACPP_BUILD_JOBS: ${LLAMACPP_BUILD_JOBS:-16}
     profiles: [llamacpp]
     gpus: all
     environment:
