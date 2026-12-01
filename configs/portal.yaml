@@ -29,5 +29,5 @@ services:
     description: GGUF 모델을 사용하는 로컬 언어 모델 API
     category: 언어 모델
     icon: chip
-    url: null
+    url: https://llamacpp.gnuvil.org
     gpu_service: llamacpp
