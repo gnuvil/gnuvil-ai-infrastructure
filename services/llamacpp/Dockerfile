@@ -5,11 +5,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates cmake curl git build-essential python3 \
     && rm -rf /var/lib/apt/lists/*
 RUN git init /opt/llama.cpp && git -C /opt/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git \
-    && git -C /opt/llama.cpp fetch --depth 1 origin d12cc3d1ca6bba741cd77887ac9c9ee18c8415c7 \
+    && git -C /opt/llama.cpp fetch --depth 1 origin 255582687b8dd211fdbc582e43ab842491554e94 \
     && git -C /opt/llama.cpp checkout --detach FETCH_HEAD
 COPY router-safety.py /tmp/router-safety.py
 RUN python3 /tmp/router-safety.py && rm /tmp/router-safety.py
-ARG LLAMACPP_BUILD_JOBS=4
+ARG LLAMACPP_BUILD_JOBS=16
 RUN mkdir -p /tmp/cuda-link \
     && test -f /usr/local/cuda/lib64/stubs/libcuda.so \
     && ln -s /usr/local/cuda/lib64/stubs/libcuda.so /tmp/cuda-link/libcuda.so.1 \

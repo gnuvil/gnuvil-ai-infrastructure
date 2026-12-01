@@ -2,7 +2,7 @@
 
 `llama-server`를 라우터 모드로 실행한다. `/srv/ai-data/models/llamacpp`의 GGUF 모델을 검색하고 요청의 `model` 이름으로 모델을 선택한다. 첫 요청에 모델을 로드하며, 기본 동시 로드 한도는 V100의 16GB VRAM을 고려해 1개다. 모델과 이미지는 포함하지 않는다. 라우터 자체는 실험적 기능이다.
 
-고정된 llama.cpp 커밋 `d12cc3d1ca6bba741cd77887ac9c9ee18c8415c7`에 [안전 패치](router-safety.py)를 적용한다. 다른 모델을 로드하려 할 때 기존 모델을 자동으로 내리는 동작을 제거하고, 자식 프로세스 종료가 지연되어도 강제 종료하지 않는다. 이미 모델이 로드되어 있으면 두 번째 모델 로드는 거부된다. 전환 전 모든 요청이 끝났는지 운영자가 확인하고 기존 모델을 명시적으로 언로드한다. 이 패치는 고정 소스와 정확히 일치하지 않으면 빌드를 중단한다.
+고정된 llama.cpp 커밋 `255582687b8dd211fdbc582e43ab842491554e94`에 [안전 패치](router-safety.py)를 적용한다. 다른 모델을 로드하려 할 때 기존 모델을 자동으로 내리는 동작을 제거하고, 로딩 중인 모델의 언로드를 거부하며 자식 프로세스 종료가 지연되어도 강제 종료하지 않는다. 이미 모델이 로드되어 있으면 두 번째 모델 로드는 거부된다. 전환 전 모든 요청이 끝났는지 운영자가 확인하고 기존 모델을 명시적으로 언로드한다. 이 패치는 고정 소스와 정확히 일치하지 않으면 빌드를 중단한다.
 
 이미지는 CUDA 12.9.1 다이제스트를 사용하고 CPU 빌드에서 AVX2·AVX-512·FMA·BMI2를 끄며 CUDA `sm_70`을 대상으로 한다. 실제 VM 빌드와 라우터, 추론 및 CPU/GPU 호환성은 아직 검증하지 않았다. APT 패키지는 빌드 시점의 저장소를 사용한다.
 
@@ -14,7 +14,7 @@
 
 프리셋은 root가 소유하고 다른 사용자가 쓰지 못하도록 유지한다. 변경 전 작업을 끝내고 저장소에서 수정한 뒤 라우터 컨테이너를 재생성한다. 모델별 값이 적용되도록 `n-gpu-layers`, `ctx-size`, `parallel`을 라우터 명령줄에 중복 지정하지 않는다. llama.cpp에서는 명령줄 인자가 프리셋보다 우선한다.
 
-빌드 병렬도는 기본 4개다. 서버의 여유 메모리에 맞춰 `sudo LLAMACPP_BUILD_JOBS=8 make build SERVICE=llamacpp`처럼 조정할 수 있다.
+빌드 병렬도는 기본 16개다. 서버의 여유 메모리에 맞춰 `sudo LLAMACPP_BUILD_JOBS=8 make build SERVICE=llamacpp`처럼 조정할 수 있다.
 
 ## 내장 웹 UI
 
@@ -59,4 +59,4 @@ API는 인증 없이 VM의 `127.0.0.1:8081`에만 노출된다. 원격 접속은
 
 Gnuvil AI Lab 포털에서 llama.cpp를 시작·종료하고 다른 GPU 서비스로 전환할 수 있다. 종료 요청 시 서비스가 새 작업을 잠시 차단하고 전달 중인 API 요청, 모델 로딩, 각 모델의 실행·대기 작업을 확인한다. 작업이 있거나 상태를 확인할 수 없으면 요청 접수를 재개하고 전환을 취소한다. 호스트 Controller는 `/run/gnuvil-llamacpp/lifecycle.sock`을 사용한다. 이 디렉터리는 `portal` Ansible 역할에서 준비한다.
 
-[고정 소스의 라우터와 API 문서](https://github.com/ggml-org/llama.cpp/blob/d12cc3d1ca6bba741cd77887ac9c9ee18c8415c7/tools/server/README.md)
+[고정 소스의 라우터와 API 문서](https://github.com/ggml-org/llama.cpp/blob/255582687b8dd211fdbc582e43ab842491554e94/tools/server/README.md)
