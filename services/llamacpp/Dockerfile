@@ -9,6 +9,16 @@ RUN git init /opt/llama.cpp && git -C /opt/llama.cpp remote add origin https://g
     && git -C /opt/llama.cpp checkout --detach FETCH_HEAD
 COPY router-safety.py /tmp/router-safety.py
 RUN python3 /tmp/router-safety.py && rm /tmp/router-safety.py
+COPY ui-b9180.sha256 /tmp/ui-b9180.sha256
+RUN mkdir -p /opt/llama.cpp/build/tools/ui/dist \
+    && cd /opt/llama.cpp/build/tools/ui/dist \
+    && for asset in index.html bundle.js bundle.css loading.html; do \
+        curl --fail --silent --show-error --location --retry 3 \
+          "https://huggingface.co/buckets/ggml-org/llama-ui/resolve/b9180/${asset}?download=true" \
+          --output "$asset" || exit 1; \
+    done \
+    && sha256sum --check /tmp/ui-b9180.sha256 \
+    && rm /tmp/ui-b9180.sha256
 ARG LLAMACPP_BUILD_JOBS=16
 RUN mkdir -p /tmp/cuda-link \
     && test -f /usr/local/cuda/lib64/stubs/libcuda.so \
@@ -18,7 +28,7 @@ RUN mkdir -p /tmp/cuda-link \
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,/tmp/cuda-link \
     -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=OFF -DGGML_AVX512=OFF \
     -DGGML_FMA=OFF -DGGML_F16C=ON -DGGML_BMI2=OFF \
-    -DGGML_CPU_ALL_VARIANTS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_WEBUI=OFF -DLLAMA_BUILD_UI=OFF \
+    -DGGML_CPU_ALL_VARIANTS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_WEBUI=ON -DLLAMA_BUILD_UI=ON \
     && cmake --build /opt/llama.cpp/build --config Release --target llama-server -j "$LLAMACPP_BUILD_JOBS" \
     && rm -rf /tmp/cuda-link
 RUN apt-get update && apt-get install -y --no-install-recommends python3-aiohttp \
