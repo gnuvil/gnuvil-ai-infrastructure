@@ -127,9 +127,13 @@ class ComfyUIClient:
         payload = {"prompt": workflow, "client_id": client_id}
         actor = lifecycle.CURRENT_ACTOR.get()
         headers = {}
-        if actor and len(COMFY_IDENTITY_TOKEN) >= 32:
-            headers = {"X-Identity-Token": COMFY_IDENTITY_TOKEN, "X-Authentik-Uid": actor["uid"],
-                       "X-Authentik-Name": actor["name"], "X-Authentik-Username": actor["username"]}
+        if len(COMFY_IDENTITY_TOKEN) >= 32:
+            # The token tells ComfyUI the job comes from Studio (it refuses prompts from anywhere else),
+            # so it goes with every job, including ones with no signed-in person.
+            headers["X-Identity-Token"] = COMFY_IDENTITY_TOKEN
+            if actor:
+                headers.update({"X-Authentik-Uid": actor["uid"], "X-Authentik-Name": actor["name"],
+                                "X-Authentik-Username": actor["username"]})
         async with aiohttp.ClientSession() as session:
             try:
                 async with session.post(f"{self.base_url}/prompt", json=payload, headers=headers) as resp:

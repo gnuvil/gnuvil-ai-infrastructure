@@ -12,6 +12,8 @@ services:
       HOME: /data/user
       PYTHONPATH: /opt/gnuvil-shared
       COMFY_IDENTITY_ENCODING: ${COMFY_IDENTITY_ENCODING:-raw}
+      # Only Image AI Studio may queue prompts; set false to accept direct ones again
+      COMFY_STUDIO_ONLY: ${COMFY_STUDIO_ONLY:-true}
     ports:
       - "127.0.0.1:8188:8188"
       - "192.168.50.14:8188:8188"

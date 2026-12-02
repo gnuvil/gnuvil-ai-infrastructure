@@ -44,6 +44,30 @@ class StudioIdentityTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await server.close()
 
+    async def test_internal_token_is_sent_even_without_a_signed_in_person(self):
+        # ComfyUI refuses prompts without the token, so jobs with no actor must carry it too.
+        received = []
+
+        async def prompt(request):
+            received.append(dict(request.headers))
+            return web.json_response({"prompt_id": "test-prompt"})
+
+        app = web.Application()
+        app.router.add_post("/prompt", prompt)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            client = client_module.ComfyUIClient(str(server.make_url("/")).rstrip("/"))
+            with patch.object(client_module, "COMFY_IDENTITY_TOKEN", "t" * 48):
+                self.assertEqual(await client.queue_prompt({}, "client"), "test-prompt")
+            self.assertEqual(received[0]["X-Identity-Token"], "t" * 48)
+            self.assertNotIn("X-Authentik-Uid", received[0])
+            with patch.object(client_module, "COMFY_IDENTITY_TOKEN", ""):
+                await client.queue_prompt({}, "client")
+            self.assertNotIn("X-Identity-Token", received[1])
+        finally:
+            await server.close()
+
     async def test_queued_user_activity_is_removed_on_cancel(self):
         actor = {"uid": "user-a", "name": "Alice", "username": "alice"}
         token = lifecycle.CURRENT_ACTOR.set(actor)
