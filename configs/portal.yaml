@@ -15,7 +15,8 @@ services:
     description: 노드 기반 이미지 생성 · NoobAI XL
     category: 이미지 생성
     icon: image
-    url: https://comfyui.gnuvil.org
+    # No access button: ComfyUI only takes jobs from Image AI Studio (see docs/user-activity.md)
+    url: null
     gpu_service: comfyui
   studio:
     name: Image AI Studio
