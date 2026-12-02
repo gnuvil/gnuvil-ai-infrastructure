@@ -20,7 +20,7 @@ VIDEO_WAIT_TIMEOUT_SECONDS = 1800
 VIDEO_SUFFIXES = (".mp4", ".webm", ".mkv")
 
 SAMPLER_CLASSES = ("KSampler", "KSamplerAdvanced")
-PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate",)
+PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate", "ImageUpscaleWithModel")
 # what the user sees while a ComfyUI node runs; unknown nodes keep the previous label
 STAGE_LABELS = {
     "CheckpointLoaderSimple": "모델 불러오는 중",
@@ -35,6 +35,9 @@ STAGE_LABELS = {
     "ModelSamplingSD3": "모델 설정 중",
     "EmptyLatentImage": "생성 준비 중",
     "LoadImage": "입력 이미지 준비 중",
+    "UpscaleModelLoader": "업스케일 모델 불러오는 중",
+    "ImageUpscaleWithModel": "업스케일 중",
+    "ImageScaleBy": "크기 맞추는 중",
     "LoadImageMask": "마스크 준비 중",
     "VAEEncode": "입력 이미지 인코딩 중",
     "VAEEncodeForInpaint": "마스크 영역 준비 중",

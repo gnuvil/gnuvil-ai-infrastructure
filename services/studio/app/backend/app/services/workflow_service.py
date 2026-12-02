@@ -326,6 +326,22 @@ def apply_interpolation(workflow: dict, multiplier: int, model_name: str | None)
     return workflow
 
 
+def build_upscale_workflow(image_name: str, model_name: str, scale_by: float) -> dict:
+    """Enlarges an image in ComfyUI's input folder with an ESRGAN-style model, then resizes the
+    model's fixed output (usually 4x) to the requested factor with Lanczos."""
+    workflow = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "2": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": model_name}},
+        "3": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["2", 0], "image": ["1", 0]}},
+    }
+    last = "3"
+    if abs(scale_by - 1.0) > 1e-6:
+        workflow["4"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["3", 0], "upscale_method": "lanczos", "scale_by": scale_by}}
+        last = "4"
+    workflow["9"] = {"class_type": "SaveImage", "inputs": {"images": [last, 0], "filename_prefix": "local_image_ai_upscale"}}
+    return workflow
+
+
 def build_interpolation_workflow(video_name: str, model_name: str, multiplier: int, fps: float) -> dict:
     """Interpolates an existing video file that sits in ComfyUI's input folder."""
     return {

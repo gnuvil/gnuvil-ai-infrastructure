@@ -8,7 +8,7 @@ base=/srv/ai-data
 
 # Model folders (read-only for the containers; copy model files in as root)
 for d in loras vae controlnet ipadapter clip_vision ultralytics ultralytics/bbox \
-         diffusion_models text_encoders frame_interpolation; do
+         diffusion_models text_encoders frame_interpolation upscale_models; do
     install -d -m 0755 -o root -g root "$base/models/comfyui/$d"
 done
 
