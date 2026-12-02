@@ -10,6 +10,18 @@
 
 헤더의 **갤러리**에서 Studio로 만든 결과를 이미지/영상별로 보고 지울 수 있다. 삭제하면 생성 기록(DB), Studio 결과 폴더의 파일, ComfyUI 출력 폴더의 원본(영상 구간·인페인트 중간 파일 포함)이 함께 지워지며 되돌릴 수 없다. 생성 중인 작업은 지울 수 없다. ComfyUI 화면에서 직접 만든 파일은 대상이 아니다.
 
+## 업스케일
+
+결과 카드의 **🔍 2배 업스케일 / 4배**, 또는 첨부한 이미지 옆의 같은 버튼으로 이미지를 키운다(`POST /api/upscale`, `GET /api/upscale_models`). 원본은 그대로 두고 새 결과를 만들며, 일반 작업처럼 대기열에 들어간다. ESRGAN 계열 모델(ComfyUI `models/upscale_models`)로 키운 뒤 요청 배율에 맞게 Lanczos로 줄인다. 애니메이션 모델이 있으면 기본으로 쓴다. 결과가 4096px를 넘으면 거절한다(832×1216의 4배는 안 되고 2배는 된다). 모델이 없으면 버튼이 보이지 않는다.
+
+- 모델 받기: `sudo sh services/studio/fetch-upscale-models.sh` (Real-ESRGAN 애니메이션 x4, 약 18MB, BSD-3) 또는 `--general`(일반 사진용 x4, 약 67MB 추가). GitHub 공식 릴리스에서 받고 바이트 크기를 확인한다. 이후 ComfyUI를 재시작한다.
+
+## 태그 자동완성
+
+프롬프트 입력창에서 영어 태그를 치면 Danbooru 태그 후보가 뜬다(Tab/클릭 선택, ↑↓ 이동, Esc). 목록 파일이 없으면 기능만 꺼진다.
+
+- 목록 받기: `sudo sh services/studio/fetch-danbooru-tags.sh` (a1111-sd-webui-tagcomplete의 `danbooru.csv`, MIT, 커밋 고정, 약 3.5MB, Git blob 해시 확인). Studio가 목록을 메모리에 캐시하므로 받은 뒤 Studio를 재시작한다.
+
 ## 데이터 경로
 
 | 호스트 | 컨테이너 | 용도 |

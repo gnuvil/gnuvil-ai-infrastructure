@@ -499,3 +499,29 @@ export async function characterFromGeneration(generationId: number, name: string
   })
   return handleJson<Character>(res)
 }
+
+export interface UpscaleModels {
+  models: string[]
+  default: string | null
+  factors: number[]
+  max_output_side: number
+}
+
+export async function getUpscaleModels(): Promise<UpscaleModels> {
+  const res = await fetch('/api/upscale_models')
+  return handleJson<UpscaleModels>(res)
+}
+
+export async function upscaleImage(
+  scale: number,
+  source: { file: File } | { sourceGenerationId: number },
+  model?: string,
+): Promise<GenerateResponse> {
+  const form = new FormData()
+  form.set('scale', String(scale))
+  if (model) form.set('model', model)
+  if ('file' in source) form.set('file', source.file)
+  else form.set('source_generation_id', String(source.sourceGenerationId))
+  const res = await fetch('/api/upscale', { method: 'POST', body: form })
+  return handleJson<GenerateResponse>(res)
+}

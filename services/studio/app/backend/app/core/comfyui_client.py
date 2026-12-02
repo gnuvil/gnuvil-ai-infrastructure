@@ -73,6 +73,20 @@ class ComfyUIClient:
         except (KeyError, IndexError):
             return []
 
+    async def get_upscale_models(self) -> list[str]:
+        """Files in ComfyUI's models/upscale_models (ESRGAN-style image upscalers)."""
+        info = await self.get_object_info()
+        try:
+            spec = info["UpscaleModelLoader"]["input"]["required"]["model_name"]
+        except (KeyError, TypeError):
+            return []
+        # older ComfyUI lists combo options directly, newer ones as ["COMBO", {"options": [...]}]
+        if spec and isinstance(spec[0], list):
+            return list(spec[0])
+        if len(spec) > 1 and isinstance(spec[1], dict):
+            return list(spec[1].get("options", []))
+        return []
+
     async def get_interpolation_models(self) -> list[str]:
         info = await self.get_object_info()
         try:

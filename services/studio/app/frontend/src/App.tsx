@@ -3,6 +3,8 @@ import {
   videoGenerate,
   getVideoModels,
   videoInterpolate,
+  getUpscaleModels,
+  upscaleImage,
   getLoraInfo,
   listCharacters,
   characterFromGeneration,
@@ -216,6 +218,7 @@ function App() {
   const [videoSegments, setVideoSegments] = useState(1)
   const [videoInterp, setVideoInterp] = useState(1)
   const [interpAvailable, setInterpAvailable] = useState(false)
+  const [upscaleAvailable, setUpscaleAvailable] = useState(false)
   const [videoSteps, setVideoSteps] = useState(20)
   const [contextCrop, setContextCrop] = useState<'auto' | 'always' | 'off'>('auto')
   const [harmonize, setHarmonize] = useState(false)
@@ -341,34 +344,62 @@ function App() {
     ])
     try {
       const res = await videoInterpolate(generationId, 2)
-      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, generationId: res.generation_id } : m)))
-      const stop = watchProgress(res.generation_id, (msg) => {
-        const patch = (fn: (m: ChatMessage) => ChatMessage) => setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? fn(m) : m)))
-        if (msg.type === 'status') patch((m) => ({ ...m, status: 'running' }))
-        else if (msg.type === 'queue') patch((m) => ({ ...m, ahead: msg.ahead }))
-        else if (msg.type === 'stage') patch((m) => ({ ...m, status: 'running', stage: msg.stage, startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt }))
-        else if (msg.type === 'progress')
-          patch((m) => ({
-            ...m,
-            status: 'running',
-            progress: { value: msg.value, max: msg.max },
-            stage: msg.stage ?? m.stage,
-            startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt,
-          }))
-        else if (msg.type === 'completed') {
-          patch((m) => ({ ...m, status: 'done', imageUrl: msg.image_path }))
-          stop()
-        } else if (msg.type === 'failed' || msg.type === 'error') {
-          patch((m) => ({ ...m, status: 'error', text: msg.type === 'failed' ? msg.error : msg.message }))
-          stop()
-        } else if (msg.type === 'cancelled') {
-          patch((m) => ({ ...m, status: 'cancelled' }))
-          stop()
-        }
-      })
+      followJob(aiMsgId, res.generation_id)
     } catch (e) {
       setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
     }
+  }
+
+  /** Follows a queued job on an existing AI card until it finishes (follow-up jobs: smoothing, upscaling). */
+  function followJob(aiMsgId: string, generationId: number) {
+    setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, generationId } : m)))
+    const stop = watchProgress(generationId, (msg) => {
+      const patch = (fn: (m: ChatMessage) => ChatMessage) => setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? fn(m) : m)))
+      if (msg.type === 'status') patch((m) => ({ ...m, status: 'running' }))
+      else if (msg.type === 'queue') patch((m) => ({ ...m, ahead: msg.ahead }))
+      else if (msg.type === 'stage') patch((m) => ({ ...m, status: 'running', stage: msg.stage, startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt }))
+      else if (msg.type === 'progress')
+        patch((m) => ({
+          ...m,
+          status: 'running',
+          progress: { value: msg.value, max: msg.max },
+          stage: msg.stage ?? m.stage,
+          startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt,
+        }))
+      else if (msg.type === 'completed') {
+        patch((m) => ({ ...m, status: 'done', imageUrl: msg.image_path }))
+        stop()
+      } else if (msg.type === 'failed' || msg.type === 'error') {
+        patch((m) => ({ ...m, status: 'error', text: msg.type === 'failed' ? msg.error : msg.message }))
+        stop()
+      } else if (msg.type === 'cancelled') {
+        patch((m) => ({ ...m, status: 'cancelled' }))
+        stop()
+      }
+    })
+  }
+
+  /** Enlarges an image (a result or an attached picture) as a new job; the original stays as it is. */
+  async function runUpscale(scale: number, source: { file: File } | { sourceGenerationId: number }, previewUrl?: string) {
+    const aiMsgId = newId()
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: 'user', text: `🔍 이 이미지를 ${scale}배로 업스케일`, sourceImageUrl: previewUrl },
+      { id: aiMsgId, role: 'ai', status: 'queued', note: `🔍 ${scale}배 업스케일: 원본은 그대로 두고 큰 이미지를 새로 만듭니다.` },
+    ])
+    try {
+      const res = await upscaleImage(scale, source)
+      followJob(aiMsgId, res.generation_id)
+    } catch (e) {
+      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
+    }
+  }
+
+  function upscaleSource(scale: number) {
+    if (!sourceImage) return
+    const source = sourceImage.kind === 'upload' ? { file: sourceImage.file } : { sourceGenerationId: sourceImage.generationId }
+    void runUpscale(scale, source, sourceImageUrl() ?? undefined)
+    clearSource()
   }
 
   function startVideo(generationId: number, imageUrl: string) {
@@ -432,6 +463,16 @@ function App() {
       .then((m) => setInterpAvailable(!!m.interpolation_available))
       .catch(() => setInterpAvailable(false))
   }, [])
+
+  useEffect(() => {
+    if (!comfyOnline) {
+      setUpscaleAvailable(false)
+      return
+    }
+    getUpscaleModels()
+      .then((m) => setUpscaleAvailable(m.models.length > 0))
+      .catch(() => setUpscaleAvailable(false))
+  }, [comfyOnline])
 
   async function saveAsCharacter(generationId: number) {
     const name = window.prompt('이 이미지의 캐릭터 이름을 입력하세요 (이름을 쓰면 이후 요청에 태그와 LoRA가 자동 적용됩니다)')
@@ -1821,6 +1862,16 @@ function App() {
                         >
                           👤 캐릭터로 저장
                         </button>
+                        {upscaleAvailable && m.generationId && (
+                          <>
+                            <button className="chip" onClick={() => void runUpscale(2, { sourceGenerationId: m.generationId! }, m.imageUrl)}>
+                              🔍 2배 업스케일
+                            </button>
+                            <button className="chip" onClick={() => void runUpscale(4, { sourceGenerationId: m.generationId! }, m.imageUrl)}>
+                              4배
+                            </button>
+                          </>
+                        )}
                       </div>
                     </>
                   )}
@@ -1918,6 +1969,16 @@ function App() {
               >
                 🖌 마스크로 편집
               </button>
+              {upscaleAvailable && !maskBlob && (
+                <>
+                  <button className="text-xs text-violet-400 hover:text-violet-300" onClick={() => upscaleSource(2)} title="프롬프트 없이 이 이미지만 키웁니다">
+                    🔍 2배 업스케일
+                  </button>
+                  <button className="text-xs text-violet-400 hover:text-violet-300" onClick={() => upscaleSource(4)}>
+                    4배
+                  </button>
+                </>
+              )}
               {maskBlob && (
                 <button className="text-xs text-neutral-500 hover:text-neutral-300" onClick={() => setMaskBlob(null)}>
                   마스크 해제
