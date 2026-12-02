@@ -70,6 +70,8 @@ interface ChatMessage {
   startedAt?: number
   segment?: [number, number] | null
   ahead?: number
+  /** Batch id: AI cards that share it are drawn together in one bubble. */
+  group?: string
 }
 
 type SourceImage =
@@ -573,13 +575,14 @@ function App() {
     if (!prompt.trim() || (!checkpoint && !qwenEnabled)) return
     const count = batchAllowed ? Math.max(1, Math.min(MAX_BATCH, batchCount)) : 1
     const baseSeed = seed ? Number(seed) : undefined
+    const group = count > 1 ? newId() : undefined
     for (let i = 0; i < count; i++) {
       // A fixed seed would repeat the same picture, so each image takes the next seed.
-      void generateOne(baseSeed === undefined ? undefined : baseSeed + i, i === 0)
+      void generateOne(baseSeed === undefined ? undefined : baseSeed + i, i === 0, group)
     }
   }
 
-  async function generateOne(seedValue: number | undefined, first: boolean) {
+  async function generateOne(seedValue: number | undefined, first: boolean, group?: string) {
 
     let activeSource: SourceImage | null = sourceImage
     let promptText = prompt
@@ -650,7 +653,7 @@ function App() {
     const effLoras = [...selectedLoras, ...charLoraList.filter((l) => !selectedLoras.some((s) => s.name === l.name))]
     const activeMask = maskBlob
     const aiMsgId = newId()
-    const aiMsg: ChatMessage = { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height) }
+    const aiMsg: ChatMessage = { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height), group }
     setMessages((prev) => [...prev, ...(first ? [userMsg] : []), aiMsg])
     if (first) {
       setPrompt('')
@@ -928,6 +931,108 @@ function App() {
       setSelectedLoras([])
     }
     setPromptHistoryOpen(false)
+  }
+
+  /** One tile of a batch bubble: progress while it is made, then the image with small actions. */
+  function renderBatchTile(x: ChatMessage) {
+    if (x.status === 'done' && x.imageUrl) {
+      const id = x.generationId
+      return (
+        <div className="space-y-1.5">
+          <a href={x.imageUrl} target="_blank" rel="noreferrer">
+            <img src={x.imageUrl} alt="generated" className="reveal rounded-xl w-full shadow-lg shadow-black/40 ring-1 ring-white/5" />
+          </a>
+          {id && (
+            <div className="flex flex-wrap gap-1">
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="이 이미지로 계속 편집" onClick={() => continueEditing(id, x.imageUrl!)}>
+                🔁 편집
+              </button>
+              {upscaleAvailable && (
+                <button className="chip !text-[11px] !px-2 !py-0.5" title="2배 업스케일" onClick={() => void runUpscale(2, { sourceGenerationId: id }, x.imageUrl)}>
+                  🔍 2배
+                </button>
+              )}
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="영상으로 만들기" onClick={() => startVideo(id, x.imageUrl!)}>
+                🎬
+              </button>
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="캐릭터로 저장" onClick={() => saveAsCharacter(id)}>
+                👤
+              </button>
+            </div>
+          )}
+        </div>
+      )
+    }
+    if (x.status === 'queued' || x.status === 'running') {
+      const pct = genPercent(x)
+      const label =
+        x.stage === '취소하는 중...'
+          ? x.stage
+          : x.status === 'queued'
+          ? x.ahead && x.ahead > 0
+            ? `대기 ${x.ahead + 1}번째`
+            : '대기 중'
+          : x.stage ?? '준비 중'
+      return (
+        <div className="space-y-1.5">
+          <div
+            className="gen-canvas"
+            style={{ aspectRatio: String(x.aspect ?? 1), ['--noise' as string]: String(Math.max(0.15, 0.8 - pct / 140)) } as CSSProperties}
+          >
+            <span className="shine" />
+            <div className="absolute inset-0 grid place-items-center text-center px-2">
+              <div>
+                <p className="text-2xl font-semibold tabular-nums text-white/90 drop-shadow">{x.status === 'running' && pct > 0 ? `${pct}%` : '✦'}</p>
+                <p className="mt-1 text-[11px] text-white/75 breathe">{label}</p>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="progress-track flex-1">
+              <div className="progress-fill" style={{ width: `${x.status === 'running' ? Math.max(4, pct) : 2}%` }} />
+            </div>
+            <button className="text-[11px] text-red-400 hover:text-red-300 shrink-0" title="이 장만 취소" onClick={() => handleCancel(x.generationId)}>
+              ✕
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return (
+      <div className="rounded-xl border border-neutral-800 bg-neutral-900/50 grid place-items-center text-center p-3 text-xs" style={{ aspectRatio: String(x.aspect ?? 1) }}>
+        {x.status === 'cancelled' ? <span className="text-neutral-500">취소됨</span> : <span className="text-red-400 break-words">오류{x.text ? `: ${x.text}` : ''}</span>}
+      </div>
+    )
+  }
+
+  /** A batch: one bubble with a summary line and the images in a grid. */
+  function renderBatch(group: string, items: ChatMessage[]) {
+    const done = items.filter((x) => x.status === 'done').length
+    const active = items.filter((x) => x.status === 'queued' || x.status === 'running')
+    return (
+      <div key={group} className="flex justify-start anim-in">
+        <div className="max-w-xl w-full card rounded-2xl rounded-bl-md px-4 py-3 text-sm space-y-3">
+          {items[0].note && <p className="text-xs text-neutral-400 whitespace-pre-line">{items[0].note}</p>}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-neutral-400 tabular-nums">
+              배치 {items.length}장 · 완료 {done}/{items.length}
+            </p>
+            {active.length > 0 && (
+              <button className="text-xs text-red-400 hover:text-red-300" onClick={() => active.forEach((x) => void handleCancel(x.generationId))}>
+                ✕ 남은 {active.length}장 취소
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {items.map((x) => (
+              <div key={x.id} className="min-w-0">
+                {renderBatchTile(x)}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   async function handleCancel(generationId?: number) {
@@ -1818,8 +1923,11 @@ function App() {
             </div>
             )
           })()}
-          {messages.map((m) =>
-            m.role === 'user' ? (
+          {messages.map((m, idx) =>
+            m.role === 'ai' && m.group ? (
+              // the whole batch is drawn at its first card; the other cards of the batch draw nothing
+              messages.findIndex((x) => x.group === m.group) === idx ? renderBatch(m.group, messages.filter((x) => x.group === m.group)) : null
+            ) : m.role === 'user' ? (
               <div key={m.id} className="flex justify-end anim-in">
                 <div className="max-w-xl rounded-2xl rounded-br-md px-4 py-2.5 text-sm space-y-2 text-white shadow-lg shadow-violet-900/30" style={{ backgroundImage: 'linear-gradient(135deg, #6d28d9, #a21caf)' }}>
                   {m.sourceImageUrl && (
