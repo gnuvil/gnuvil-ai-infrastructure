@@ -40,6 +40,7 @@ import Gallery from './components/Gallery'
 import PromptHistory, { type ReusedPrompt } from './components/PromptHistory'
 import GpuUnloadButton from './components/GpuUnloadButton'
 import QueueButton from './components/QueueButton'
+import CivitaiPanel from './components/CivitaiPanel'
 
 const SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde', 'ddim', 'lcm']
 
@@ -233,6 +234,7 @@ function App() {
 
   const [historyOpen, setHistoryOpen] = useState(false)
   const [promptHistoryOpen, setPromptHistoryOpen] = useState(false)
+  const [civitaiOpen, setCivitaiOpen] = useState(false)
   const [batchCount, setBatchCount] = useState(1)
   const [history, setHistory] = useState<GenerationRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -449,6 +451,15 @@ function App() {
   function addLora(name: string) {
     if (!name || selectedLoras.some((l) => l.name === name)) return
     setSelectedLoras((prev) => [...prev, { name, weight: 0.8 }])
+  }
+
+  /** A LoRA picked in the Civitai panel: select it and put its first trigger word into the prompt. */
+  function applyCivitaiLora(name: string, triggerWords: string[]) {
+    void getLoras().then(setAvailableLoras).catch(() => {})
+    addLora(name)
+    const trigger = triggerWords[0]?.trim()
+    if (trigger) setPrompt((p) => (p.toLowerCase().includes(trigger.toLowerCase()) ? p : p.trim() ? `${p.trim().replace(/,$/, '')}, ${trigger}` : trigger))
+    setCivitaiOpen(false)
   }
 
   function refreshCharacters() {
@@ -1124,6 +1135,9 @@ function App() {
                 </option>
               ))}
           </select>
+          <button className="chip w-full justify-center" onClick={() => setCivitaiOpen(true)} disabled={!comfyOnline}>
+            🔎 Civitai에서 LoRA 찾기
+          </button>
           {selectedLoras.length > 0 && (
             <div className="space-y-1.5 pt-1">
               {selectedLoras.map((l) => (
@@ -2214,6 +2228,13 @@ function App() {
           </div>
         </div>
       </main>
+      {civitaiOpen && (
+        <CivitaiPanel
+          onClose={() => setCivitaiOpen(false)}
+          onInstalled={() => getLoras().then(setAvailableLoras).catch(() => {})}
+          onApply={applyCivitaiLora}
+        />
+      )}
       {promptHistoryOpen && (
         <PromptHistory
           prefixes={[promptPrefix, DEFAULT_PROMPT_PREFIX, `${DEFAULT_PROMPT_PREFIX} safe,`]}

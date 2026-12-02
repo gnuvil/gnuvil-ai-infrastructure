@@ -44,6 +44,7 @@ async def me():
     return {
         "user": {"name": actor["name"], "username": actor["username"]} if actor else None,
         "can_unload_gpu": is_gpu_admin(actor),
+        "is_operator": is_gpu_admin(actor),
     }
 
 

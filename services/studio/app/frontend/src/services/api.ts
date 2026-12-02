@@ -584,3 +584,58 @@ export async function upscaleImage(
   const res = await fetch('/api/upscale', { method: 'POST', body: form })
   return handleJson<GenerateResponse>(res)
 }
+
+export interface CivitaiItem {
+  model_id: number
+  name: string
+  creator: string | null
+  downloads: number
+  url: string
+  version_id: number
+  version_name: string
+  base_model: string
+  trained_words: string[]
+  size_mb: number
+  thumbnail: string | null
+  commercial_use: string[]
+  /** The LoRA name to use when it is already on the server. */
+  installed_as: string | null
+}
+
+export interface CivitaiSearch {
+  items: CivitaiItem[]
+  next_cursor: string | null
+  can_install: boolean
+  has_token: boolean
+}
+
+export async function searchCivitai(q: string, base: string, sort: string, cursor?: string | null): Promise<CivitaiSearch> {
+  const params = new URLSearchParams({ q, base, sort })
+  if (cursor) params.set('cursor', cursor)
+  const res = await fetch(`/api/civitai/search?${params}`)
+  return handleJson<CivitaiSearch>(res)
+}
+
+export interface CivitaiInstall {
+  install_id: string | null
+  state: 'queued' | 'downloading' | 'verifying' | 'done' | 'error'
+  bytes?: number
+  total?: number
+  error?: string | null
+  installed_as: string
+  trained_words?: string[]
+}
+
+export async function installCivitai(versionId: number): Promise<CivitaiInstall> {
+  const res = await fetch('/api/civitai/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version_id: versionId }),
+  })
+  return handleJson<CivitaiInstall>(res)
+}
+
+export async function getCivitaiInstall(installId: string): Promise<CivitaiInstall> {
+  const res = await fetch(`/api/civitai/installs/${installId}`)
+  return handleJson<CivitaiInstall>(res)
+}

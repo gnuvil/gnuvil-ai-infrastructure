@@ -40,6 +40,16 @@
 
 - 목록 받기: `sudo sh services/studio/fetch-danbooru-tags.sh` (a1111-sd-webui-tagcomplete의 `danbooru.csv`, MIT, 커밋 고정, 약 3.5MB, Git blob 해시 확인). Studio가 목록을 메모리에 캐시하므로 받은 뒤 Studio를 재시작한다.
 
+## Civitai LoRA 찾기
+
+사이드바 LoRA 아래 **🔎 Civitai에서 LoRA 찾기**에서 Civitai의 LoRA를 검색하고(NoobAI 호환 Illustrious·NoobAI / SDXL / 전체, 다운로드·평점·최신순), 서버에 있는 것은 **적용**(LoRA 선택 + 첫 트리거 단어를 프롬프트에 추가), 없는 것은 **설치**한다(`GET /api/civitai/search`, `POST /api/civitai/install`, `GET /api/civitai/installs/{id}`).
+
+- 설치는 운영자 계정(`STUDIO_GPU_ADMINS`)만 한다. 받은 LoRA는 모든 사용자가 같이 쓰고 백업에도 들어간다.
+- `.safetensors`만 받고, Civitai가 공개한 SHA-256과 다르면 버린다. 파일 하나 최대 1GB, 설치 후 여유 공간 5GB 이상일 때만 받는다. 한 번에 하나씩 받는다.
+- NSFW와, Civitai가 미성년 묘사·실존 인물로 표시한 모델은 검색에서 빼고 설치도 거절한다(설치 때 모델 정보를 다시 읽어 확인). 썸네일은 안전 등급 이미지만 쓴다.
+- 파일은 `/srv/ai-data/models/comfyui/loras/civitai/<이름>-<버전 id>.safetensors`(Studio의 유일한 쓰기 가능 모델 폴더)에 저장되고, ComfyUI에는 `civitai/<파일>`로 보인다. 옆에 출처·트리거 단어·해시·설치자를 적은 `.civitai.json`이 남는다.
+- 많은 제작자가 로그인한 사용자에게만 다운로드를 허용한다. 그런 LoRA까지 받으려면 Civitai 계정 설정에서 API 키를 만들어 root가 `/etc/gnuvil-ai/civitai/token`(root:1000, 0640)에 넣는다. 매 요청마다 읽으므로 재시작은 필요 없다. 키는 Git에 넣지 않는다.
+
 ## 데이터 경로
 
 | 호스트 | 컨테이너 | 용도 |
