@@ -557,6 +557,7 @@ export interface QueueDetail {
 export async function getQueueDetail(): Promise<QueueDetail> {
   const res = await fetch('/api/queue/detail')
   return handleJson<QueueDetail>(res)
+}
 
 export interface UpscaleModels {
   models: string[]
