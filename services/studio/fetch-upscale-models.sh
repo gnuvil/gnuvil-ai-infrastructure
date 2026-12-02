@@ -35,7 +35,7 @@ fetch() {
     echo "Installed upscale_models/$name"
 }
 
-fetch RealESRGAN_x4plus_anime_6B.pth     https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth     17938799 ""
+fetch RealESRGAN_x4plus_anime_6B.pth     https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth     17938799 f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da
 if [ "${1:-}" = "--general" ]; then
     fetch RealESRGAN_x4plus.pth         https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth         67040989 ""
 fi
