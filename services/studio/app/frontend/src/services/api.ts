@@ -292,8 +292,8 @@ export async function deleteGenerations(ids: number[]): Promise<DeleteResult> {
   )
 }
 
-export async function getHistory(): Promise<GenerationRecord[]> {
-  const res = await fetch('/api/history')
+export async function getHistory(limit = 50): Promise<GenerationRecord[]> {
+  const res = await fetch(`/api/history?limit=${limit}`)
   const data = await handleJson<{ generations: GenerationRecord[] }>(res)
   return data.generations
 }

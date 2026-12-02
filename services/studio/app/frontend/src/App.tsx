@@ -35,6 +35,7 @@ import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
 import Gallery from './components/Gallery'
+import PromptHistory, { type ReusedPrompt } from './components/PromptHistory'
 
 const SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde', 'ddim', 'lcm']
 
@@ -224,6 +225,8 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [promptHistoryOpen, setPromptHistoryOpen] = useState(false)
+  const [batchCount, setBatchCount] = useState(1)
   const [history, setHistory] = useState<GenerationRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
 
@@ -519,8 +522,21 @@ function App() {
     }
   }
 
-  async function handleGenerate() {
+  // Batch: every image is its own queued job, so they run one after another like any other request.
+  const batchAllowed = !videoSource && !qwenEnabled
+  const MAX_BATCH = 8
+
+  function handleGenerate() {
     if (!prompt.trim() || (!checkpoint && !qwenEnabled)) return
+    const count = batchAllowed ? Math.max(1, Math.min(MAX_BATCH, batchCount)) : 1
+    const baseSeed = seed ? Number(seed) : undefined
+    for (let i = 0; i < count; i++) {
+      // A fixed seed would repeat the same picture, so each image takes the next seed.
+      void generateOne(baseSeed === undefined ? undefined : baseSeed + i, i === 0)
+    }
+  }
+
+  async function generateOne(seedValue: number | undefined, first: boolean) {
 
     let activeSource: SourceImage | null = sourceImage
     let promptText = prompt
@@ -591,10 +607,13 @@ function App() {
     const effLoras = [...selectedLoras, ...charLoraList.filter((l) => !selectedLoras.some((s) => s.name === l.name))]
     const activeMask = maskBlob
     const aiMsgId = newId()
-    setMessages((prev) => [...prev, userMsg, { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height) }])
-    setPrompt('')
-    clearSource()
-    setVideoSource(null)
+    const aiMsg: ChatMessage = { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height) }
+    setMessages((prev) => [...prev, ...(first ? [userMsg] : []), aiMsg])
+    if (first) {
+      setPrompt('')
+      clearSource()
+      setVideoSource(null)
+    }
 
     const fullPrompt = promptPrefix.trim() ? `${promptPrefix.trim()} ${promptText}` : promptText
 
@@ -623,13 +642,13 @@ function App() {
           quality: videoQuality,
           segments: videoSegments,
           interpolate: videoInterp,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
         const genSource = activeSource?.kind === 'generation' ? activeSource : null
         const res = await qwenEdit(
-          { prompt: fullPrompt, seed: seed ? Number(seed) : undefined, steps, cfg, loras: qwenSelectedLoras },
+          { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras },
           attachment ? { file: attachment.file } : { sourceGenerationId: genSource!.generationId },
         )
         generationId = res.generation_id
@@ -637,7 +656,7 @@ function App() {
         const res = await qwenGenerate({
           prompt: fullPrompt,
           negative_prompt: effNegative,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
           steps,
           cfg,
           width,
@@ -651,7 +670,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -680,7 +699,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -710,7 +729,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -741,7 +760,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -766,7 +785,7 @@ function App() {
           prompt_prefix: promptPrefix.trim(),
           negative_prompt: effNegative,
           checkpoint,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
           steps,
           cfg,
           sampler,
@@ -842,6 +861,30 @@ function App() {
         ),
       )
     }
+  }
+
+  function usePastPrompt({ prompt: text }: ReusedPrompt) {
+    setPrompt(text)
+    setPromptHistoryOpen(false)
+  }
+
+  function usePastSettings({ record, prompt: text }: ReusedPrompt) {
+    setPrompt(text)
+    setNegativePrompt(record.negative_prompt ?? '')
+    if (checkpoints.includes(record.model)) setCheckpoint(record.model)
+    setSeed(String(record.seed))
+    setSteps(record.steps)
+    setCfg(record.cfg)
+    setSampler(record.sampler)
+    setWidth(record.width)
+    setHeight(record.height)
+    try {
+      const saved = JSON.parse(record.loras ?? '[]') as LoRAConfig[]
+      setSelectedLoras(saved.filter((l) => availableLoras.includes(l.name)))
+    } catch {
+      setSelectedLoras([])
+    }
+    setPromptHistoryOpen(false)
   }
 
   async function handleCancel(generationId?: number) {
@@ -1948,6 +1991,14 @@ function App() {
             >
               📎
             </button>
+            <button
+              className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"
+              onClick={() => setPromptHistoryOpen(true)}
+              title="이전 프롬프트 불러오기"
+              aria-label="프롬프트 기록"
+            >
+              🕘
+            </button>
             <TagSuggestField
               dropUp
               className="w-full bg-transparent border-0 px-2 py-2 text-sm focus:!shadow-none placeholder:text-neutral-500"
@@ -1956,17 +2007,47 @@ function App() {
               onChange={setPrompt}
               onEnter={handleGenerate}
             />
+            {batchAllowed && (
+              <div className="shrink-0 flex items-center rounded-xl border border-neutral-700 text-xs" title="한 번에 만들 장수 (한 장씩 차례로 만들어집니다)">
+                <button
+                  className="w-7 h-9 text-neutral-400 hover:text-neutral-100 disabled:opacity-30"
+                  onClick={() => setBatchCount((n) => Math.max(1, n - 1))}
+                  disabled={batchCount <= 1}
+                  aria-label="장수 줄이기"
+                >
+                  −
+                </button>
+                <span className="w-9 text-center tabular-nums" aria-live="polite">{batchCount}장</span>
+                <button
+                  className="w-7 h-9 text-neutral-400 hover:text-neutral-100 disabled:opacity-30"
+                  onClick={() => setBatchCount((n) => Math.min(MAX_BATCH, n + 1))}
+                  disabled={batchCount >= MAX_BATCH}
+                  aria-label="장수 늘리기"
+                >
+                  +
+                </button>
+              </div>
+            )}
             <button
               className="btn-primary shrink-0 rounded-xl px-5 py-2.5 text-sm"
               onClick={handleGenerate}
               disabled={!prompt.trim() || !checkpoint}
             >
-              생성
+              {batchAllowed && batchCount > 1 ? `생성 ×${batchCount}` : '생성'}
             </button>
           </div></div>
           </div>
         </div>
       </main>
+      {promptHistoryOpen && (
+        <PromptHistory
+          prefixes={[promptPrefix, DEFAULT_PROMPT_PREFIX, `${DEFAULT_PROMPT_PREFIX} safe,`]}
+          checkpoints={checkpoints}
+          onClose={() => setPromptHistoryOpen(false)}
+          onUsePrompt={usePastPrompt}
+          onUseSettings={usePastSettings}
+        />
+      )}
     </div>
   )
 }
