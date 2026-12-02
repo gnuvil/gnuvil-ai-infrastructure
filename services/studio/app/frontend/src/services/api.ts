@@ -499,3 +499,62 @@ export async function characterFromGeneration(generationId: number, name: string
   })
   return handleJson<Character>(res)
 }
+
+export interface StudioMe {
+  user: { name: string; username: string } | null
+  can_unload_gpu: boolean
+}
+
+export async function getMe(): Promise<StudioMe> {
+  const res = await fetch('/api/me')
+  return handleJson<StudioMe>(res)
+}
+
+export async function getQueueSnapshot(): Promise<{ current: number | null; queued: number[] }> {
+  const res = await fetch('/api/queue')
+  return handleJson(res)
+}
+
+export interface GpuUnloadResult {
+  status: 'unloaded' | 'scheduled'
+  waiting_jobs: number
+  cancelled: number[]
+  vram_before_mb: number | null
+  vram_after_mb: number | null
+  vram_total_mb: number | null
+}
+
+export async function unloadGpu(stopJobs: boolean): Promise<GpuUnloadResult> {
+  const res = await fetch('/api/gpu/unload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ stop_jobs: stopJobs }),
+  })
+  return handleJson<GpuUnloadResult>(res)
+}
+
+export interface QueueJob {
+  id: number
+  state: 'running' | 'queued'
+  /** 0 while being made; otherwise how many jobs are ahead. */
+  position: number
+  prompt: string
+  model: string
+  media_type: string
+  submitted_at: number | null
+  owner_name: string | null
+  mine: boolean
+  can_cancel: boolean
+}
+
+export interface QueueDetail {
+  jobs: QueueJob[]
+  /** Everything ComfyUI itself is holding, or null when it cannot be reached. */
+  comfy: { running: number; pending: number } | null
+  viewer: { name: string | null; is_admin: boolean }
+}
+
+export async function getQueueDetail(): Promise<QueueDetail> {
+  const res = await fetch('/api/queue/detail')
+  return handleJson<QueueDetail>(res)
+}

@@ -36,6 +36,8 @@ import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
 import Gallery from './components/Gallery'
 import PromptHistory, { type ReusedPrompt } from './components/PromptHistory'
+import GpuUnloadButton from './components/GpuUnloadButton'
+import QueueButton from './components/QueueButton'
 
 const SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde', 'ddim', 'lcm']
 
@@ -1727,12 +1729,16 @@ function App() {
                 </span>
               </div>
             )}
-            <button className="ml-auto chip" onClick={() => setGalleryMode(true)}>
+            <div className="ml-auto flex items-center gap-2 flex-wrap">
+            <GpuUnloadButton online={comfyOnline} onDone={() => void getGpuStatus().then(setGpu).catch(() => setGpu(null))} />
+            <QueueButton online={comfyOnline} />
+            <button className="chip" onClick={() => setGalleryMode(true)}>
               🖼 갤러리
             </button>
             <button className="chip" onClick={() => setDashboardMode(true)}>
               API 요청 대시보드
             </button>
+            </div>
           </div>
         </header>
 
