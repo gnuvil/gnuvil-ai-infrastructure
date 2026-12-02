@@ -45,6 +45,14 @@ class UpscaleHelpersTests(unittest.TestCase):
         wf = build_upscale_workflow("in.png", "m_x4.pth", 1.0)
         self.assertNotIn("4", wf)
         self.assertEqual(wf["9"]["inputs"]["images"], ["3", 0])
+        self.assertNotIn("90", wf)
+
+    def test_kept_checkpoint_is_an_unconnected_loader(self):
+        wf = build_upscale_workflow("in.png", "m_x4.pth", 0.5, keep_checkpoint="noob.safetensors")
+        self.assertEqual(wf["90"], {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "noob.safetensors"}})
+        # nothing reads from it, so ComfyUI never runs it
+        refs = [v for node in wf.values() for v in node["inputs"].values() if isinstance(v, list)]
+        self.assertNotIn("90", [r[0] for r in refs])
 
 
 @unittest.skipIf(upscale is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
@@ -57,6 +65,8 @@ class UpscaleEndpointTests(unittest.IsolatedAsyncioTestCase):
         client.is_available = AsyncMock(return_value=True)
         client.get_upscale_models = AsyncMock(return_value=MODELS)
         client.upload_image = AsyncMock(return_value={"name": "upscale_src.png"})
+        client.get_checkpoints = AsyncMock(return_value=["noob.safetensors", "other.safetensors"])
+        patch.object(upscale.db, "recent_image_models", return_value=["qwen.gguf", "noob.safetensors"]).start()
         self.create = patch.object(upscale.db, "create_generation", return_value=77).start()
         self.enqueue = patch.object(upscale.queue_service, "enqueue", AsyncMock()).start()
         patch.object(upscale, "log_generation_request").start()
@@ -66,7 +76,7 @@ class UpscaleEndpointTests(unittest.IsolatedAsyncioTestCase):
         path = self.dir / f"src_{width}x{height}.png"
         Image.new("RGB", (width, height)).save(path)
         patch.object(upscale.db, "get_generation", return_value={
-            "id": 5, "image_path": f"/outputs/{path.name}", "media_type": "image", "prompt": "1girl"}).start()
+            "id": 5, "image_path": f"/outputs/{path.name}", "media_type": "image", "prompt": "1girl", "model": "other.safetensors"}).start()
         patch.object(upscale.output_files, "find_result", return_value=path).start()
 
     async def test_generation_is_queued_at_the_requested_size(self):
@@ -79,6 +89,8 @@ class UpscaleEndpointTests(unittest.IsolatedAsyncioTestCase):
         workflow = self.enqueue.call_args.args[1]
         self.assertEqual(workflow["2"]["inputs"]["model_name"], "RealESRGAN_x4plus_anime_6B.pth")
         self.assertEqual(workflow["4"]["inputs"]["scale_by"], 0.5)
+        # the last used checkpoint stays loaded (the Qwen model is not a checkpoint and is skipped)
+        self.assertEqual(workflow["90"]["inputs"]["ckpt_name"], "noob.safetensors")
 
     async def test_result_larger_than_the_limit_is_refused_with_a_hint(self):
         self.source(1216, 832)

@@ -42,6 +42,19 @@ def pick_model(models: list[str], wanted: str | None) -> str:
     return next((m for m in models if "anime" in m.lower()), models[0])
 
 
+async def checkpoint_to_keep(source_model: str | None) -> str | None:
+    """The image model to keep loaded while upscaling: the one used last (most likely the one in VRAM),
+    else the source image's. None when neither is a checkpoint ComfyUI has."""
+    try:
+        checkpoints = set(await comfyui_client.get_checkpoints())
+    except Exception:
+        return None
+    for model in [*db.recent_image_models(), source_model]:
+        if model and model in checkpoints:
+            return model
+    return None
+
+
 @router.get("/upscale_models")
 async def upscale_models():
     if not await comfyui_client.is_available():
@@ -70,6 +83,7 @@ async def upscale(
         raise HTTPException(status_code=400, detail="업로드 파일과 source_generation_id 중 하나만 보내야 합니다.")
 
     source_prompt = ""
+    source_model = None
     parent_id = None
     if file is not None:
         content = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -87,6 +101,7 @@ async def upscale(
         content = path.read_bytes()
         filename = path.name
         source_prompt = row["prompt"] or ""
+        source_model = row["model"]
         parent_id = source_generation_id
 
     try:
@@ -107,7 +122,8 @@ async def upscale(
         upload = await comfyui_client.upload_image(f"upscale_{filename}", content)
     except ComfyUIUnavailableError as error:
         raise HTTPException(status_code=502, detail=f"ComfyUI에 이미지를 올리지 못했습니다: {error}") from None
-    workflow = build_upscale_workflow(upload["name"], model_name, scale / native_scale(model_name))
+    workflow = build_upscale_workflow(upload["name"], model_name, scale / native_scale(model_name),
+                                      keep_checkpoint=await checkpoint_to_keep(source_model))
 
     log_generation_request(
         "/api/upscale",

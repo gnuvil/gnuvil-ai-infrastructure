@@ -326,9 +326,14 @@ def apply_interpolation(workflow: dict, multiplier: int, model_name: str | None)
     return workflow
 
 
-def build_upscale_workflow(image_name: str, model_name: str, scale_by: float) -> dict:
+def build_upscale_workflow(image_name: str, model_name: str, scale_by: float, keep_checkpoint: str | None = None) -> dict:
     """Enlarges an image in ComfyUI's input folder with an ESRGAN-style model, then resizes the
-    model's fixed output (usually 4x) to the requested factor with Lanczos."""
+    model's fixed output (usually 4x) to the requested factor with Lanczos.
+
+    `keep_checkpoint` adds an unconnected checkpoint loader. It never runs, but ComfyUI marks every node
+    of a prompt as in use, so its RAM-pressure cache keeps that image model (and it stays in VRAM)
+    instead of dropping it while the upscale runs. The upscale model itself is dropped by the next
+    prompt that does not contain it."""
     workflow = {
         "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
         "2": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": model_name}},
@@ -339,6 +344,8 @@ def build_upscale_workflow(image_name: str, model_name: str, scale_by: float) ->
         workflow["4"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["3", 0], "upscale_method": "lanczos", "scale_by": scale_by}}
         last = "4"
     workflow["9"] = {"class_type": "SaveImage", "inputs": {"images": [last, 0], "filename_prefix": "local_image_ai_upscale"}}
+    if keep_checkpoint:
+        workflow["90"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": keep_checkpoint}}
     return workflow
 
 
