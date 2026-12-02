@@ -532,3 +532,29 @@ export async function unloadGpu(stopJobs: boolean): Promise<GpuUnloadResult> {
   })
   return handleJson<GpuUnloadResult>(res)
 }
+
+export interface QueueJob {
+  id: number
+  state: 'running' | 'queued'
+  /** 0 while being made; otherwise how many jobs are ahead. */
+  position: number
+  prompt: string
+  model: string
+  media_type: string
+  submitted_at: number | null
+  owner_name: string | null
+  mine: boolean
+  can_cancel: boolean
+}
+
+export interface QueueDetail {
+  jobs: QueueJob[]
+  /** Everything ComfyUI itself is holding, or null when it cannot be reached. */
+  comfy: { running: number; pending: number } | null
+  viewer: { name: string | null; is_admin: boolean }
+}
+
+export async function getQueueDetail(): Promise<QueueDetail> {
+  const res = await fetch('/api/queue/detail')
+  return handleJson<QueueDetail>(res)
+}

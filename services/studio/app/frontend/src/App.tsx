@@ -36,6 +36,7 @@ import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
 import Gallery from './components/Gallery'
 import GpuUnloadButton from './components/GpuUnloadButton'
+import QueueButton from './components/QueueButton'
 
 const SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde', 'ddim', 'lcm']
 
@@ -1687,6 +1688,7 @@ function App() {
             )}
             <div className="ml-auto flex items-center gap-2 flex-wrap">
             <GpuUnloadButton online={comfyOnline} onDone={() => void getGpuStatus().then(setGpu).catch(() => setGpu(null))} />
+            <QueueButton online={comfyOnline} />
             <button className="chip" onClick={() => setGalleryMode(true)}>
               🖼 갤러리
             </button>
