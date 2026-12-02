@@ -25,8 +25,7 @@ fetch() {
     got=$(stat -c %s "$part")
     [ "$got" = "$size" ] || { echo "Size mismatch for $name: $got != $size" >&2; rm -f "$part"; exit 1; }
     if [ -n "$sum" ]; then
-        printf '%s  %s
-' "$sum" "$part" | sha256sum -c -
+        echo "$sum  $part" | sha256sum -c -
     else
         echo "sha256 (pin this in the script): $(sha256sum "$part" | cut -d' ' -f1)"
     fi
