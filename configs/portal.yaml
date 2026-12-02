@@ -15,7 +15,7 @@ services:
     description: 노드 기반 이미지 생성 · NoobAI XL
     category: 이미지 생성
     icon: image
-    url: http://192.168.50.14:8188
+    url: https://comfyui.gnuvil.org
     gpu_service: comfyui
   studio:
     name: Image AI Studio
