@@ -50,7 +50,7 @@ class StudioGpuAdminTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_me_reports_permission_per_user(self):
         self.as_actor(None)
-        self.assertEqual(await admin.me(), {"user": None, "can_unload_gpu": False})
+        self.assertEqual(await admin.me(), {"user": None, "can_unload_gpu": False, "is_operator": False})
         self.as_actor(self.OTHER)
         self.assertFalse((await admin.me())["can_unload_gpu"])
         self.as_actor(self.ADMIN)
