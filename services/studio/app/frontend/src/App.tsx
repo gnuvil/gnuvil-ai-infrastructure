@@ -167,6 +167,7 @@ function App() {
   const [hiresFix, setHiresFix] = useState(false)
   const [hiresScale, setHiresScale] = useState(1.5)
   const [hiresDenoise, setHiresDenoise] = useState(0.5)
+  const [transparentBg, setTransparentBg] = useState(false)
 
   const [faceDetailer, setFaceDetailer] = useState(false)
   const [availableBbox, setAvailableBbox] = useState<string[]>([])
@@ -854,6 +855,7 @@ function App() {
           hires_fix: hiresOn,
           hires_scale: hiresScale,
           hires_denoise: hiresDenoise,
+          transparent_background: transparentBg,
             ...face,
         })
         generationId = res.generation_id
@@ -951,7 +953,7 @@ function App() {
       return (
         <div className="space-y-1.5">
           <a href={x.imageUrl} target="_blank" rel="noreferrer">
-            <img src={x.imageUrl} alt="generated" className="reveal rounded-xl w-full shadow-lg shadow-black/40 ring-1 ring-white/5" />
+            <img src={x.imageUrl} alt="generated" className="reveal bg-checker rounded-xl w-full shadow-lg shadow-black/40 ring-1 ring-white/5" />
           </a>
           {id && (
             <div className="flex flex-wrap gap-1">
@@ -1417,6 +1419,17 @@ function App() {
                   />
                 </label>
               </div>
+            )}
+          </div>
+          <div className="space-y-1 col-span-2">
+            <label className="flex items-center gap-2 text-xs text-neutral-400">
+              <input type="checkbox" checked={transparentBg} onChange={(e) => setTransparentBg(e.target.checked)} />
+              투명 배경 (캐릭터만 남기기 · 일반 생성에만)
+            </label>
+            {transparentBg && (
+              <p className="text-[11px] text-neutral-500 pl-6">
+                프롬프트에 simple background를 넣으면 더 깔끔하게 잘립니다. 유리·연기 같은 반투명은 비치지 않습니다.
+              </p>
             )}
           </div>
         </div>
@@ -2013,7 +2026,7 @@ function App() {
                   )}
                   {m.status === 'done' && m.imageUrl && !isVideoUrl(m.imageUrl) && (
                     <>
-                      <a href={m.imageUrl} target="_blank" rel="noreferrer"><img src={m.imageUrl} alt="generated" className="reveal rounded-xl max-w-full shadow-2xl shadow-black/40 ring-1 ring-white/5" /></a>
+                      <a href={m.imageUrl} target="_blank" rel="noreferrer"><img src={m.imageUrl} alt="generated" className="reveal bg-checker rounded-xl max-w-full shadow-2xl shadow-black/40 ring-1 ring-white/5" /></a>
                       <div className="flex flex-wrap gap-2">
                         <button
                           className="chip"

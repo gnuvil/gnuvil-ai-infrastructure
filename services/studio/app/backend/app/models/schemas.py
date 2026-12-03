@@ -29,6 +29,8 @@ class GenerateRequest(BaseModel):
     face_detailer_model: Optional[str] = None
     face_detailer_denoise: float = Field(default=0.5, ge=0.0, le=1.0)
     parent_image_id: Optional[int] = None
+    # cut the subject out after generation and save a PNG with a transparent background
+    transparent_background: bool = False
 
 
 class Img2ImgParams(BaseModel):

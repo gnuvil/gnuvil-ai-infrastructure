@@ -1,10 +1,14 @@
+from pathlib import Path
+
 from fastapi import APIRouter, HTTPException
 
 from app.core.comfyui_client import comfyui_client
 from app.models.schemas import GenerateRequest, GenerateResponse
 from app.services.workflow_service import build_txt2img_workflow
-from app.services import db, queue_service
+from app.services import background_removal, db, queue_service
 from app.services.request_logging import log_generation_request
+
+NO_BG_MODEL = "투명 배경 모델이 서버에 없습니다. 운영자가 services/studio/fetch-anime-seg.sh를 실행해야 합니다."
 
 router = APIRouter()
 
@@ -48,6 +52,9 @@ def apply_noobai_vpred_defaults(req: GenerateRequest) -> None:
 async def generate(req: GenerateRequest):
     apply_noobai_vpred_defaults(req)
     log_generation_request("/api/generate", req)
+
+    if req.transparent_background and not background_removal.available():
+        raise HTTPException(status_code=503, detail=NO_BG_MODEL)
 
     if not await comfyui_client.is_available():
         raise HTTPException(
@@ -94,6 +101,12 @@ async def generate(req: GenerateRequest):
         status="queued",
     )
 
-    await queue_service.enqueue(generation_id, workflow)
+    post_process = None
+    if req.transparent_background:
+        async def post_process(result_path: Path, _id=generation_id) -> Path:
+            await queue_service.publish_stage(_id, "배경 지우는 중")
+            return await background_removal.remove_background(result_path)
+
+    await queue_service.enqueue(generation_id, workflow, post_process)
 
     return GenerateResponse(generation_id=generation_id, prompt_id="", status="queued")
