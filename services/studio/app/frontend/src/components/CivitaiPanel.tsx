@@ -95,7 +95,7 @@ export default function CivitaiPanel({ onClose, onInstalled, onApply }: Props) {
     <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center p-4" onClick={onClose}>
       <div className="card w-full max-w-4xl flex flex-col gap-3 !p-4 max-h-[88vh]" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2">
-          <p className="text-sm font-semibold">Civitai에서 LoRA 찾기</p>
+          <p className="text-sm font-semibold">Civitai에서 LoRA 검색</p>
           <button className="ml-auto chip" onClick={onClose}>닫기</button>
         </div>
 
