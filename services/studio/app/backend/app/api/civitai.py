@@ -63,6 +63,9 @@ def install_name(file_name: str, version_id: int) -> str:
 def blocked(model: dict) -> bool:
     return bool(model.get("nsfw") or model.get("minor") or model.get("poi"))
 
+def too_big_message(size: int) -> str: 
+    """Say how big the file is, not only that it is too big."""
+    return f"파일이 너무 큽니다 ({size / 1024 ** 3:.1f}GB, 최대 {MAX_FILE_BYTES / 1024 ** 3:.0f}GB)."
 
 def pick_file(version: dict) -> dict | None:
     for f in version.get("files", []):
@@ -168,7 +171,7 @@ async def install(req: InstallRequest):
         raise HTTPException(status_code=400, detail="설치할 수 있는 .safetensors 파일이 없습니다.")
     size = int((file.get("sizeKB") or 0) * 1024)
     if size > MAX_FILE_BYTES:
-        raise HTTPException(status_code=400, detail="파일이 너무 큽니다 (최대 1GB).")
+        raise HTTPException(status_code=400, detail=too_big_message(size))
     name = install_name(file["name"], req.version_id)
     installed_as = f"{SUBFOLDER}/{name}"
     if (INSTALL_DIR / name).is_file():
