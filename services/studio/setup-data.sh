@@ -8,12 +8,9 @@ base=/srv/ai-data
 
 # Model folders (read-only for the containers; copy model files in as root)
 for d in loras vae controlnet ipadapter clip_vision ultralytics ultralytics/bbox \
-         diffusion_models text_encoders frame_interpolation upscale_models; do
+         diffusion_models text_encoders frame_interpolation upscale_models background_removal; do
     install -d -m 0755 -o root -g root "$base/models/comfyui/$d"
 done
-
-# Studio's own models (read-only for the container): the "투명 배경" cutter from fetch-anime-seg.sh
-install -d -m 0755 -o root -g root "$base/models/studio"
 
 # Studio-writable: LoRAs installed from Civitai (ComfyUI reads them as loras/civitai/...)
 install -d -m 0755 -o 1000 -g 1000 "$base/models/comfyui/loras/civitai"

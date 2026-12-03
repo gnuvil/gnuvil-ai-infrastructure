@@ -20,6 +20,8 @@ services:
     volumes:
       - ./entrypoint.sh:/usr/local/bin/gnuvil-comfyui:ro
       - ./gnuvil_lifecycle:/opt/ComfyUI/custom_nodes/gnuvil_lifecycle:ro
+      # ToonOut cutout node for Studio's "투명 배경" (BiRefNet code vendored inside, no extra packages)
+      - ./gnuvil_toonout:/opt/ComfyUI/custom_nodes/gnuvil_toonout:ro
       - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
       - type: bind
         source: /etc/gnuvil-ai/comfy-identity-token
@@ -44,6 +46,7 @@ services:
       - /srv/ai-data/models/comfyui/text_encoders:/opt/ComfyUI/models/text_encoders:ro
       - /srv/ai-data/models/comfyui/frame_interpolation:/opt/ComfyUI/models/frame_interpolation:ro
       - /srv/ai-data/models/comfyui/upscale_models:/opt/ComfyUI/models/upscale_models:ro
+      - /srv/ai-data/models/comfyui/background_removal:/opt/ComfyUI/models/background_removal:ro
       # DWPose weights; comfyui_controlnet_aux downloads them here on first use
       - /srv/ai-data/state/comfyui/controlnet_aux:/opt/ComfyUI/custom_nodes/comfyui_controlnet_aux/ckpts
       - /srv/ai-data/outputs/comfyui:/data/output

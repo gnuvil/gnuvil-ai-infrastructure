@@ -8,9 +8,6 @@ dependencies = [
   "aiohttp",
   "python-multipart",
   "pillow",
-  # transparent backgrounds (anime-seg ISNet on the CPU); 1.32 checked on the AVX-only Ivy Bridge VM
-  "numpy",
-  "onnxruntime==1.32.0",
 ]
 
 [tool.uv]
