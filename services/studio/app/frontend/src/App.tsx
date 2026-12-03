@@ -1136,7 +1136,7 @@ function App() {
               ))}
           </select>
           <button className="chip w-full justify-center" onClick={() => setCivitaiOpen(true)} disabled={!comfyOnline}>
-            🔎 Civitai에서 LoRA 찾기
+            🔎 Civitai에서 LoRA 검색
           </button>
           {selectedLoras.length > 0 && (
             <div className="space-y-1.5 pt-1">

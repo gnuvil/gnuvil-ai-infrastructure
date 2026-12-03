@@ -42,7 +42,7 @@
 
 ## Civitai LoRA 찾기
 
-사이드바 LoRA 아래 **🔎 Civitai에서 LoRA 찾기**에서 Civitai의 LoRA를 검색하고(NoobAI 호환 Illustrious·NoobAI / SDXL / 전체, 다운로드·평점·최신순), 서버에 있는 것은 **적용**(LoRA 선택 + 첫 트리거 단어를 프롬프트에 추가), 없는 것은 **설치**한다(`GET /api/civitai/search`, `POST /api/civitai/install`, `GET /api/civitai/installs/{id}`).
+사이드바 LoRA 아래 **🔎 Civitai에서 LoRA 검색**에서 Civitai의 LoRA를 검색하고(NoobAI 호환 Illustrious·NoobAI / SDXL / 전체, 다운로드·평점·최신순), 서버에 있는 것은 **적용**(LoRA 선택 + 첫 트리거 단어를 프롬프트에 추가), 없는 것은 **설치**한다(`GET /api/civitai/search`, `POST /api/civitai/install`, `GET /api/civitai/installs/{id}`).
 
 - 설치는 운영자 계정(`STUDIO_GPU_ADMINS`)만 한다. 받은 LoRA는 모든 사용자가 같이 쓰고 백업에도 들어간다.
 - `.safetensors`만 받고, Civitai가 공개한 SHA-256과 다르면 버린다. 파일 하나 최대 1GB, 설치 후 여유 공간 5GB 이상일 때만 받는다. 한 번에 하나씩 받는다.
