@@ -612,7 +612,7 @@ class ControllerTests(unittest.TestCase):
 
 class UnixTransportTests(unittest.TestCase):
     def test_web_client_and_host_server_round_trip_without_docker(self):
-        with tempfile.TemporaryDirectory(prefix="gnuvil-", dir="/private/tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix="gnuvil-", dir="/tmp")  # short path: Unix sockets allow ~100 bytes as directory:
             path = str(Path(directory) / "controller.sock")
             controller = Mock()
             controller.snapshot.return_value = {"services": {}, "metrics": {}}
