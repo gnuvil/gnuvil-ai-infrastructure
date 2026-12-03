@@ -65,7 +65,10 @@ class CivitaiHelpersTests(unittest.TestCase):
                                {"url": "https://img/b/original=true/2.jpeg", "nsfwLevel": 1, "type": "image"}])
         self.assertEqual(civitai.thumbnail(v), "https://img/b/width=320/2.jpeg")
         self.assertIsNone(civitai.thumbnail(version(1, images=[{"url": "u", "nsfwLevel": 8}])))
-
+    
+    def test_too_big_message_shows_the_size(self):
+        message = civitai.too_big_message(int(1.5 * 1024 ** 3))
+        self.assertEqual(message, "파일이 너무 큽니다 (1.5GB, 최대 1GB).")
 
 @unittest.skipIf(civitai is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
 class CivitaiEndpointTests(unittest.IsolatedAsyncioTestCase):
