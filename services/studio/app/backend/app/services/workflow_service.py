@@ -228,7 +228,24 @@ def apply_face_detailer(workflow: dict, enabled: bool, bbox_model: str | None, d
     return workflow
 
 
-def build_txt2img_workflow(req: GenerateRequest) -> tuple[dict, int]:
+CUTOUT_NODE = "GnuvilToonOutCutout"
+
+
+def apply_transparent_background(workflow: dict, cutout_model: str | None) -> dict:
+    """Cuts the character out of the final image (ComfyUI's gnuvil_toonout node, ToonOut on the GPU)
+    so SaveImage (node "9") writes an RGBA PNG. Must run after every step that changes the image."""
+    if not cutout_model:
+        return workflow
+    cutout_id = str(max(int(k) for k in workflow.keys()) + 1)
+    workflow[cutout_id] = {
+        "class_type": CUTOUT_NODE,
+        "inputs": {"image": workflow["9"]["inputs"]["images"], "model_name": cutout_model},
+    }
+    workflow["9"]["inputs"]["images"] = [cutout_id, 0]
+    return workflow
+
+
+def build_txt2img_workflow(req: GenerateRequest, cutout_model: str | None = None) -> tuple[dict, int]:
     workflow = copy.deepcopy(load_workflow("txt2img"))
     seed = req.seed if req.seed is not None else random.randint(0, 2**32 - 1)
 
@@ -247,6 +264,8 @@ def build_txt2img_workflow(req: GenerateRequest) -> tuple[dict, int]:
     apply_loras_and_vae(workflow, req.loras, req.vae)
     apply_hires_fix(workflow, req.hires_fix, req.hires_scale, req.hires_denoise)
     apply_face_detailer(workflow, req.face_detailer, req.face_detailer_model, req.face_detailer_denoise)
+    if req.transparent_background:
+        apply_transparent_background(workflow, cutout_model)
 
     return workflow, seed
 

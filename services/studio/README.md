@@ -36,7 +36,7 @@
 
 ## 투명 배경
 
-생성 옵션의 **투명 배경**을 켜면(`POST /api/generate`의 `"transparent_background": true`) 그림이 끝난 뒤 캐릭터만 남기고 배경을 지워 투명 PNG로 저장한다. skytnt/anime-seg의 ISNet(Apache-2.0)을 ONNX로 Studio 컨테이너의 CPU에서 돌리므로 ComfyUI와 GPU는 쓰지 않는다(AI VM에서 한 장 약 2초, 최대 메모리 약 1GB). 한 번에 하나씩 처리하고, 5분 동안 쓰지 않으면 모델을 메모리에서 내린다. 일반 생성(txt2img)에만 적용되며, 잘라내는 방식이라 유리·연기 같은 반투명 부분은 비치지 않는다. 프롬프트에 `simple background`를 넣으면 더 깔끔하다. 모델은 `sudo sh services/studio/fetch-anime-seg.sh`로 `/srv/ai-data/models/studio/isnetis.onnx`에 받는다(커밋 고정 + SHA-256 확인, 약 176MB). 모델이 없으면 이 옵션 요청은 503으로 거절한다.
+생성 옵션의 **투명 배경**을 켜면(`POST /api/generate`의 `"transparent_background": true`) 생성 워크플로 마지막(Hires Fix·디테일러 다음, 저장 직전)에 ComfyUI의 `GnuvilToonOutCutout` 노드가 붙어 캐릭터만 남긴 투명 PNG를 저장한다. 모델은 **ToonOut**(MIT): 애니메이션 캐릭터로 미세조정한 BiRefNet이라 머리카락 사이 틈과 테두리 번짐을 잘 처리한다. 노드는 `services/comfyui/gnuvil_toonout`에 있고 BiRefNet 코드(MIT)를 그대로 넣어 추가 패키지 없이 동작한다(ComfyUI 이미지 재빌드 불필요, 바인드 마운트 + 허용 목록). 평소엔 fp16으로 RAM에 있다가 자를 때만 ComfyUI에 VRAM을 비워 달라고 한 뒤 GPU에 올린다: V100에서 한 장 약 0.2초, VRAM 최대 약 1.6GB, ComfyUI 시작 후 첫 사용 때 디스크에서 읽는 데 약 20초. 일반 생성(txt2img)에만 적용되며, 잘라내는 방식이라 유리·연기 같은 반투명은 비치지 않는다. 모델은 `sudo sh services/studio/fetch-toonout.sh`로 `/srv/ai-data/models/comfyui/background_removal/`에 받는다(커밋 고정 + SHA-256 확인, 약 885MB). 노드나 모델이 없으면 이 옵션 요청은 503으로 거절한다.
 
 ## 태그 자동완성
 

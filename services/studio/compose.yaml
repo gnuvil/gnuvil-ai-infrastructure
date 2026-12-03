@@ -2,7 +2,7 @@
 services:
   studio:
     platform: linux/amd64
-    image: gnuvil-ai/studio:20261204-transparent
+    image: gnuvil-ai/studio:20261204-toonout
     build:
       context: .
     # Companion of the comfyui GPU group (configs/gpu-policy.yaml): started and stopped with ComfyUI.
@@ -30,8 +30,8 @@ services:
       # Civitai LoRA install target (ComfyUI sees it as loras/civitai) and optional API key file
       CIVITAI_LORA_DIR: /models/loras-civitai
       CIVITAI_TOKEN_FILE: /run/gnuvil-civitai/token
-      # anime segmentation model for "투명 배경" (services/studio/fetch-anime-seg.sh)
-      STUDIO_BG_MODEL: /models/studio/isnetis.onnx
+      # model file the "투명 배경" cutout asks ComfyUI's gnuvil_toonout node for (services/studio/fetch-toonout.sh)
+      STUDIO_CUTOUT_MODEL: birefnet_finetuned_toonout.pth
       # 0 = keep models in VRAM: ComfyUI owns the GPU while it runs, and reloading from disk is slow on this VM
       LOCAL_AI_IDLE_FREE_SECONDS: "0"
     ports:
@@ -45,8 +45,6 @@ services:
       - /srv/ai-data/models/comfyui/loras/civitai:/models/loras-civitai
       # optional Civitai API key: /etc/gnuvil-ai/civitai/token (root:1000 0640), read on every request
       - /etc/gnuvil-ai/civitai:/run/gnuvil-civitai:ro
-      # Studio's own models (read-only): the transparent-background cutter
-      - /srv/ai-data/models/studio:/models/studio:ro
       - /srv/ai-data/outputs/comfyui:/comfyui-output
       - /run/gnuvil-studio:/run/gnuvil-studio
       - ./app/backend/app/main.py:/app/backend/app/main.py:ro
