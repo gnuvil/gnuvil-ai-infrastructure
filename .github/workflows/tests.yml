@@ -1,0 +1,68 @@
+# Runs the repository's tests on GitHub's machines. Nothing here can reach the
+# AI VM: deployment only ever uses commits that passed this workflow.
+name: tests
+
+on:
+  push:
+    branches: [main, "studio-*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portal:
+    name: portal and controller
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+      - run: uv sync --project services/portal --locked
+      - run: make validate test PYTHON=services/portal/.venv/bin/python
+
+  studio:
+    name: studio backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.10.9"
+          python-version: "3.12"
+      - run: uv sync --project services/studio --locked
+      - run: services/studio/.venv/bin/python -m unittest discover -s tests -p "test_studio_*.py" -v
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+
+  frontend:
+    name: studio frontend build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/studio/app/frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: services/studio/app/frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
