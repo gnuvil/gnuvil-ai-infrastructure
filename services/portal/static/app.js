@@ -41,9 +41,10 @@
   const graph = document.getElementById('history-graph');
   const historyStatus = document.getElementById('history-status');
   const hover = document.getElementById('history-hover');
+  const hoverValue = document.getElementById('history-hover-value');
+  const hoverTime = document.getElementById('history-hover-time');
   const dateFormat = new Intl.DateTimeFormat('ko-KR', {timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
   const detailFormat = new Intl.DateTimeFormat('ko-KR', {timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
-  const hoverHint = '그래프에 마우스를 올리면 시간과 사용률을 볼 수 있습니다.';
   let historyData = null;
   let historyRequest = 0;
   graph.addEventListener('pointermove', event => {
@@ -55,9 +56,17 @@
     const start = historyData.start + index * interval;
     const end = start + interval;
     const value = historyData.values[index];
-    hover.textContent = `${detailFormat.format(start * 1000)} ~ ${detailFormat.format(end * 1000)} KST · ${value === null ? '기록 없음' : `최고 사용률 ${value}%`}`;
+    hoverValue.textContent = value === null ? '기록 없음' : `GPU 최고 사용률: ${value}%`;
+    hoverTime.textContent = `${detailFormat.format(start * 1000)} ~ ${detailFormat.format(end * 1000)} KST`;
+    hover.hidden = false;
+    const x = event.clientX - bounds.left;
+    const y = event.clientY - bounds.top;
+    const left = x + 14 + hover.offsetWidth <= bounds.width ? x + 14 : x - hover.offsetWidth - 14;
+    const top = y + 14 + hover.offsetHeight <= bounds.height ? y + 14 : y - hover.offsetHeight - 14;
+    hover.style.left = `${Math.max(0, Math.min(left, bounds.width - hover.offsetWidth))}px`;
+    hover.style.top = `${Math.max(0, Math.min(top, bounds.height - hover.offsetHeight))}px`;
   });
-  graph.addEventListener('pointerleave', () => { hover.textContent = hoverHint; });
+  graph.addEventListener('pointerleave', () => { hover.hidden = true; });
   async function updateHistory() {
     const request = ++historyRequest;
     try {
@@ -66,7 +75,7 @@
       const data = await response.json();
       if (request !== historyRequest) return;
       historyData = data;
-      hover.textContent = hoverHint;
+      hover.hidden = true;
       graph.replaceChildren();
       const svgNS = 'http://www.w3.org/2000/svg';
       const width = 720 / data.values.length;
@@ -101,7 +110,7 @@
     } catch (_) {
       if (request !== historyRequest) return;
       historyData = null;
-      hover.textContent = hoverHint;
+      hover.hidden = true;
       graph.replaceChildren();
       document.getElementById('history-start').textContent = '';
       document.getElementById('history-end').textContent = '';

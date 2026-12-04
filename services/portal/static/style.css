@@ -119,9 +119,11 @@
 .history-chart{display:grid;grid-template-columns:3.5em 1fr;gap:4px 8px;margin-top:24px}
 .history-y-axis{display:flex;flex-direction:column;justify-content:space-between;text-align:right;color:var(--muted);font-size:.75rem;line-height:1}
 #history-graph{width:100%;height:160px;background:repeating-linear-gradient(to bottom,var(--border) 0 1px,transparent 1px 50%);border-bottom:1px solid var(--border);color:var(--blue);fill:currentColor}
+.history-plot{position:relative;min-width:0;height:160px}
 .history-x-axis{grid-column:2;display:flex;justify-content:space-between;color:var(--muted);font-size:.75rem}
 .history-status{color:var(--muted);font-size:.8125rem;margin-top:8px}
-.history-hover{color:var(--text);font-size:.8125rem;margin-top:8px;min-height:1.65em;font-variant-numeric:tabular-nums}
+.history-hover{position:absolute;z-index:1;pointer-events:none;max-width:100%;padding:8px 10px;border:1px solid #4b5969;border-radius:5px;background:#17212d;color:#fff;box-shadow:0 4px 14px #0006;font-size:.75rem;line-height:1.5;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.history-hover strong,.history-hover span{display:block}
 @media(max-width:620px){.history-heading{flex-direction:column}.history-section{padding:18px}.history-x-axis{font-size:.6875rem}}
 .connection::before {
   content: "";
