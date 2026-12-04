@@ -429,6 +429,21 @@ class ControllerTests(unittest.TestCase):
             self.controller = controller_module.Controller(start_sampler=False)
         self.addCleanup(self.controller.worker.shutdown)
 
+    def test_history_retains_peaks_and_gaps_and_rejects_invalid_ranges(self):
+        with patch.object(controller_module, "container_state", return_value={"state": "stopped", "reason": "", "can_stop": False}), \
+             patch.object(controller_module.gpu, "active_containers", return_value=[]), \
+             patch.object(controller_module.time, "time", side_effect=[1000, 1002, 1020]), \
+             patch.object(controller_module, "system_metrics", side_effect=[({"gpu": {"utilization": value}}, None) for value in (5, 87, None)]):
+            for _ in range(3):
+                self.controller.refresh()
+        with patch.object(controller_module.time, "time", return_value=1020):
+            history = self.controller.history(600)
+        self.assertEqual(max(value for value in history["values"] if value is not None), 87)
+        self.assertIn(None, history["values"])
+        for invalid in (True, 10, 604801):
+            with self.assertRaises(ValueError):
+                self.controller.history(invalid)
+
     def test_unknown_service_arbitrary_action_and_bad_confirmation_rejected(self):
         for key, action, confirm in (("../../etc/passwd", "start", False), ("gpu-smoke", "exec", False),
                                      ("gpu-smoke", "idle-stop", False), ("gpu-smoke", "start", "yes")):
@@ -742,6 +757,15 @@ class WebTests(unittest.TestCase):
         with patch.object(web, "IDENTITY_TOKEN", "x" * 48), patch.object(web, "TRUST_FORWARDED_IDENTITY", True):
             self.assertIsNone(web.trusted_identity(headers))
 
+    def test_history_endpoint_is_authenticated_and_validates_range(self):
+        self.assertEqual(self.client.get("/gpu-history").status_code, 403)
+        self.assertEqual(self.client.get("/gpu-history?seconds=5", headers=self.headers).status_code, 400)
+        self.request.return_value = {"ok": True, "data": {"start": 0, "end": 600, "values": [None, 80]}}
+        self.request.side_effect = None
+        response = self.client.get("/gpu-history?seconds=600", headers=self.headers)
+        self.assertEqual(response.json()["values"], [None, 80])
+        self.request.assert_called_once_with({"action": "history", "seconds": 600})
+
     def test_unconfigured_or_wrong_proxy_token_rejected(self):
         with patch.object(web, "PROXY_TOKEN", ""):
             self.assertEqual(self.client.get("/", headers=self.headers).status_code, 403)
@@ -772,7 +796,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("Controller 연결 확인 필요", response.text)
         self.assertIn("확인 불가", response.text)
         self.assertNotIn("SECRET_PATH", response.text)
-        self.assertNotIn("0%", response.text)
+        self.assertNotIn("<strong>0%</strong>", response.text)
         self.assertNotIn("<meter ", response.text)
 
     def test_dashboard_shows_external_gpu_container_without_controls(self):

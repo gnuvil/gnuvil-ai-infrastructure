@@ -201,6 +201,19 @@ async def status(request: Request):
     return render(request, "dashboard.html", await snapshot())
 
 
+@app.get("/gpu-history")
+async def gpu_history(seconds: int = 3600):
+    if seconds not in {600, 1800, 3600, 21600, 86400, 604800}:
+        return JSONResponse({"detail": "지원하지 않는 기간입니다."}, status_code=400)
+    try:
+        result = await controller_request({"action": "history", "seconds": seconds})
+        if result.get("ok") is not True:
+            raise ValueError("History unavailable")
+        return JSONResponse(result["data"])
+    except (OSError, ValueError, KeyError, TimeoutError):
+        return JSONResponse({"detail": "GPU 기록을 가져올 수 없습니다."}, status_code=503)
+
+
 @app.post("/services/{service}/{action}", response_class=HTMLResponse)
 async def control(request: Request, service: str, action: str):
     global _cache_until

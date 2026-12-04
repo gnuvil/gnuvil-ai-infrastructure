@@ -2,6 +2,7 @@
 """Root-owned, bounded JSON-line API over a permission-restricted Unix socket."""
 
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ import importlib.util
 import io
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -27,6 +29,8 @@ module_spec.loader.exec_module(gpu)
 LOG = logging.getLogger("gnuvil.controller")
 IDLE_STOP = "idle-stop"
 IDLE_RETRY_SECONDS = 60
+HISTORY_RANGES = {600, 1800, 3600, 21600, 86400, 604800}
+HISTORY_INTERVAL = 10
 DOCKER_CGROUP = re.compile(r"(?:^|/)(?:docker-|docker/)([0-9a-f]{64})(?:\.scope|/|$)")
 
 
@@ -141,6 +145,7 @@ class Controller:
         self.cache = None
         self.cache_time = 0
         self.cpu_sample = None
+        self.gpu_history = deque(maxlen=604800 // HISTORY_INTERVAL + 1)
         self.sampler_stop = threading.Event()
         if start_sampler:
             threading.Thread(target=self.sample, daemon=True, name="host-sampler").start()
@@ -173,10 +178,38 @@ class Controller:
         external_gpu = external_gpu_containers(registered_ids)
         metrics, self.cpu_sample = system_metrics(self.cpu_sample)
         with self.cache_lock:
+            now = int(time.time())
+            bucket = now // HISTORY_INTERVAL * HISTORY_INTERVAL
+            value = (metrics.get("gpu") or {}).get("utilization")
+            if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
+                value = None
+            if self.gpu_history and bucket < self.gpu_history[-1][0]:
+                self.gpu_history.clear()
+            if self.gpu_history and bucket == self.gpu_history[-1][0]:
+                previous = self.gpu_history[-1][1]
+                self.gpu_history[-1] = (bucket, max(previous, value) if previous is not None and value is not None else previous if value is None else value)
+            else:
+                self.gpu_history.append((bucket, value))
+            while self.gpu_history and self.gpu_history[0][0] < now - 604800:
+                self.gpu_history.popleft()
             self.cache = {"services": states, "metrics": metrics, "active_gpu": active_gpu, "external_gpu": external_gpu,
                           "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             self.cache_time = time.monotonic()
         self.schedule_idle_shutdown(states)
+
+    def history(self, seconds):
+        if type(seconds) is not int or seconds not in HISTORY_RANGES:
+            raise ValueError("Invalid history range")
+        end = int(time.time())
+        start = end - seconds
+        count = min(360, seconds // HISTORY_INTERVAL)
+        values = [None] * count
+        with self.cache_lock:
+            for timestamp, value in self.gpu_history:
+                if start <= timestamp <= end and value is not None:
+                    index = min(count - 1, (timestamp - start) * count // seconds)
+                    values[index] = value if values[index] is None else max(values[index], value)
+        return {"start": start, "end": end, "values": values}
 
     def schedule_idle_shutdown(self, states):
         for key, seconds in self.idle_shutdowns.items():
@@ -360,6 +393,8 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
+            elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
+                result = {"ok": True, "data": self.server.controller.history(request["seconds"])}
             elif isinstance(request, dict) and set(request) == {"action", "service", "confirm"}:
                 result = self.server.controller.submit(request["service"], request["action"], request["confirm"])
             elif isinstance(request, dict) and set(request) == {"action", "service", "confirm", "actor"}:
