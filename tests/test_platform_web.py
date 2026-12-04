@@ -95,7 +95,7 @@ class PlatformWebTests(unittest.TestCase):
         response = self.client.post("/platform/inspect-image", headers=headers, data={"revision": "1"})
         self.assertEqual(response.status_code, 200)
         self.assertIn("로컬 이미지 검사 결과", response.text)
-        self.assertIn("실행은 아직 사용할 수 없습니다", response.text)
+        self.assertIn("이 검사만으로 작업 실행이 승인되지는 않습니다", response.text)
         self.assertIn("7860/tcp", response.text)
         self.assertNotIn("must-not-be-returned", response.text)
         other = {**headers, "X-Authentik-Uid": "other"}
@@ -116,7 +116,7 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn("CPU 작업 구성 미리보기", page.text)
         response = self.client.post("/platform/preview-cpu", headers=headers, data={"revision": "1"})
         self.assertEqual(response.status_code, 200)
-        self.assertIn("아직 실행할 수 없으며", response.text)
+        self.assertIn("이 구성을 직접 실행하지 말고", response.text)
         self.assertIn("network_mode: none", response.text)
         other = {**headers, "X-Authentik-Uid": "other"}
         self.assertEqual(self.client.post("/platform/preview-cpu", headers=other, data={"revision": "1"}).status_code, 403)

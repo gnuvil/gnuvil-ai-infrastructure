@@ -37,6 +37,19 @@ class PlatformApiTests(unittest.TestCase):
         self.assertTrue(dispatcher.dispatch(req("platform-list", {}))["ok"])
         self.assertTrue(path.exists())
 
+    def test_cpu_worker_is_disabled_by_default_and_missing_identity_fails_closed(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        dispatcher = Dispatcher(Path(self.temp.name) / 'disabled.db', POLICY, SECRET)
+        self.assertFalse(dispatcher.start_cpu_worker())
+        policy = deepcopy(POLICY)
+        policy['cpu_jobs']['enabled'] = True
+        enabled = Dispatcher(Path(self.temp.name) / 'missing.db', policy, SECRET)
+        with patch('platform_identity_lookup.read_api_token', side_effect=OSError('unavailable')):
+            self.assertFalse(enabled.start_cpu_worker())
+        self.assertFalse(enabled.cpu_enabled)
+        self.assertFalse(Path(self.temp.name, 'missing.db').exists())
+
     def test_real_unix_socket_rechecks_identity(self):
         path = str(Path(self.temp.name) / "controller.sock")
         dispatcher = Dispatcher(Path(self.temp.name) / "socket.db", POLICY, SECRET)
@@ -78,6 +91,16 @@ class PlatformApiTests(unittest.TestCase):
             preview = send(req("platform-preview-cpu", {"revision": job_revision}))
             self.assertFalse(preview["preview"]["executable"])
             self.assertIn("network_mode: none", preview["preview"]["compose"])
+            dispatcher.cpu_runtime = SimpleNamespace(logs=lambda _: "simulated log")
+            dispatcher.cpu_enabled = True
+            attest = {"revision": job_revision, "evidence": "Ivy Bridge AVX compatibility checked"}
+            self.assertEqual(send(req("platform-cpu-attest", attest))["code"], "forbidden")
+            self.assertTrue(send(req("platform-cpu-attest", attest, **admin))["ok"])
+            submitted = send(req("platform-cpu-submit", {"id": "cpu-job", "request_key": "socket-test-request-1"}))
+            self.assertTrue(submitted["ok"])
+            run_id = submitted["run_id"]
+            self.assertEqual(send(req("platform-cpu-cancel", {"run_id": run_id}, uid="other"))["code"], "forbidden")
+            self.assertTrue(send(req("platform-cpu-cancel", {"run_id": run_id}))["ok"])
         finally:
             server.shutdown()
             thread.join(timeout=5)

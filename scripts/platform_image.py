@@ -32,7 +32,8 @@ def inspect_local(image, *, timeout=2):
     try:
         process = subprocess.Popen((*DOCKER, "image", "inspect", "--format={{json .}}", "--", image),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   stdin=subprocess.DEVNULL, close_fds=True)
+                                   stdin=subprocess.DEVNULL, close_fds=True,
+                                   env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent", "DOCKER_CONFIG": "/nonexistent"})
     except OSError as exc:
         raise ImageUnavailable from exc
     output = bytearray()
@@ -124,7 +125,7 @@ def deployment_plan(spec, policy, inspection):
     spec = validate_spec(spec, policy)
     if not isinstance(inspection, dict) or inspection.get("image") != spec["image"]:
         raise ValueError("현재 이미지에 대한 검사 결과가 필요합니다.")
-    blockers = ["격리된 컨테이너 실행과 리소스 강제가 아직 구현되지 않았습니다.",
+    blockers = ["이미지 검사만으로 CPU 작업 실행 권한이나 호스트 자원이 보장되지 않습니다.",
                 "이미지의 Ivy Bridge 명령어 호환성은 실제 환경에서 확인해야 합니다."]
     if spec["mode"] == "service":
         blockers.append("인증된 프록시 연결과 서비스 준비 상태 검증이 아직 구현되지 않았습니다.")

@@ -54,8 +54,14 @@ def validate_policy(policy):
     bounded_int(execution["log_max_mib"], 1, 100, "log_max_mib")
     bounded_int(execution["log_max_files"], 1, 10, "log_max_files")
     cpu_jobs = policy["cpu_jobs"]
-    if not isinstance(cpu_jobs, dict) or set(cpu_jobs) != {"max_active", "max_total_memory_mib", "max_queued_per_member", "max_runtime_seconds"}:
+    if not isinstance(cpu_jobs, dict) or set(cpu_jobs) != {"enabled", "min_free_memory_mib", "min_free_disk_mib", "max_retained_containers", "poll_seconds", "max_active", "max_total_memory_mib", "max_queued_per_member", "max_runtime_seconds"}:
         raise ValueError("잘못된 CPU 작업 정책입니다.")
+    if type(cpu_jobs["enabled"]) is not bool:
+        raise ValueError("CPU 실행 활성화 설정은 불리언이어야 합니다.")
+    bounded_int(cpu_jobs["min_free_memory_mib"], 1024, 1048576, "min_free_memory_mib")
+    bounded_int(cpu_jobs["min_free_disk_mib"], 1024, 1048576, "min_free_disk_mib")
+    bounded_int(cpu_jobs["max_retained_containers"], 1, 1000, "max_retained_containers")
+    bounded_int(cpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
     bounded_int(cpu_jobs["max_active"], 1, 8, "max_active")
     bounded_int(cpu_jobs["max_total_memory_mib"], 64, 1048576, "max_total_memory_mib")
     bounded_int(cpu_jobs["max_queued_per_member"], 1, 100, "max_queued_per_member")
@@ -156,7 +162,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3):
+            if version not in (0, 1, 2, 3, 4):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -209,6 +215,12 @@ class Store:
                 db.execute("CREATE INDEX cpu_runs_status_id ON cpu_runs(status, id)")
                 db.execute("CREATE UNIQUE INDEX cpu_run_container_id ON cpu_runs(container_id) WHERE container_id IS NOT NULL")
                 db.execute("PRAGMA user_version=3")
+                version = 3
+            if version == 3:
+                db.execute("ALTER TABLE service_revisions ADD COLUMN cpu_verified_by TEXT")
+                db.execute("ALTER TABLE service_revisions ADD COLUMN cpu_verified_at TEXT")
+                db.execute("ALTER TABLE service_revisions ADD COLUMN cpu_verified_note TEXT")
+                db.execute("PRAGMA user_version=4")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -300,6 +312,23 @@ class Store:
                 db.execute("UPDATE services SET spec=? WHERE id=?", (json.dumps(spec, ensure_ascii=False, sort_keys=True), row["service_id"]))
             db.execute("UPDATE service_revisions SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending'",
                        ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, revision_id))
+
+    def attest_cpu_compatibility(self, principal, revision_id, evidence):
+        if role(principal, self.policy) != "admin":
+            raise PermissionError("관리자만 호환성 검증을 기록할 수 있습니다.")
+        if (type(revision_id) is not int or revision_id < 1 or not isinstance(evidence, str)
+                or not 10 <= len(evidence.strip()) <= 500 or any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
+            raise ValueError("호환성 확인 근거를 10~500자로 입력하세요.")
+        with self.transaction() as db:
+            row = db.execute("""SELECT r.spec, r.status, s.spec AS current_spec, s.status AS service_status
+                                FROM service_revisions r JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision_id,)).fetchone()
+            if not row or row["status"] != "approved" or row["service_status"] != "approved":
+                raise ValueError("승인된 현재 버전이 아닙니다.")
+            spec = validate_spec(json.loads(row["spec"]), self.policy)
+            if spec != json.loads(row["current_spec"]) or spec["gpu"] or spec["mode"] != "job":
+                raise ValueError("현재 승인된 CPU 작업만 검증할 수 있습니다.")
+            db.execute("UPDATE service_revisions SET cpu_verified_by=?, cpu_verified_at=?, cpu_verified_note=? WHERE id=?",
+                       (principal.uid, timestamp(utcnow()), evidence.strip(), revision_id))
 
     def request_lease(self, principal, service_id, gpu_group, minutes, purpose=""):
         role(principal, self.policy)

@@ -13,9 +13,10 @@
   <main>
     <div class="platform-intro"><div><p class="eyebrow">서비스 관리</p><h1>새로운 아이디어를 등록하세요</h1><p>직접 만든 이미지를 등록하면 운영진이 설정을 검토합니다.</p></div><span class="platform-badge">{{ '운영진' if role == 'admin' else '회원' }}</span></div>
     {% if message %}<p class="platform-notice" role="status">{{ message }}</p>{% endif %}
-    <p class="platform-warning">현재 등록과 승인만 가능합니다. 이미지 다운로드, 실행과 접속 주소는 아직 제공되지 않습니다.</p>
+    {% if cpu_available %}<p class="platform-warning">CPU 일회성 작업만 실행할 수 있습니다. GPU 작업과 웹 서비스 실행·접속 주소는 아직 제공되지 않습니다.</p>{% else %}<p class="platform-warning">CPU 작업 실행기가 비활성화되어 있습니다. 이미지 다운로드와 서비스 실행·접속 주소는 아직 제공되지 않습니다.</p>{% endif %}
+    {% if logs %}<section class="platform-panel" aria-labelledby="logs-title"><h2 id="logs-title">CPU 작업 #{{ logs.run_id }} 로그</h2><p>최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p><pre class="compose-preview"><code>{{ logs.logs }}</code></pre></section>{% endif %}
     {% if execution_preview %}<section class="platform-panel" aria-labelledby="preview-title"><h2 id="preview-title">CPU 작업 실행 구성 미리보기</h2>
-      <p class="platform-warning">검토용 구성입니다. 아직 실행할 수 없으며, 운영 환경에서 이 구성을 실행하지 마세요.</p>
+      <p class="platform-warning">검토용 구성입니다. 이 구성을 직접 실행하지 말고 CPU 작업 요청 기능을 사용하세요.</p>
       <p>네트워크·GPU·호스트 경로 없이 비특권 사용자와 읽기 전용 파일시스템으로 제한합니다. 설정 지문: <code>{{ execution_preview.compose_sha256 }}</code></p>
       <pre class="compose-preview"><code>{{ execution_preview.compose }}</code></pre>
       <p>실행 전 남은 조건:</p><ul>{% for blocker in execution_preview.blockers %}<li>{{ blocker }}</li>{% endfor %}</ul>
@@ -28,7 +29,7 @@
         <div><dt>노출 포트</dt><dd>{{ inspection.inspection.exposed_ports|join(', ') if inspection.inspection.exposed_ports else '선언 없음' }}</dd></div>
         <div><dt>이미지 볼륨</dt><dd>{{ inspection.inspection.declared_volume_count }}개 선언</dd></div>
         <div><dt>Health Check</dt><dd>{{ '선언됨' if inspection.inspection.image_healthcheck_declared else '선언 없음' }}</dd></div></dl>
-      <p class="platform-warning">실행은 아직 사용할 수 없습니다.</p><ul>{% for blocker in inspection.plan.blockers %}<li>{{ blocker }}</li>{% endfor %}</ul>
+      <p class="platform-warning">이 검사만으로 작업 실행이 승인되지는 않습니다.</p><ul>{% for blocker in inspection.plan.blockers %}<li>{{ blocker }}</li>{% endfor %}</ul>
     </section>{% endif %}
     {% if review %}
     <section class="platform-panel"><h2>신청 내용을 확인해 주세요</h2><p>이 설정으로 관리자에게 승인 요청을 보냅니다.</p>
@@ -80,12 +81,30 @@
             {% if role == 'admin' and service.status == 'approved' and revision.status == 'pending' %}<form action="/platform/decision-image" method="post" class="platform-actions"><input type="hidden" name="revision" value="{{ revision.id }}"><button type="submit" name="decision" value="approve">이미지 변경 승인</button><button class="secondary" type="submit" name="decision" value="reject">거부</button></form>{% endif %}
           </div>{% endfor %}
         </details>
+        {% if service.status == 'approved' and service.spec.mode == 'job' and not service.spec.gpu %}
+          {% if service.current_revision and service.current_revision.cpu_verified_at %}<p>CPU 호환성 검증 기록: {{ service.current_revision.cpu_verified_note }}</p>
+          {% elif role == 'admin' and service.current_revision %}<details class="service-review"><summary>CPU 호환성 확인 기록</summary><p>Ivy Bridge 명령어와 전이 의존성을 확인한 근거를 기록하세요. 이미지 메타데이터만으로는 검증할 수 없습니다. 비밀값은 입력하지 마세요.</p><form action="/platform/cpu-attest" method="post" class="platform-form"><input type="hidden" name="revision" value="{{ service.current_revision.id }}"><div class="platform-fields"><label>확인 근거 <input name="evidence" minlength="10" maxlength="500" required></label></div><div class="platform-actions"><button type="submit">검증 기록</button></div></form></details>
+          {% else %}<p>운영진의 CPU 호환성 검증이 필요합니다.</p>{% endif %}
+          {% if cpu_available and service.current_revision and service.current_revision.cpu_verified_at %}<form action="/platform/cpu-submit" method="post" class="platform-actions"><input type="hidden" name="id" value="{{ service.id }}"><input type="hidden" name="request_key" value="{{ run_keys[service.id] }}"><button type="submit">CPU 작업 요청</button></form>
+          {% elif not cpu_available %}<p>CPU 작업 실행기가 설정되지 않았습니다.</p>{% endif %}
+        {% endif %}
         {% if service.status == 'approved' %}<details class="service-review"><summary>이미지 변경 요청</summary><p>새 고정 태그와 다이제스트를 입력하세요. 관리자가 승인하기 전에는 현재 승인 이미지가 바뀌지 않습니다.</p>
           <form action="/platform/update-image" method="post" class="platform-form"><input type="hidden" name="id" value="{{ service.id }}"><div class="platform-fields"><label>새 이미지 주소 <input name="image" maxlength="512" required placeholder="ghcr.io/gnuvil/example:2.0@sha256:…"></label></div><div class="platform-actions"><button type="submit">이미지 변경 요청</button></div></form>
         </details>{% endif %}
       </div>
       {% if role == 'admin' and service.status == 'pending' %}<form action="/platform/decision" method="post" class="platform-actions"><input type="hidden" name="id" value="{{ service.id }}"><button type="submit" name="decision" value="approve">승인</button><button class="secondary" type="submit" name="decision" value="reject">거부</button></form>{% endif %}
       </article>{% endfor %}
+    </section>
+    <section class="platform-panel"><h2>CPU 작업 이력</h2><p>최근 100개 작업입니다. 상태를 다시 보려면 페이지를 새로고침하세요.</p>
+      {% if not cpu_runs %}<p>표시할 CPU 작업이 없습니다.</p>{% endif %}
+      {% for run in cpu_runs %}<article class="platform-service"><div><strong>{{ run.service_id }} · #{{ run.id }}</strong>
+        <p>{{ {'queued':'대기 중','starting':'시작 중','running':'실행 중','completed':'완료','failed':'실패','cancelled':'취소됨','blocked':'시작 차단','recovery_required':'운영자 확인 필요'}[run.status] }}{% if run.exit_code is not none %} · 종료 코드 {{ run.exit_code }}{% endif %}</p>
+        <small>요청 <time datetime="{{ run.created_at }}" data-local-time>{{ run.created_at }}</time>{% if run.started_at %} · 시작 <time datetime="{{ run.started_at }}" data-local-time>{{ run.started_at }}</time>{% endif %}{% if run.ended_at %} · 종료 <time datetime="{{ run.ended_at }}" data-local-time>{{ run.ended_at }}</time>{% endif %}</small>
+        {% if run.reason %}<p>사유: {{ {'identity_unverified':'회원 상태를 확인할 수 없음','preflight_failed':'실행 전 검사를 통과하지 못함','approval_changed':'승인 설정이 변경됨','memory_policy_changed':'메모리 정책이 변경됨','policy_changed':'정책 검증 실패','cpu_compatibility_unverified':'CPU 호환성 검증 필요','start_uncertain':'시작 결과가 불확실함','status_uncertain':'컨테이너 상태를 확인할 수 없음','deadline_exceeded':'최대 실행 시간 초과','controller_restarted':'컨트롤러 재시작으로 확인 필요','nonzero_exit':'작업이 오류 코드로 종료됨','completed':'작업 완료','cancelled':'요청 취소됨'}.get(run.reason, '운영자 확인 필요') }}</p>{% endif %}
+      </div><div>
+        {% if run.status in ['queued', 'blocked'] %}<form action="/platform/cpu-cancel" method="post" class="platform-actions"><input type="hidden" name="run_id" value="{{ run.id }}"><button class="secondary" type="submit">대기 취소</button></form>{% endif %}
+        {% if run.status in ['running', 'completed', 'failed', 'recovery_required'] %}<form action="/platform/cpu-logs" method="post" class="platform-actions"><input type="hidden" name="run_id" value="{{ run.id }}"><button class="secondary" type="submit">로그 보기</button></form>{% endif %}
+      </div></article>{% endfor %}
     </section>
   </main>
 </div>

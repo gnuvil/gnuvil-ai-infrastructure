@@ -44,15 +44,37 @@ class CpuJobs:
             queued = db.execute("SELECT count(*) FROM cpu_runs WHERE owner_uid=? AND status IN ('queued','blocked')", (principal.uid,)).fetchone()[0]
             if queued >= limits["max_queued_per_member"]:
                 raise ValueError("대기 작업 수 제한에 도달했습니다.")
-            revisions = db.execute("SELECT id, spec FROM service_revisions WHERE service_id=? AND status='approved' ORDER BY id DESC", (service_id,)).fetchall()
+            revisions = db.execute("SELECT id, spec, cpu_verified_by, cpu_verified_at, cpu_verified_note FROM service_revisions WHERE service_id=? AND status='approved' ORDER BY id DESC", (service_id,)).fetchall()
             revision = next((row for row in revisions if json.loads(row["spec"]) == spec), None)
             if not revision:
                 raise ValueError("현재 승인된 버전을 확인할 수 없습니다.")
+            if not all(revision[field] for field in ("cpu_verified_by", "cpu_verified_at", "cpu_verified_note")):
+                raise ValueError("운영진의 CPU 호환성 검증이 필요합니다.")
             cursor = db.execute("""INSERT INTO cpu_runs(owner_uid, request_key, service_id, revision_id, spec,
                                    memory_mib, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)""",
                                 (principal.uid, request_key, service_id, revision["id"],
                                  json.dumps(spec, ensure_ascii=False, sort_keys=True), spec["memory_mib"], timestamp(utcnow())))
             return cursor.lastrowid
+
+    def history(self, principal):
+        actor_role = role(principal, self.store.policy)
+        with closing(self.store.connect()) as db:
+            query = "SELECT id, owner_uid, service_id, status, created_at, started_at, ended_at, exit_code, reason FROM cpu_runs"
+            if actor_role == "admin":
+                rows = db.execute(query + " ORDER BY id DESC LIMIT 100").fetchall()
+            else:
+                rows = db.execute(query + " WHERE owner_uid=? ORDER BY id DESC LIMIT 100", (principal.uid,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def owned_run(self, principal, run_id):
+        actor_role = role(principal, self.store.policy)
+        if type(run_id) is not int or run_id < 1:
+            raise ValueError("작업 번호를 확인하세요.")
+        with closing(self.store.connect()) as db:
+            row = db.execute("SELECT * FROM cpu_runs WHERE id=?", (run_id,)).fetchone()
+        if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
+            raise PermissionError("작업을 볼 권한이 없습니다.")
+        return dict(row)
 
     def cancel(self, principal, run_id):
         actor_role = role(principal, self.store.policy)
@@ -87,6 +109,10 @@ class CpuJobs:
                     or spec["gpu"] or spec["mode"] != "job" or row["memory_mib"] != spec["memory_mib"]):
                 db.execute("UPDATE cpu_runs SET status='blocked', reason='approval_changed' WHERE id=?", (row["id"],))
                 return None
+            revision = db.execute("SELECT status, cpu_verified_by, cpu_verified_at, cpu_verified_note FROM service_revisions WHERE id=? AND service_id=?", (row["revision_id"], row["service_id"])).fetchone()
+            if not revision or revision["status"] != "approved" or not all(revision[field] for field in ("cpu_verified_by", "cpu_verified_at", "cpu_verified_note")):
+                db.execute("UPDATE cpu_runs SET status='blocked', reason='cpu_compatibility_unverified' WHERE id=?", (row["id"],))
+                return None
             if spec["memory_mib"] > limits["max_total_memory_mib"]:
                 db.execute("UPDATE cpu_runs SET status='blocked', reason='memory_policy_changed' WHERE id=?", (row["id"],))
                 return None
@@ -110,6 +136,31 @@ class CpuJobs:
                                 FROM cpu_runs r JOIN services s ON s.id=r.service_id WHERE r.id=?""", (run_id,)).fetchone()
         return bool(row and row["run_status"] == "starting" and row["service_status"] == "approved"
                     and json.loads(row["run_spec"]) == json.loads(row["service_spec"]))
+
+    def launch_with_guard(self, run, start, now=None):
+        """Hold the DB write fence across the bounded create/start operation."""
+        with self.store.transaction() as db:
+            row = db.execute("""SELECT r.status AS run_status, r.spec AS run_spec,
+                                       s.status AS service_status, s.spec AS service_spec,
+                                       v.status AS revision_status, v.cpu_verified_by, v.cpu_verified_at, v.cpu_verified_note
+                                FROM cpu_runs r JOIN services s ON s.id=r.service_id
+                                JOIN service_revisions v ON v.id=r.revision_id AND v.service_id=r.service_id WHERE r.id=?""", (run["id"],)).fetchone()
+            if (not row or row["run_status"] != "starting" or row["service_status"] != "approved"
+                    or row["revision_status"] != "approved" or not all(row[field] for field in ("cpu_verified_by", "cpu_verified_at", "cpu_verified_note"))
+                    or json.loads(row["run_spec"]) != run["spec"] or json.loads(row["service_spec"]) != run["spec"]):
+                if row and row["run_status"] == "starting":
+                    db.execute("UPDATE cpu_runs SET status='blocked', reason='approval_changed' WHERE id=?", (run["id"],))
+                return False
+            try:
+                container_id = start(run)
+                if not isinstance(container_id, str) or not CONTAINER_ID.fullmatch(container_id):
+                    raise ValueError("invalid container ID")
+                db.execute("UPDATE cpu_runs SET status='running', container_id=?, started_at=? WHERE id=? AND status='starting'",
+                           (container_id, timestamp(now or utcnow()), run["id"]))
+            except Exception:
+                db.execute("UPDATE cpu_runs SET status='recovery_required', reason='start_uncertain' WHERE id=? AND status='starting'", (run["id"],))
+                return False
+            return True
 
     def mark_running(self, run_id, container_id, now=None):
         if not isinstance(container_id, str) or not CONTAINER_ID.fullmatch(container_id):
@@ -160,6 +211,7 @@ class CpuScheduler:
             self.jobs.recover_after_restart()
 
     def tick(self, now=None):
+        supplied_now = now
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("scheduler time must be timezone-aware")
@@ -191,9 +243,7 @@ class CpuScheduler:
                 self.jobs.block_before_start(run["id"], "approval_changed")
                 return
             try:
-                container_id = self.runtime.start(run)
-                if not self.jobs.mark_running(run["id"], container_id, now):
-                    self.jobs.require_recovery(run["id"], "start_uncertain")
+                self.jobs.launch_with_guard(run, self.runtime.start, supplied_now)
             except Exception:
                 self.jobs.require_recovery(run["id"], "start_uncertain")
 

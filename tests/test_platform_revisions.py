@@ -115,7 +115,7 @@ class RevisionsTests(unittest.TestCase):
         db.close()
         upgraded = Store(path, POLICY)
         with upgraded.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(db.execute("SELECT status FROM leases").fetchone()[0], "queued")
             rev = db.execute("SELECT * FROM service_revisions").fetchone()
             self.assertEqual((rev["status"], rev["decided_by"], json.loads(rev["spec"])["image"]), ("approved", ADMIN.uid, SPEC["image"]))

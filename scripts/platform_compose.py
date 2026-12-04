@@ -42,13 +42,13 @@ def preview_cpu_job(spec, policy, metadata):
     if environment:
         definition["environment"] = environment
     compose = {"name": "gnuvil-member-" + service,
-               "x-gnuvil-preview-only": "Review only; no workload execution is enabled",
+               "x-gnuvil-preview-only": "Review only; this document does not start workloads",
                "services": {service: definition}}
     document = yaml.safe_dump(compose, allow_unicode=True, sort_keys=True)
     fingerprint = hashlib.sha256(document.encode("utf-8")).hexdigest()
     return {"compose": document,
             "compose_sha256": fingerprint, "image_id": inspection["image_id"],
             "executable": False,
-            "blockers": ["컨테이너 실행 및 총 메모리·디스크 사용량 관리가 아직 구현되지 않았습니다.",
-                         "Ivy Bridge CPU 명령어 호환성은 실제 대상 환경에서 확인해야 합니다.",
-                         "일회성 작업의 최대 실행 시간 및 정상 종료 관리가 아직 구현되지 않았습니다."]}
+            "blockers": ["실행 요청 시 현재 회원 권한과 호스트 메모리·디스크 여유를 다시 확인해야 합니다.",
+                         "Ivy Bridge CPU 명령어 호환성은 관리자가 근거를 기록해야 합니다.",
+                         "최대 실행 시간 초과 시 강제 종료하지 않고 운영자 확인을 기다립니다."]}

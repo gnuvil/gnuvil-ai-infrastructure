@@ -1,4 +1,4 @@
-"""Registration-only controller protocol; no image pull or workload execution."""
+"""Controller protocol for registrations and explicitly enabled CPU jobs."""
 
 from contextlib import closing
 import json
@@ -6,11 +6,12 @@ import sqlite3
 
 from platform_auth import authenticate
 from platform_compose import PreviewUnavailable, preview_cpu_job
+from platform_cpu_jobs import CpuJobs
 from platform_state import role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local
 
 
-def handle(store, request, secret, *, inspector=inspect_local):
+def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None, cpu_enabled=False):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
@@ -27,20 +28,42 @@ def handle(store, request, secret, *, inspector=inspect_local):
             else:
                 rows = db.execute("SELECT * FROM services WHERE owner_uid=? ORDER BY created_at DESC, id LIMIT 501", (principal.uid,)).fetchall()
             for row in rows:
-                revisions = db.execute("""SELECT id, spec, status, requested_by, created_at, decided_at, decided_by
+                revisions = db.execute("""SELECT id, spec, status, requested_by, created_at, decided_at, decided_by, cpu_verified_by, cpu_verified_at, cpu_verified_note
                                           FROM service_revisions WHERE service_id=? ORDER BY id DESC LIMIT 5""", (row["id"],)).fetchall()
+                current = db.execute("""SELECT id, cpu_verified_at, cpu_verified_by, cpu_verified_note FROM service_revisions
+                                        WHERE service_id=? AND status='approved' AND spec=? ORDER BY id DESC LIMIT 1""", (row["id"], row["spec"])).fetchone()
                 item = {"id": row["id"], "owner_uid": row["owner_uid"], "status": row["status"],
-                        "created_at": row["created_at"], "spec": json.loads(row["spec"]), "revisions": [
+                        "created_at": row["created_at"], "spec": json.loads(row["spec"]),
+                        "current_revision": dict(current) if current else None, "revisions": [
                     {"id": rev["id"], "image": json.loads(rev["spec"])["image"], "status": rev["status"],
                      "requested_by": rev["requested_by"], "created_at": rev["created_at"],
-                     "decided_at": rev["decided_at"], "decided_by": rev["decided_by"]} for rev in revisions]}
+                     "decided_at": rev["decided_at"], "decided_by": rev["decided_by"],
+                     "cpu_verified_by": rev["cpu_verified_by"], "cpu_verified_at": rev["cpu_verified_at"], "cpu_verified_note": rev["cpu_verified_note"]} for rev in revisions]}
                 candidate = services + [item]
                 # Leave room for the rest of the socket response and the proxy envelope.
                 if len(candidate) > 500 or len(json.dumps(candidate, ensure_ascii=False).encode()) > 180000:
                     truncated = True
                     break
                 services = candidate
-        return {"ok": True, "role": actor, "services": services, "truncated": truncated}
+        return {"ok": True, "role": actor, "services": services, "truncated": truncated,
+                "cpu_runs": CpuJobs(store).history(principal), "cpu_available": cpu_enabled and cpu_runtime is not None}
+    if action == "platform-cpu-attest" and set(data) == {"revision", "evidence"}:
+        store.attest_cpu_compatibility(principal, data["revision"], data["evidence"])
+        return {"ok": True}
+    if action == "platform-cpu-submit" and set(data) == {"id", "request_key"}:
+        if not cpu_enabled or cpu_runtime is None:
+            raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")
+        return {"ok": True, "run_id": CpuJobs(store).submit(principal, data["id"], data["request_key"])}
+    if action == "platform-cpu-cancel" and set(data) == {"run_id"}:
+        if type(data["run_id"]) is not int or data["run_id"] < 1:
+            raise ValueError("작업 번호를 확인하세요.")
+        CpuJobs(store).cancel(principal, data["run_id"])
+        return {"ok": True}
+    if action == "platform-cpu-logs" and set(data) == {"run_id"}:
+        run = CpuJobs(store).owned_run(principal, data["run_id"])
+        if cpu_runtime is None or not run["container_id"]:
+            raise PreviewUnavailable("확인할 수 있는 작업 로그가 없습니다.")
+        return {"ok": True, "run_id": run["id"], "logs": cpu_runtime.logs(run)}
     if action == "platform-register" and set(data) == {"spec"}:
         try:
             spec = store.register(principal, data["spec"])
@@ -97,39 +120,77 @@ def handle(store, request, secret, *, inspector=inspect_local):
 class Dispatcher:
     """Validate each proxy assertion before opening the protected state database."""
 
-    def __init__(self, path, policy, secret, *, inspector=inspect_local):
+    def __init__(self, path, policy, secret, *, inspector=inspect_local, cpu_runtime=None, cpu_enabled=False):
         import threading
         from platform_state import validate_policy
         self.path = path
         self.policy = validate_policy(policy)
         self.secret = secret
         self.inspector = inspector
+        self.cpu_runtime = cpu_runtime
+        self.cpu_enabled = cpu_enabled
         self._store = None
         self._lock = threading.Lock()
+        self._cpu_thread = None
+        self._cpu_stop = threading.Event()
 
-    def dispatch(self, request):
+    def _get_store(self):
         import os
         import stat
         from pathlib import Path
         from platform_state import Store
+        with self._lock:
+            if self._store is None:
+                directory = Path(self.path).parent
+                info = directory.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    raise OSError("State directory is not private")
+                db_path = Path(self.path)
+                if db_path.is_symlink():
+                    raise OSError("State database cannot be a symlink")
+                self._store = Store(db_path, self.policy)
+            return self._store
 
+    def start_cpu_worker(self):
+        """Enable only after explicit policy and trusted identity configuration."""
+        import logging
+        import os
+        import threading
+        from platform_cpu_jobs import CpuJobs, CpuScheduler
+        from platform_cpu_runtime import CpuDockerRuntime
+        from platform_identity_lookup import AuthentikMembership, read_api_token
+        if not self.policy["cpu_jobs"]["enabled"]:
+            return False
+        try:
+            identity = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
+            runtime = CpuDockerRuntime(self.policy, identity)
+            scheduler = CpuScheduler(CpuJobs(self._get_store()), runtime)
+            scheduler.recover_after_restart()
+        except Exception as error:
+            logging.getLogger("gnuvil.controller").error("CPU worker unavailable: %s", type(error).__name__)
+            return False
+        self.cpu_runtime, self.cpu_enabled = runtime, True
+        def loop():
+            try:
+                while not self._cpu_stop.is_set():
+                    scheduler.tick()
+                    self._cpu_stop.wait(self.policy["cpu_jobs"]["poll_seconds"])
+            except Exception as error:
+                self.cpu_enabled = False
+                logging.getLogger("gnuvil.controller").error("CPU worker stopped: %s", type(error).__name__)
+        self._cpu_thread = threading.Thread(target=loop, name="cpu-job-worker", daemon=True)
+        self._cpu_thread.start()
+        return True
+
+    def dispatch(self, request):
+        from platform_cpu_runtime import RuntimeRefused
         try:
             if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
                 raise ValueError("Invalid request")
             authenticate(request["identity"], self.secret, self.policy)
-            with self._lock:
-                if self._store is None:
-                    directory = Path(self.path).parent
-                    info = directory.lstat()
-                    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-                            or info.st_mode & 0o077):
-                        raise OSError("State directory is not private")
-                    db_path = Path(self.path)
-                    if db_path.is_symlink():
-                        raise OSError("State database cannot be a symlink")
-                    self._store = Store(db_path, self.policy)
-                store = self._store
-            return handle(store, request, self.secret, inspector=self.inspector)
+            store = self._get_store()
+            return handle(store, request, self.secret, inspector=self.inspector,
+                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except PreviewUnavailable as error:
@@ -140,5 +201,5 @@ class Dispatcher:
             return {"ok": False, "code": "image_unavailable", "message": "로컬 이미지를 확인할 수 없습니다. 이미지가 준비되어 있는지 운영자에게 확인하세요."}
         except (ValueError, TypeError):
             return {"ok": False, "code": "invalid", "message": "입력값 또는 요청을 확인해 주세요."}
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, RuntimeRefused):
             return {"ok": False, "code": "unavailable", "message": "등록 정보를 사용할 수 없습니다. 운영자에게 문의하세요."}

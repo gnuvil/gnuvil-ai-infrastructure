@@ -1,5 +1,9 @@
 (() => {
   const root = document.querySelector('.platform');
+  for (const time of document.querySelectorAll('time[data-local-time]')) {
+    const date = new Date(time.dateTime);
+    if (!Number.isNaN(date.getTime())) time.textContent = new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'medium'}).format(date);
+  }
   const mode = document.querySelector('select[name=mode]');
   const port = document.querySelector('[data-service-only]');
   if (mode && port) {

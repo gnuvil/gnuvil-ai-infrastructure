@@ -54,6 +54,9 @@ class CpuJobTests(unittest.TestCase):
         self.store = Store(self.path, POLICY)
         self.store.register(MEMBER, JOB)
         self.store.decide(ADMIN, JOB['id'], True)
+        with self.store.connect() as db:
+            revision = db.execute("SELECT id FROM service_revisions WHERE service_id=?", (JOB['id'],)).fetchone()[0]
+        self.store.attest_cpu_compatibility(ADMIN, revision, 'Ivy Bridge binary and dependencies reviewed')
         self.jobs = CpuJobs(self.store)
         self.runtime = FakeRuntime()
         self.scheduler = CpuScheduler(self.jobs, self.runtime)
@@ -98,6 +101,9 @@ class CpuJobTests(unittest.TestCase):
         store = Store(Path(self.tmp.name) / 'uncertain.db', policy)
         store.register(MEMBER, JOB)
         store.decide(ADMIN, JOB['id'], True)
+        with store.connect() as db:
+            revision = db.execute("SELECT id FROM service_revisions WHERE service_id=?", (JOB['id'],)).fetchone()[0]
+        store.attest_cpu_compatibility(ADMIN, revision, 'Ivy Bridge binary and dependencies reviewed')
         jobs = CpuJobs(store)
         first, second = jobs.submit(MEMBER, JOB['id'], KEY1), jobs.submit(MEMBER, JOB['id'], KEY2)
         jobs.reserve_next()
@@ -216,6 +222,7 @@ class CpuJobTests(unittest.TestCase):
         self.store.decide_image_update(ADMIN, revision, True)
         self.scheduler.tick(self.now)
         self.assertEqual(self.row(first)['reason'], 'approval_changed')
+        self.store.attest_cpu_compatibility(ADMIN, revision, 'Ivy Bridge binary and dependencies reviewed')
         second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
         image2 = 'ghcr.io/gnuvil/example:3.0@sha256:' + 'c' * 64
         revision2 = self.store.request_image_update(MEMBER, JOB['id'], image2)
@@ -234,6 +241,9 @@ class CpuJobTests(unittest.TestCase):
         store = Store(Path(self.tmp.name) / 'budget.db', policy)
         store.register(MEMBER, JOB)
         store.decide(ADMIN, JOB['id'], True)
+        with store.connect() as db:
+            revision = db.execute("SELECT id FROM service_revisions WHERE service_id=?", (JOB['id'],)).fetchone()[0]
+        store.attest_cpu_compatibility(ADMIN, revision, 'Ivy Bridge binary and dependencies reviewed')
         jobs = CpuJobs(store)
         first, second = jobs.submit(MEMBER, JOB['id'], KEY1), jobs.submit(MEMBER, JOB['id'], KEY2)
         scheduler = CpuScheduler(jobs, self.runtime)
@@ -243,13 +253,37 @@ class CpuJobTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (first,)).fetchone()[0], 'running')
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (second,)).fetchone()[0], 'queued')
 
+    def test_new_revision_requires_fresh_admin_cpu_attestation(self):
+        image = 'ghcr.io/gnuvil/example:2.0@sha256:' + 'b' * 64
+        revision = self.store.request_image_update(MEMBER, JOB['id'], image)
+        self.store.decide_image_update(ADMIN, revision, True)
+        with self.assertRaises(ValueError): self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        with self.assertRaises(PermissionError):
+            self.store.attest_cpu_compatibility(MEMBER, revision, 'untrusted user says it works')
+        self.store.attest_cpu_compatibility(ADMIN, revision, 'Ivy Bridge AVX dependencies reviewed')
+        self.assertGreater(self.jobs.submit(MEMBER, JOB['id'], KEY1), 0)
+
+    def test_migration_v3_blocks_preexisting_unattested_queue(self):
+        run_id = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        with self.store.transaction() as db:
+            for field in ('cpu_verified_by', 'cpu_verified_at', 'cpu_verified_note'):
+                db.execute(f'ALTER TABLE service_revisions DROP COLUMN {field}')
+            db.execute('PRAGMA user_version=3')
+        reopened = Store(self.path, POLICY)
+        self.assertIsNone(CpuJobs(reopened).reserve_next())
+        with reopened.connect() as db:
+            row = db.execute('SELECT status, reason FROM cpu_runs WHERE id=?', (run_id,)).fetchone()
+            self.assertEqual(tuple(row), ('blocked', 'cpu_compatibility_unverified'))
+
     def test_migrate_v2_preserves_existing_service_data(self):
         with self.store.transaction() as db:
             db.execute('DROP TABLE cpu_runs')
+            for field in ('cpu_verified_by', 'cpu_verified_at', 'cpu_verified_note'):
+                db.execute(f'ALTER TABLE service_revisions DROP COLUMN {field}')
             db.execute('PRAGMA user_version=2')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 4)
             self.assertEqual(db.execute('SELECT status FROM services WHERE id=?', (JOB['id'],)).fetchone()[0], 'approved')
             self.assertEqual(db.execute('SELECT count(*) FROM service_revisions').fetchone()[0], 1)
 
