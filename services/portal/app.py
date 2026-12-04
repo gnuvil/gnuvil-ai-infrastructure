@@ -19,7 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.datastructures import MutableHeaders
 
 from service_config import load_yaml, validate_portal
-from platform_ui import configure as configure_platform
+from platform_ui import configure as configure_platform, nav_state
 
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("PORTAL_CONFIG", BASE.parent.parent / "configs/portal.yaml"))
@@ -34,6 +34,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*SETTINGS["allowed_hosts"], "127.0.0.1"])
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
+templates.env.globals["nav_state"] = nav_state
 
 
 async def controller_request(payload):
@@ -135,7 +136,7 @@ def usage_percent(used, total=100):
     return None
 
 
-def render(request, template, data, *, message=None):
+def render(request, template, data, *, message=None, catalog=None):
     csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
     collected_at = data.get("collected_at")
     collected_time = None
@@ -162,6 +163,9 @@ def render(request, template, data, *, message=None):
     response = templates.TemplateResponse(request=request, name=template, context={
         "settings": SETTINGS, "services": services, "data": data, "states": STATES, "csrf": csrf, "message": message,
         "collected_time": collected_time, "usage": usage,
+        "view": request.query_params.get("view", "all") if request.query_params.get("view", "all") in {"summary", "services", "all"} else "all",
+        "focus_service": (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) if (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) in SETTINGS["services"] else None,
+        "catalog": catalog,
     })
     response.set_cookie(COOKIE, csrf, httponly=True, secure=SETTINGS["public_origin"].startswith("https:"),
                         samesite="strict", path="/")
@@ -177,6 +181,43 @@ async def health():
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     return render(request, "index.html", await snapshot())
+
+
+async def member_catalog(request):
+    if not nav_state(request)["role"]:
+        return None
+    assertion = {"uid": request.headers["x-authentik-uid"], "groups": request.headers["x-authentik-groups"],
+                 "token": request.headers["x-platform-identity-token"]}
+    try:
+        result = await controller_request({"action": "platform-catalog", "identity": assertion, "data": {}})
+        return result if result.get("ok") is True else {"ok": False}
+    except (OSError, TimeoutError, ValueError):
+        return {"ok": False}
+
+
+@app.get("/services", response_class=HTMLResponse)
+async def service_list(request: Request):
+    return render(request, "services.html", await snapshot(), catalog=await member_catalog(request))
+
+
+@app.get("/services/{service}", response_class=HTMLResponse)
+async def service_detail(request: Request, service: str):
+    if service not in SETTINGS["services"]:
+        return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
+    return render(request, "service_detail.html", await snapshot())
+
+
+@app.get("/services/member/{service_id}", response_class=HTMLResponse)
+async def member_service_detail(request: Request, service_id: str):
+    result = await member_catalog(request)
+    if result is None:
+        return HTMLResponse("회원 인증을 확인해 주세요.", status_code=403)
+    if not result.get("ok"):
+        return HTMLResponse("서비스 목록을 불러올 수 없습니다.", status_code=503)
+    item = next((entry for entry in result["services"] if entry["id"] == service_id), None)
+    if not item:
+        return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
+    return render(request, "member_service_detail.html", await snapshot(), catalog=item)
 
 
 @app.get("/status", response_class=HTMLResponse)

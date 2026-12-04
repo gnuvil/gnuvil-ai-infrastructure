@@ -18,6 +18,20 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-catalog" and data == {}:
+        # Approved service descriptions are visible to members; private specs,
+        # environment variables, images, revisions and job details are not.
+        with closing(store.connect()) as db:
+            rows = db.execute("SELECT id, owner_uid, spec FROM services WHERE status='approved' ORDER BY id LIMIT 501").fetchall()
+        items = []
+        for row in rows[:500]:
+            spec = json.loads(row["spec"])
+            item = {"id": row["id"], "owner_uid": row["owner_uid"], "name": spec["name"],
+                    "description": spec["description"], "mode": spec["mode"], "gpu": spec["gpu"]}
+            if len(json.dumps(items + [item], ensure_ascii=False).encode()) > 150000:
+                break
+            items.append(item)
+        return {"ok": True, "services": items, "truncated": len(rows) > len(items)}
     if action == "platform-list" and data == {}:
         actor = role(principal, store.policy)
         services = []
@@ -50,6 +64,8 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
     if action == "platform-cpu-attest" and set(data) == {"revision", "evidence"}:
         store.attest_cpu_compatibility(principal, data["revision"], data["evidence"])
         return {"ok": True}
+    if action == "platform-cpu-history":
+        return {"ok": True, **CpuJobs(store).search_history(principal, data)}
     if action == "platform-cpu-submit" and set(data) == {"id", "request_key"}:
         if not cpu_enabled or cpu_runtime is None:
             raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")

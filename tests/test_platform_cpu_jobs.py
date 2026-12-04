@@ -78,6 +78,27 @@ class CpuJobTests(unittest.TestCase):
         self.jobs.cancel(MEMBER, first)
         self.assertEqual(self.row(first)['status'], 'cancelled')
 
+    def test_history_filters_paginates_and_respects_ownership(self):
+        for index in range(25):
+            run_id = self.jobs.submit(MEMBER, JOB['id'], f'history-request-{index:04}')
+            self.jobs.cancel(MEMBER, run_id)
+        self.store.register(OTHER, {**JOB, 'id': 'other-job'})
+        self.store.decide(ADMIN, 'other-job', True)
+        self.store.attest_cpu_compatibility(ADMIN, 2, 'Ivy Bridge dependencies checked')
+        other_id = self.jobs.submit(OTHER, 'other-job', 'other-request-00001')
+        search = {'service': '', 'status': '', 'from': '', 'to': '', 'page': 1}
+        first = self.jobs.search_history(MEMBER, search)
+        self.assertEqual(len(first['items']), 20)
+        self.assertTrue(first['has_next'])
+        self.assertEqual(len(self.jobs.search_history(MEMBER, {**search, 'page': 2})['items']), 5)
+        self.assertNotIn(other_id, [item['id'] for item in first['items']])
+        self.assertEqual(len(self.jobs.search_history(ADMIN, {**search, 'service': 'other-job'})['items']), 1)
+        self.assertEqual(len(self.jobs.search_history(MEMBER, {**search, 'status': 'queued'})['items']), 0)
+        self.assertEqual(len(self.jobs.search_history(MEMBER, {**search, 'from': '2999-01-01'})['items']), 0)
+        for invalid in ({'page': 0}, {'page': True}, {'status': 'unknown'}, {'from': '2026-02-30'}, {'service': 'x\ny'}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.jobs.search_history(MEMBER, {**search, **invalid})
+
     def test_concurrent_duplicate_and_queue_limit(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
             ids = list(pool.map(lambda _: self.jobs.submit(MEMBER, JOB['id'], KEY1), range(2)))

@@ -1,31 +1,10 @@
-<!doctype html>
-<html lang="ko">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"includeIndicatorStyles":false}'>
-  <title>{{ settings.title }}</title>
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
-</head>
-<body>
-  <a class="skip-link" href="#services">서비스 목록으로 이동</a>
-  <div class="shell">
-    <header class="header">
-      <a class="brand" href="/" aria-label="{{ settings.title }} 홈">
-        <span class="brand-logo"><img src="/static/gnuvil-logo.png" alt="그누빌 동아리 로고" width="126" height="126"></span>
-        <strong>{{ settings.title }}</strong>
-      </a>
-      <button type="button" class="theme-button" id="theme-toggle" aria-label="화면 테마 전환">시스템 테마</button>
-    </header>
-    <main>
-      <h1 class="page-title">대시보드</h1>
-      <p><a href="/platform">회원 서비스 등록 및 승인 →</a></p>
-      {% include 'dashboard.html' %}
-    </main>
-  </div>
-</body>
-</html>
+{% extends 'base.html' %}
+{% set active_page = 'dashboard' %}
+{% block title %}대시보드{% endblock %}
+{% block page_name %}대시보드{% endblock %}
+{% block scripts %}<script src="/static/app.js" defer></script>{% endblock %}
+{% block content %}
+      <div class="page-heading"><div><h1>대시보드</h1><p>공유 컴퓨팅 자원과 플랫폼 상태를 확인하세요.</p></div><a class="nav-button" href="/services">서비스 보기</a></div>
+      {% set view = 'summary' %}{% include 'dashboard.html' %}
+      <div class="section-links"><a href="/services">서비스 열기 →</a><a href="/platform/jobs">작업 이력 →</a></div>
+{% endblock %}

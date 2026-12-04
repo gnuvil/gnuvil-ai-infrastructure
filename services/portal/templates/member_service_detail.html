@@ -1,0 +1,8 @@
+{% extends 'base.html' %}
+{% set active_page = 'services' %}
+{% block title %}{{ catalog.name }}{% endblock %}
+{% block page_name %}서비스 상세{% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>{{ catalog.name }}</h1><p>{{ catalog.description }}</p></div><a href="/services">← 서비스 목록</a></div>
+<section class="platform-panel"><h2>서비스 정보</h2><dl class="platform-summary"><div><dt>소유자</dt><dd>{{ catalog.owner_uid }}</dd></div><div><dt>실행 방식</dt><dd>{{ '일회성 작업' if catalog.mode == 'job' else '웹 / 대화형 서비스' }}</dd></div><div><dt>자원</dt><dd>{{ 'GPU' if catalog.gpu else 'CPU' }}</dd></div><div><dt>배포 상태</dt><dd>아직 연결되지 않았습니다.</dd></div></dl><p>서비스 접속과 GPU 사용권 요청은 제공 준비 중입니다. 소유자의 CPU 일회성 작업 요청은 <a href="/platform">내 서비스</a>에서 사용할 수 있습니다.</p></section>
+{% endblock %}

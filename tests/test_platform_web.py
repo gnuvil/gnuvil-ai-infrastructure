@@ -71,7 +71,7 @@ class PlatformWebTests(unittest.TestCase):
         response = self.client.post("/platform/update-image", headers=headers, data={"id": "member-app", "image": new_image})
         self.assertEqual(response.status_code, 200)
         self.assertIn("관리자 승인 전까지 기존 승인 버전이 유지", response.text)
-        page = self.client.get("/platform", headers=admin)
+        page = self.client.get("/platform/admin", headers=admin)
         self.assertIn(new_image, page.text)
         self.assertIn(SPEC["image"], page.text)
         with self.dispatcher._store.connect() as db:
@@ -124,6 +124,38 @@ class PlatformWebTests(unittest.TestCase):
     def test_duplicate_identity_headers_are_denied(self):
         headers = list(self.headers.items()) + [("X-Authentik-Groups", "gnuvil-admins")]
         self.assertEqual(self.client.get("/platform", headers=headers).status_code, 403)
+
+    def test_pages_and_admin_navigation_require_exact_role(self):
+        member = self.client.get('/platform', headers=self.headers)
+        self.assertIn('href="/platform/new"', member.text)
+        self.assertNotIn('href="/platform/admin"', member.text)
+        self.assertNotIn('name="image"', member.text)
+        self.assertIn('name="image"', self.client.get('/platform/new', headers=self.headers).text)
+        self.assertEqual(self.client.get('/platform/admin', headers=self.headers).status_code, 403)
+        admin = {**self.headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        page = self.client.get('/platform/admin', headers=admin)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('href="/platform/admin" aria-current="page"', page.text)
+        for path in ('/platform/queue', '/platform/jobs', '/platform/settings'):
+            self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get('/platform/jobs?page=0', headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get('/platform/jobs?status=invalid', headers=self.headers).status_code, 400)
+
+    def test_catalog_and_service_details_show_only_approved(self):
+        self.client.get('/platform', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'gpu': 'no', 'port': '7860'}
+        self.client.post('/platform/register', headers=headers, data=data)
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        self.assertNotIn('테스트 서비스', self.client.get('/services', headers=other).text)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
+        page = self.client.get('/services', headers=other)
+        self.assertIn('테스트 서비스', page.text)
+        self.assertIn('href="/services/member/member-app"', page.text)
+        self.assertEqual(self.client.get('/services/member/member-app', headers=other).status_code, 200)
+        self.assertEqual(self.client.get('/services/member/missing', headers=other).status_code, 404)
+        self.assertEqual(self.client.get('/services/gpu-smoke', headers=other).status_code, 200)
 
     def test_secret_and_exact_group_required(self):
         with patch.object(platform_ui, "SECRET", ""):

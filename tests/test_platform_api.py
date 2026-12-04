@@ -99,6 +99,7 @@ class PlatformApiTests(unittest.TestCase):
             self.assertEqual(result["code"], "forbidden")
             admin = {"uid": "admin", "groups": "gnuvil-admins"}
             self.assertTrue(send(req("platform-decide", {"id": SPEC["id"], "approved": True}, **admin))["ok"])
+            self.assertEqual(send(req("platform-catalog", {}, uid="other"))["services"][0]["id"], SPEC["id"])
             image = "ghcr.io/gnuvil/example:2.0@sha256:" + "b" * 64
             revision = send(req("platform-update-image", {"id": SPEC["id"], "image": image}))["revision"]
             self.assertEqual(send(req("platform-decide-image", {"revision": revision, "approved": True}))["code"], "forbidden")
@@ -137,6 +138,9 @@ class PlatformApiTests(unittest.TestCase):
             jobs.recover_after_restart()
             self.assertEqual(send(req("platform-cpu-recover", {"run_id": run_id}))["code"], "forbidden")
             self.assertTrue(send(req("platform-cpu-recover", {"run_id": run_id}, **admin))["ok"])
+            query = {"service": "cpu-job", "status": "completed", "from": "", "to": "", "page": 1}
+            self.assertEqual(send(req("platform-cpu-history", query))["items"][0]["id"], run_id)
+            self.assertEqual(send(req("platform-cpu-history", query, uid="other"))["items"], [])
         finally:
             server.shutdown()
             thread.join(timeout=5)
@@ -153,6 +157,17 @@ class PlatformApiTests(unittest.TestCase):
         self.call("platform-register", {"spec": SPEC})
         self.assertEqual(self.call("platform-list", {}, uid="other")["services"], [])
         self.assertEqual(len(self.call("platform-list", {}, uid="admin", groups="gnuvil-admins")["services"]), 1)
+
+    def test_catalog_exposes_only_approved_public_metadata(self):
+        self.call("platform-register", {"spec": {**SPEC, "environment": {"PRIVATE": "hidden-value"}}})
+        self.assertEqual(self.call("platform-catalog", {}, uid="other")["services"], [])
+        self.call("platform-decide", {"id": SPEC["id"], "approved": True}, uid="admin", groups="gnuvil-admins")
+        result = self.call("platform-catalog", {}, uid="other")
+        self.assertEqual(result["services"][0]["owner_uid"], "member-1")
+        self.assertNotIn("hidden-value", json.dumps(result))
+        self.assertNotIn("image", result["services"][0])
+        with self.assertRaises(PermissionError):
+            self.call("platform-catalog", {}, groups="gnuvil-members-extra")
 
     def test_group_names_are_exact_and_token_required(self):
         for identity in ({"groups": "gnuvil-admins-extra"}, {"groups": "gnuvil-memberships"},

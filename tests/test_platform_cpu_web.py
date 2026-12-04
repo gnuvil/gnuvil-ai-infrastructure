@@ -79,7 +79,7 @@ class CpuWebTests(unittest.TestCase):
         jobs.mark_running(1, 'a' * 64)
         jobs.recover_after_restart()
         self.assertNotIn('종료 확인 후 복구</button>', self.client.get('/platform', headers=self.member).text)
-        self.assertIn('종료 확인 후 복구</button>', self.client.get('/platform', headers=self.admin).text)
+        self.assertIn('종료 확인 후 복구</button>', self.client.get('/platform/admin', headers=self.admin).text)
         self.assertEqual(self.client.post('/platform/cpu-recover', headers=self.member, data={'run_id': '1'}).status_code, 403)
         response = self.client.post('/platform/cpu-recover', headers=self.admin, data={'run_id': '1'})
         self.assertEqual(response.status_code, 200)

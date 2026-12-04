@@ -1,7 +1,7 @@
 """Durable CPU job reservations, scheduler and guarded recovery."""
 
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import json
 import re
 
@@ -71,6 +71,38 @@ class CpuJobs:
             for item in result:
                 item.pop("recovered_by", None)
         return result
+
+    def search_history(self, principal, filters):
+        """Paginate persisted history without exposing other members' runs."""
+        actor_role = role(principal, self.store.policy)
+        if not isinstance(filters, dict) or set(filters) != {"service", "status", "from", "to", "page"}:
+            raise ValueError("검색 조건을 확인하세요.")
+        service, status, start, end, page = (filters[key] for key in ("service", "status", "from", "to", "page"))
+        statuses = {"", "queued", "starting", "running", "completed", "failed", "cancelled", "blocked", "recovery_required"}
+        if (not isinstance(service, str) or len(service) > 64 or any(ord(c) < 32 or ord(c) == 127 for c in service)
+                or not isinstance(status, str) or status not in statuses or type(page) is not int or not 1 <= page <= 10000):
+            raise ValueError("검색 조건을 확인하세요.")
+        for value in (start, end):
+            if not isinstance(value, str) or (value and (len(value) != 10 or date.fromisoformat(value).isoformat() != value)):
+                raise ValueError("검색 날짜를 확인하세요.")
+        if start and end and start > end:
+            raise ValueError("검색 날짜를 확인하세요.")
+        clauses, params = [], []
+        if actor_role != "admin": clauses.append("owner_uid=?"); params.append(principal.uid)
+        if service: clauses.append("instr(service_id,?) > 0"); params.append(service)
+        if status: clauses.append("status=?"); params.append(status)
+        if start: clauses.append("substr(created_at,1,10)>=?"); params.append(start)
+        if end: clauses.append("substr(created_at,1,10)<=?"); params.append(end)
+        query = """SELECT id, owner_uid, service_id, status, created_at, started_at, ended_at, exit_code, reason,
+                   (SELECT actor_uid FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_by,
+                   (SELECT recorded_at FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_at FROM cpu_runs"""
+        if clauses: query += " WHERE " + " AND ".join(clauses)
+        with closing(self.store.connect()) as db:
+            rows = db.execute(query + " ORDER BY id DESC LIMIT 21 OFFSET ?", (*params, (page - 1) * 20)).fetchall()
+        items = [dict(row) for row in rows[:20]]
+        if actor_role != "admin":
+            for item in items: item.pop("recovered_by", None)
+        return {"items": items, "page": page, "has_next": len(rows) > 20}
 
     def owned_run(self, principal, run_id):
         actor_role = role(principal, self.store.policy)

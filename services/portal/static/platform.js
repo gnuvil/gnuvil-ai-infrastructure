@@ -11,6 +11,14 @@
     mode.addEventListener('change', updateMode);
     updateMode();
   }
+  const duration = ms => { const seconds = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds % 3600 / 60)}분 ${seconds % 60}초`; };
+  for (const entry of document.querySelectorAll('.job-entry')) {
+    const created = Date.parse(entry.dataset.jobCreated), started = Date.parse(entry.dataset.jobStarted), ended = Date.parse(entry.dataset.jobEnded);
+    const parts = [];
+    if (Number.isFinite(created) && Number.isFinite(started) && started >= created) parts.push(`대기 ${duration(started-created)}`);
+    if (Number.isFinite(started) && Number.isFinite(ended) && ended >= started) parts.push(`실행 ${duration(ended-started)}`);
+    entry.querySelector('.job-duration').textContent = parts.join(' · ');
+  }
   for (const form of document.querySelectorAll('form.platform-form, form.platform-actions')) {
     form.addEventListener('submit', async event => {
       event.preventDefault();
@@ -22,6 +30,8 @@
         const response = await fetch(form.action, {method:'POST', body, headers:{'X-CSRF-Token':root.dataset.csrf}});
         const html = await response.text();
         if (response.headers.get('content-type')?.includes('text/html')) {
+          const destination = response.headers.get('X-Portal-Page');
+          if (destination && destination.startsWith('/platform') && destination !== location.pathname) history.pushState(null, '', destination);
           document.open(); document.write(html); document.close();
         } else throw new Error('요청을 처리하지 못했습니다.');
       } catch (_) {
@@ -30,6 +40,7 @@
       }
     });
   }
+  window.addEventListener('popstate', () => location.reload());
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') for (const detail of document.querySelectorAll('.help details[open]')) detail.open = false;
   });

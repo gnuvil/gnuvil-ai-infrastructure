@@ -8,7 +8,8 @@
     <meter class="metric-meter" aria-label="{{ label }}" min="0" max="100" value="{{ percent }}"></meter>
   {% endif %}
 {% endmacro %}
-<div id="dashboard" data-csrf="{{ csrf }}" hx-get="/status" hx-trigger="every 3s" hx-swap="outerHTML" hx-sync="this:abort" hx-request='{"timeout":12000}'>
+<div id="dashboard" data-csrf="{{ csrf }}" hx-get="/status{% if view is defined and view != 'all' %}?view={{ view }}{% if focus_service %}&amp;service_id={{ focus_service }}{% endif %}{% endif %}" hx-trigger="every 3s" hx-swap="outerHTML" hx-sync="this:abort" hx-request='{"timeout":12000}'>
+  {% if view|default('all') != 'services' %}
   <div class="section-heading">
     <h2>서버 현황</h2>
     <div class="status-meta">
@@ -36,11 +37,13 @@
       <small>CPU {{ '%g'|format(metrics.cpu_percent) ~ '%' if metrics.get('cpu_percent') is not none else '확인 불가' }}</small>
     </article>
   </section>
+  {% endif %}
+  {% if view|default('all') != 'summary' %}
   <section id="services" class="service-section" aria-labelledby="service-title">
     <div class="section-heading"><div><h2 id="service-title">서비스</h2></div><span class="service-count">{{ services|length }}개 서비스</span></div>
     <div class="service-grid">
-    {% for service in services %}
-      <article class="service-card{{ ' is-ready' if service.state == 'ready' else '' }}">
+    {% for service in services if not focus_service or service.id == focus_service %}
+      <article class="service-card{{ ' is-ready' if service.state == 'ready' else '' }}" data-device="{{ 'GPU' if service.gpu_service is defined else 'CPU' }}" data-category="{{ service.category }}">
         <div class="card-heading">
           <span class="service-icon" aria-hidden="true">{{ {'chip': '▦', 'image': '▧', 'message-square': '▤', 'audio': '♫'}.get(service.icon, '◇') }}</span>
           <span class="badge {{ service.state }}">
@@ -53,16 +56,16 @@
           </span>
         </div>
         <span class="category">{{ service.category }} · {{ 'GPU' if service.gpu_service is defined else 'CPU' }}</span>
-        <h3>{{ service.name }}</h3><p class="description">{{ service.description }}</p>
+        <h3><a href="/services/{{ service.id }}">{{ service.name }}</a></h3><p class="description">{{ service.description }}</p>
         <p class="service-reason" role="status">{{ (service.start_reason if service.state in ['stopped', 'error'] and service.start_reason else service.reason) or ('시작할 수 있습니다.' if service.state == 'stopped' else '서비스가 준비되었습니다.') }}</p>
         <div class="card-actions">
           {% if service.url %}{% if service.state in ['ready', 'busy'] %}<a class="button primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">서비스 접속</a>{% else %}<button class="button primary" disabled>서비스 접속</button>{% endif %}{% endif %}
           {% if service.state in ['stopped', 'error'] %}
-          {% if service.can_start %}<form hx-post="/services/{{ service.id }}/start" hx-target="#dashboard" hx-swap="outerHTML" hx-sync="#dashboard:drop" hx-disabled-elt="find button"{% if service.needs_confirm %} hx-confirm="다른 GPU 서비스를 안전하게 종료한 뒤 전환합니다. 진행할까요? 작업 중이거나 안전한 종료를 확인할 수 없으면 전환하지 않습니다."{% endif %}>
+          {% if service.can_start %}<form hx-post="/services/{{ service.id }}/start{% if view|default('all') == 'services' %}?view=services{% if focus_service %}&amp;service_id={{ focus_service }}{% endif %}{% endif %}" hx-target="#dashboard" hx-swap="outerHTML" hx-sync="#dashboard:drop" hx-disabled-elt="find button"{% if service.needs_confirm %} hx-confirm="다른 GPU 서비스를 안전하게 종료한 뒤 전환합니다. 진행할까요? 작업 중이거나 안전한 종료를 확인할 수 없으면 전환하지 않습니다."{% endif %}>
             <input type="hidden" name="confirm" value="{{ 'true' if service.needs_confirm else 'false' }}"><button id="start-{{ service.id }}" class="button secondary"{% if not data.connected or data.operation %} disabled{% endif %}>{{ '전환하여 시작' if service.needs_confirm else '시작' }}</button>
           </form>{% else %}<button class="button secondary" disabled>{{ '전환 불가' if service.start_reason and service.needs_confirm else '시작 불가' }}</button>{% endif %}
           {% elif service.can_stop %}
-          <form hx-post="/services/{{ service.id }}/stop" hx-target="#dashboard" hx-swap="outerHTML" hx-sync="#dashboard:drop" hx-disabled-elt="find button" hx-confirm="이 서비스를 안전하게 종료할까요? 진행 중인 작업이 있으면 종료하지 않습니다."><button id="stop-{{ service.id }}" class="button secondary"{% if data.operation %} disabled{% endif %}>종료</button></form>
+          <form hx-post="/services/{{ service.id }}/stop{% if view|default('all') == 'services' %}?view=services{% if focus_service %}&amp;service_id={{ focus_service }}{% endif %}{% endif %}" hx-target="#dashboard" hx-swap="outerHTML" hx-sync="#dashboard:drop" hx-disabled-elt="find button" hx-confirm="이 서비스를 안전하게 종료할까요? 진행 중인 작업이 있으면 종료하지 않습니다."><button id="stop-{{ service.id }}" class="button secondary"{% if data.operation %} disabled{% endif %}>종료</button></form>
           {% else %}<button class="button secondary" disabled>{{ '작업 완료 대기' if service.state == 'busy' else ('시작 중' if service.state == 'starting' else ('종료 중' if service.state == 'stopping' else '제어 제한')) }}</button>{% endif %}
         </div>
       </article>
@@ -70,5 +73,6 @@
     </div>
   </section>
   <aside class="usage-note"><strong>GPU 서비스 전환</strong><p>작업 중이거나 작업 상태를 확인할 수 없으면 종료·전환할 수 없습니다.</p></aside>
+  {% endif %}
   <p class="refresh-note" id="refresh-status" role="status">3초마다 자동 갱신</p>
 </div>

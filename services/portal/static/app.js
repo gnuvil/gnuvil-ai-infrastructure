@@ -1,26 +1,10 @@
 (() => {
-  const button = document.getElementById('theme-toggle');
-  const labels = {system: '시스템 테마', light: '라이트 모드', dark: '다크 모드'};
-  let theme = 'system';
-  try { theme = localStorage.getItem('gnuvil-theme') || 'system'; } catch (_) {}
-  if (!(theme in labels)) theme = 'system';
-  function apply() {
-    document.documentElement.dataset.theme = theme;
-    button.textContent = labels[theme];
-    try { localStorage.setItem('gnuvil-theme', theme); } catch (_) {}
-  }
-  apply();
-  button.addEventListener('click', () => {
-    theme = {system: 'light', light: 'dark', dark: 'system'}[theme];
-    apply();
-  });
   document.body.addEventListener('htmx:configRequest', event => {
     event.detail.headers['X-CSRF-Token'] = document.getElementById('dashboard').dataset.csrf;
   });
   function showRequestError(event) {
     const badge = document.getElementById('connection-status');
-    badge.textContent = '갱신 지연';
-    badge.className = 'connection delayed';
+    if (badge) { badge.textContent = '갱신 지연'; badge.className = 'connection delayed'; }
     for (const action of document.querySelectorAll('#dashboard form button')) {
       action.disabled = true;
     }

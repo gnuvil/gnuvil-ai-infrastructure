@@ -651,7 +651,7 @@ class WebTests(unittest.TestCase):
 
     def test_confirm_required_if_active_gpu_is_not_exposed_in_portal(self):
         self.data["active_gpu"] = ["unlisted-gpu"]
-        response = self.client.get("/", headers=self.headers)
+        response = self.client.get("/services", headers=self.headers)
         self.assertIn("hx-confirm=", response.text)
         self.assertIn('name="confirm" value="true"', response.text)
 
@@ -670,7 +670,7 @@ class WebTests(unittest.TestCase):
         self.data["active_gpu"] = ["comfyui"]
         self.data["services"]["gpu-smoke"].update(can_start=False, start_reason="ComfyUI의 안전한 종료를 확인할 수 없어 전환할 수 없습니다.")
         headers = self.csrf_headers()
-        response = self.client.get("/", headers=self.headers)
+        response = self.client.get("/services", headers=self.headers)
         self.assertIn("전환 불가", response.text)
         self.assertNotIn('hx-post="/services/gpu-smoke/start"', response.text)
         response = self.client.post("/services/gpu-smoke/start", headers=headers, json={"confirm": True})
@@ -695,7 +695,7 @@ class WebTests(unittest.TestCase):
     def test_unready_service_link_disabled_and_templates_escape_text(self):
         definition = web.SETTINGS["services"]["gpu-smoke"]
         with patch.dict(definition, {"url": "https://ai.example", "description": "<script>bad()</script>"}):
-            response = self.client.get("/", headers=self.headers)
+            response = self.client.get("/services", headers=self.headers)
         self.assertNotIn('href="https://ai.example"', response.text)
         self.assertIn("&lt;script&gt;", response.text)
         self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])

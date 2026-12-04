@@ -3,14 +3,14 @@
 import os
 from pathlib import Path
 import secrets
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from platform_auth import authenticate
-from platform_state import validate_policy, validate_spec
+from platform_state import role as principal_role, validate_policy, validate_spec
 from service_config import load_yaml
 
 POLICY_PATH = Path(__file__).parent / "platform-policy.yaml"
@@ -21,8 +21,22 @@ SECRET = os.environ.get("PLATFORM_IDENTITY_TOKEN", "")
 COOKIE = "gnuvil_csrf"
 
 
+def nav_state(request):
+    """Show privileged navigation only for a verified proxy assertion."""
+    names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
+    values = {key: request.headers.getlist(name) for key, name in names.items()}
+    if any(len(value) != 1 for value in values.values()):
+        return {"role": None, "uid": None}
+    try:
+        principal = authenticate({key: value[0] for key, value in values.items()}, SECRET, POLICY)
+        return {"role": principal_role(principal, POLICY), "uid": principal.uid}
+    except PermissionError:
+        return {"role": None, "uid": None}
+
+
 def configure(app, controller_request, base, origin):
     templates = Jinja2Templates(directory=base / "templates")
+    templates.env.globals["nav_state"] = nav_state
 
     def identity(request):
         header_names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
@@ -37,7 +51,7 @@ def configure(app, controller_request, base, origin):
         assertion = identity(request)
         return await controller_request({"action": action, "identity": assertion, "data": data})
 
-    async def page(request, *, message="", review=None, values=None, inspection=None, preview=None, logs=None, status=200):
+    async def page(request, *, message="", review=None, values=None, inspection=None, preview=None, logs=None, status=200, section=None):
         try:
             result = await call(request, "platform-list", {})
         except PermissionError:
@@ -46,13 +60,48 @@ def configure(app, controller_request, base, origin):
             return HTMLResponse("등록 정보를 불러올 수 없습니다.", status_code=503)
         if not result.get("ok"):
             return HTMLResponse(result.get("message", "등록 정보를 불러올 수 없습니다."), status_code=403 if result.get("code") == "forbidden" else 503)
+        if section is None:
+            section = {"/platform/review": "new", "/platform/inspect-image": "detail", "/platform/preview-cpu": "detail",
+                       "/platform/cpu-submit": "jobs", "/platform/cpu-cancel": "jobs", "/platform/cpu-recover": "jobs", "/platform/cpu-logs": "jobs",
+                       "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin"}.get(request.url.path, "my")
+        if section == "admin" and result["role"] != "admin":
+            return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
+        filters = {"service": "", "status": "", "from": "", "to": "", "page": 1}
+        history_result = None
+        if section == "jobs":
+            if request.method == "GET":
+                params = request.query_params
+                if set(params) - set(filters) or any(len(params.getlist(key)) != 1 for key in params):
+                    return HTMLResponse("검색 조건을 확인해 주세요.", status_code=400)
+                try:
+                    for key in ("service", "status", "from", "to"):
+                        filters[key] = params.get(key, "")
+                    raw_page = params.get("page", "1")
+                    if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 5:
+                        raise ValueError("invalid page")
+                    filters["page"] = int(raw_page)
+                except ValueError:
+                    return HTMLResponse("검색 조건을 확인해 주세요.", status_code=400)
+            try:
+                history_result = await call(request, "platform-cpu-history", filters)
+            except (OSError, TimeoutError, ValueError):
+                return HTMLResponse("작업 이력을 불러올 수 없습니다.", status_code=503)
+            if not history_result.get("ok"):
+                return HTMLResponse(history_result.get("message", "검색 조건을 확인해 주세요."), status_code=400)
         csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
         response = templates.TemplateResponse(request=request, name="platform.html", context={
             "services": result["services"], "role": result["role"], "truncated": result.get("truncated", False), "message": message,
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
-            "cpu_runs": result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
-            "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs,
+            "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
+            "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
+            "viewer_uid": nav_state(request)["uid"],
+            "job_filters": filters, "job_history": history_result,
+            "job_prev": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
+            "job_next": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] + 1}) if history_result and history_result["has_next"] else None,
         }, status_code=status)
+        response.headers["X-Portal-Page"] = {"my": "/platform", "new": "/platform/new", "jobs": "/platform/jobs",
+                                                "admin": "/platform/admin", "queue": "/platform/queue", "settings": "/platform/settings",
+                                                "detail": "/platform"}[section]
         response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"), samesite="strict", path="/")
         return response
 
@@ -93,6 +142,26 @@ def configure(app, controller_request, base, origin):
     @app.get("/platform", response_class=HTMLResponse)
     async def platform_page(request: Request):
         return await page(request)
+
+    @app.get("/platform/new", response_class=HTMLResponse)
+    async def platform_new(request: Request):
+        return await page(request, section="new")
+
+    @app.get("/platform/jobs", response_class=HTMLResponse)
+    async def platform_jobs(request: Request):
+        return await page(request, section="jobs")
+
+    @app.get("/platform/admin", response_class=HTMLResponse)
+    async def platform_admin(request: Request):
+        return await page(request, section="admin")
+
+    @app.get("/platform/queue", response_class=HTMLResponse)
+    async def platform_queue(request: Request):
+        return await page(request, section="queue")
+
+    @app.get("/platform/settings", response_class=HTMLResponse)
+    async def platform_settings(request: Request):
+        return await page(request, section="settings")
 
     @app.post("/platform/review", response_class=HTMLResponse)
     async def platform_review(request: Request):
