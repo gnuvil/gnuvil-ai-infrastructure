@@ -226,6 +226,29 @@ class CpuDockerRuntime:
             raise RuntimeRefused("container ownership mismatch")
         return obj
 
+    def find_lost_container(self, run):
+        """Identify one container when a crash happened before its ID was saved.
+
+        Both the job label and the deterministic Compose project must identify
+        exactly the same single container; never infer safety from no result.
+        """
+        run_id = run.get("id")
+        if type(run_id) is not int or run_id < 1 or run.get("container_id"):
+            raise RuntimeRefused("invalid recovery request")
+        project = "gnuvil-cpu-run-" + str(run_id)
+        def find(label):
+            return self.command(("ps", "--all", "--quiet", "--no-trunc", "--filter", "label=" + label), timeout=3).splitlines()
+        by_run = find(LABEL + "=" + str(run_id))
+        by_project = find("com.docker.compose.project=" + project)
+        if len(by_run) != 1 or len(by_project) != 1 or by_run != by_project or not CONTAINER_ID.fullmatch(by_run[0]):
+            return None
+        obj = self._inspect(by_run[0])
+        labels = (obj.get("Config") or {}).get("Labels") or {}
+        if (not isinstance(labels, dict) or labels.get(LABEL) != str(run_id)
+                or labels.get("com.docker.compose.project") != project):
+            return None
+        return by_run[0]
+
     def observe(self, run):
         obj = self._owned(run)
         state = obj.get("State") or {}

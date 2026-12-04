@@ -247,26 +247,28 @@ class CpuJobs:
             run = self.owned_run(principal, run_id)
             if run["status"] != "recovery_required":
                 raise RecoveryUnavailable("복구 대기 중인 작업이 아닙니다. 최신 작업 이력을 확인하세요.")
-            if not CONTAINER_ID.fullmatch(run["container_id"] or ""):
-                raise RecoveryUnavailable("기록된 컨테이너가 없어 자동으로 확인할 수 없습니다. 운영자가 호스트를 확인해야 합니다.")
-            result = runtime.observe(run)
-            if (not isinstance(result, dict) or result.get("id") != run["container_id"]
+            previous_id = run["container_id"]
+            container_id = previous_id or runtime.find_lost_container(run)
+            if not isinstance(container_id, str) or not CONTAINER_ID.fullmatch(container_id):
+                raise RecoveryUnavailable("작업의 컨테이너를 유일하게 확인할 수 없습니다. 운영자가 호스트를 확인해야 합니다.")
+            result = runtime.observe({**run, "container_id": container_id})
+            if (not isinstance(result, dict) or result.get("id") != container_id
                     or result.get("state") != "exited" or type(result.get("exit_code")) is not int
                     or not 0 <= result["exit_code"] <= 255):
                 raise RecoveryUnavailable("컨테이너가 종료된 상태인지 확인할 수 없습니다. 작업은 복구 대기 상태로 유지됩니다.")
             code, recorded = result["exit_code"], timestamp(utcnow())
             with self.store.transaction() as db:
-                updated = db.execute("""UPDATE cpu_runs SET status=?, exit_code=?, ended_at=?, reason=?
-                    WHERE id=? AND status='recovery_required' AND container_id=? AND reason=?""",
-                    ("completed" if code == 0 else "failed", code, recorded,
+                updated = db.execute("""UPDATE cpu_runs SET status=?, container_id=?, exit_code=?, ended_at=?, reason=?
+                    WHERE id=? AND status='recovery_required' AND container_id IS ? AND reason IS ?""",
+                    ("completed" if code == 0 else "failed", container_id, code, recorded,
                      "recovered_exit" if code == 0 else "recovered_nonzero_exit",
-                     run_id, run["container_id"], run["reason"]))
+                     run_id, previous_id, run["reason"]))
                 if updated.rowcount != 1:
                     raise ValueError("작업 상태가 변경되었습니다.")
                 db.execute("""INSERT INTO cpu_recovery_events
                     (run_id, actor_uid, recorded_at, previous_reason, container_id, exit_code)
                     VALUES (?, ?, ?, ?, ?, ?)""",
-                    (run_id, principal.uid, recorded, run["reason"], run["container_id"], code))
+                    (run_id, principal.uid, recorded, run["reason"], container_id, code))
             return code
 
     def active(self):

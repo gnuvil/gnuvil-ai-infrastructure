@@ -165,6 +165,54 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(RuntimeRefused): self.runtime.logs(run)
         with self.assertRaises(RuntimeRefused): self.runtime.observe(run)
 
+    def test_lost_container_requires_unique_run_and_project_labels(self):
+        self.command.obj['Config']['Labels']['com.docker.compose.project'] = 'gnuvil-cpu-run-12'
+        original = self.command
+        def command(args, **kwargs):
+            if args[0] == 'ps': return CONTAINER_ID
+            return original(args, **kwargs)
+        self.runtime.command = command
+        run = {**RUN, 'container_id': None}
+        self.assertEqual(self.runtime.find_lost_container(run), CONTAINER_ID)
+        self.command.obj['Config']['Labels']['com.docker.compose.project'] = 'wrong-project'
+        self.assertIsNone(self.runtime.find_lost_container(run))
+        self.command.obj['Config']['Labels']['com.docker.compose.project'] = 'gnuvil-cpu-run-12'
+        def ambiguous(args, **kwargs):
+            if args[0] == 'ps': return CONTAINER_ID + '\n' + 'b'*64
+            return original(args, **kwargs)
+        self.runtime.command = ambiguous
+        self.assertIsNone(self.runtime.find_lost_container(run))
+        def differing(args, **kwargs):
+            if args[0] == 'ps': return 'b'*64 if 'com.docker.compose.project=' in ' '.join(args) else CONTAINER_ID
+            return original(args, **kwargs)
+        self.runtime.command = differing
+        self.assertIsNone(self.runtime.find_lost_container(run))
+        self.runtime.command = lambda args, **kwargs: ''
+        self.assertIsNone(self.runtime.find_lost_container(run))
+        self.assertFalse(any(args[0] in ('start', 'stop', 'kill', 'rm') for args, _ in self.command.calls))
+
+    def test_lost_container_recovery_finds_and_verifies_exit(self):
+        store = Store(Path(self.tmp.name) / 'lost.db', POLICY)
+        store.register(MEMBER, JOB)
+        store.decide(ADMIN, JOB['id'], True)
+        store.attest_cpu_compatibility(ADMIN, 1, 'Ivy Bridge AVX dependencies reviewed')
+        jobs = CpuJobs(store)
+        run_id = jobs.submit(MEMBER, JOB['id'], 'request-token-0000001')
+        jobs.reserve_next()
+        jobs.require_recovery(run_id, 'start_uncertain')
+        self.command.obj['Config']['Labels'] = {LABEL: str(run_id), 'com.docker.compose.project': 'gnuvil-cpu-run-' + str(run_id)}
+        self.command.obj['State'] = {'Status': 'exited', 'ExitCode': 3}
+        original = self.command
+        def command(args, **kwargs):
+            if args[0] == 'ps': return CONTAINER_ID
+            return original(args, **kwargs)
+        self.runtime.command = command
+        self.assertEqual(jobs.recover_exited(ADMIN, run_id, self.runtime), 3)
+        with store.connect() as db:
+            row = db.execute('SELECT status, container_id, exit_code FROM cpu_runs').fetchone()
+            self.assertEqual(tuple(row), ('failed', CONTAINER_ID, 3))
+        self.assertFalse(any(args[0] in ('start', 'stop', 'kill', 'rm') for args, _ in self.command.calls))
+
     def test_lock_contention_fails_without_waiting(self):
         with self.runtime.exclusive():
             with self.assertRaises(BlockingIOError):

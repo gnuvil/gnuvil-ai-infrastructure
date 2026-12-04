@@ -45,6 +45,9 @@ class FakeRuntime:
         self.calls.append(("observe", run["id"]))
         return self.result
 
+    def find_lost_container(self, run):
+        return None
+
 
 class CpuJobTests(unittest.TestCase):
     def setUp(self):
@@ -371,6 +374,21 @@ class CpuJobTests(unittest.TestCase):
         self.assertEqual(self.row(first)['status'], 'recovery_required')
         with self.store.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM cpu_recovery_events').fetchone()[0], 0)
+
+    def test_recovery_identifies_unique_lost_container_and_records_it(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.jobs.reserve_next()
+        self.jobs.require_recovery(first, 'start_uncertain')
+        self.runtime.find_lost_container = lambda run: CONTAINER
+        self.runtime.result = {'id': CONTAINER, 'state': 'running'}
+        with self.assertRaises(RecoveryUnavailable): self.jobs.recover_exited(ADMIN, first, self.runtime)
+        self.assertIsNone(self.row(first)['container_id'])
+        self.runtime.result = {'id': CONTAINER, 'state': 'exited', 'exit_code': 0}
+        self.assertEqual(self.jobs.recover_exited(ADMIN, first, self.runtime), 0)
+        self.assertEqual((self.row(first)['status'], self.row(first)['container_id']), ('completed', CONTAINER))
+        with self.store.connect() as db:
+            event = db.execute('SELECT previous_reason, container_id FROM cpu_recovery_events').fetchone()
+            self.assertEqual(tuple(event), ('start_uncertain', CONTAINER))
 
     def test_recovery_audit_failure_rolls_back_state(self):
         first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
