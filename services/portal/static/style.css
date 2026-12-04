@@ -5,6 +5,8 @@
 @media(max-width:1000px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr));padding:0}.metric{padding:22px}.metric:nth-child(3){border-left:0}.metric:nth-child(n+3){border-top:1px solid var(--border)}.service-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:620px){.shell{padding:0 20px}.header{padding:20px 0}.brand{gap:10px}.brand strong{font-size:1.1rem}.theme-button{font-size:.8125rem;padding:7px 9px}.metric{padding:18px 14px}.metric strong{font-size:1.4rem}.gpu-name strong{font-size:1rem}.metric small{font-size:.8125rem}.service-grid{grid-template-columns:1fr}.section-heading{align-items:flex-start}.section-heading p{max-width:230px}.connection,.service-count{font-size:.8125rem}.connection{white-space:nowrap}.usage-note{padding:18px}.service-card{padding:23px}}
 
+.shell{padding-bottom:calc(64px + env(safe-area-inset-bottom, 0px))}
+
 /* The square PNG has transparent margins around its wide logotype. */
 .brand-logo {
   position: relative;
