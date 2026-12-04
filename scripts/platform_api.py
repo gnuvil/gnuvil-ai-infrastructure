@@ -5,10 +5,11 @@ import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_state import role
+from platform_state import role, validate_spec
+from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local
 
 
-def handle(store, request, secret):
+def handle(store, request, secret, *, inspector=inspect_local):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
@@ -48,6 +49,18 @@ def handle(store, request, secret):
     if action == "platform-decide" and set(data) == {"id", "approved"}:
         store.decide(principal, data["id"], data["approved"])
         return {"ok": True}
+    if action == "platform-inspect-image" and set(data) == {"revision"}:
+        revision = data["revision"]
+        if type(revision) is not int or revision < 1:
+            raise ValueError("올바른 이미지 이력을 선택하세요.")
+        with closing(store.connect()) as db:
+            row = db.execute("""SELECT r.spec, s.owner_uid FROM service_revisions r
+                                JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision,)).fetchone()
+        if not row or (row["owner_uid"] != principal.uid and role(principal, store.policy) != "admin"):
+            raise PermissionError("이미지를 검사할 권한이 없습니다.")
+        spec = validate_spec(json.loads(row["spec"]), store.policy)
+        inspection = assess_image(spec, store.policy, inspector(spec["image"]))
+        return {"ok": True, "inspection": inspection, "plan": deployment_plan(spec, store.policy, inspection)}
     if action == "platform-update-image" and set(data) == {"id", "image"}:
         revision = store.request_image_update(principal, data["id"], data["image"])
         return {"ok": True, "revision": revision}
@@ -60,12 +73,13 @@ def handle(store, request, secret):
 class Dispatcher:
     """Validate each proxy assertion before opening the protected state database."""
 
-    def __init__(self, path, policy, secret):
+    def __init__(self, path, policy, secret, *, inspector=inspect_local):
         import threading
         from platform_state import validate_policy
         self.path = path
         self.policy = validate_policy(policy)
         self.secret = secret
+        self.inspector = inspector
         self._store = None
         self._lock = threading.Lock()
 
@@ -91,9 +105,13 @@ class Dispatcher:
                         raise OSError("State database cannot be a symlink")
                     self._store = Store(db_path, self.policy)
                 store = self._store
-            return handle(store, request, self.secret)
+            return handle(store, request, self.secret, inspector=self.inspector)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
+        except ImageMismatch as error:
+            return {"ok": False, "code": "image_mismatch", "message": str(error)}
+        except ImageUnavailable:
+            return {"ok": False, "code": "image_unavailable", "message": "로컬 이미지를 확인할 수 없습니다. 이미지가 준비되어 있는지 운영자에게 확인하세요."}
         except (ValueError, TypeError):
             return {"ok": False, "code": "invalid", "message": "입력값 또는 요청을 확인해 주세요."}
         except (OSError, sqlite3.Error):

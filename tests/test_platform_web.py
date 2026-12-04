@@ -83,6 +83,24 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn("실제 배포는 이루어지지 않았습니다", response.text)
         self.assertIn(new_image, self.client.get("/platform", headers=headers).text)
 
+    def test_registered_image_inspection_shows_unverified_hardware(self):
+        from test_platform_image import metadata
+        self.dispatcher.inspector = lambda image: metadata()
+        self.client.get("/platform", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
+                   "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        data = {"id": "member-app", "name": SPEC["name"], "image": SPEC["image"],
+                "mode": "service", "gpu": "yes", "port": "7860"}
+        self.client.post("/platform/register", headers=headers, data=data)
+        response = self.client.post("/platform/inspect-image", headers=headers, data={"revision": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("로컬 이미지 검사 결과", response.text)
+        self.assertIn("실행은 아직 사용할 수 없습니다", response.text)
+        self.assertIn("7860/tcp", response.text)
+        self.assertNotIn("must-not-be-returned", response.text)
+        other = {**headers, "X-Authentik-Uid": "other"}
+        self.assertEqual(self.client.post("/platform/inspect-image", headers=other, data={"revision": "1"}).status_code, 403)
+
     def test_duplicate_identity_headers_are_denied(self):
         headers = list(self.headers.items()) + [("X-Authentik-Groups", "gnuvil-admins")]
         self.assertEqual(self.client.get("/platform", headers=headers).status_code, 403)

@@ -63,6 +63,12 @@ class PlatformApiTests(unittest.TestCase):
             revision = send(req("platform-update-image", {"id": SPEC["id"], "image": image}))["revision"]
             self.assertEqual(send(req("platform-decide-image", {"revision": revision, "approved": True}))["code"], "forbidden")
             self.assertTrue(send(req("platform-decide-image", {"revision": revision, "approved": True}, **admin))["ok"])
+            from test_platform_image import metadata
+            dispatcher.inspector = lambda _: metadata({**SPEC, "image": image})
+            result = send(req("platform-inspect-image", {"revision": revision}))
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["plan"]["executable"])
+            self.assertEqual(send(req("platform-inspect-image", {"revision": revision}, uid="other"))["code"], "forbidden")
         finally:
             server.shutdown()
             thread.join(timeout=5)
