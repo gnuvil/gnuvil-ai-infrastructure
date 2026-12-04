@@ -17,14 +17,28 @@ def handle(store, request, secret):
         raise ValueError("Invalid request")
     if action == "platform-list" and data == {}:
         actor = role(principal, store.policy)
+        services = []
+        truncated = False
         with closing(store.connect()) as db:
             if actor == "admin":
-                rows = db.execute("SELECT * FROM services ORDER BY created_at DESC, id LIMIT 500").fetchall()
+                rows = db.execute("SELECT * FROM services ORDER BY created_at DESC, id LIMIT 501").fetchall()
             else:
-                rows = db.execute("SELECT * FROM services WHERE owner_uid=? ORDER BY created_at DESC, id LIMIT 500", (principal.uid,)).fetchall()
-        return {"ok": True, "role": actor, "services": [
-            {"id": row["id"], "owner_uid": row["owner_uid"], "status": row["status"],
-             "created_at": row["created_at"], "spec": json.loads(row["spec"])} for row in rows]}
+                rows = db.execute("SELECT * FROM services WHERE owner_uid=? ORDER BY created_at DESC, id LIMIT 501", (principal.uid,)).fetchall()
+            for row in rows:
+                revisions = db.execute("""SELECT id, spec, status, requested_by, created_at, decided_at, decided_by
+                                          FROM service_revisions WHERE service_id=? ORDER BY id DESC LIMIT 5""", (row["id"],)).fetchall()
+                item = {"id": row["id"], "owner_uid": row["owner_uid"], "status": row["status"],
+                        "created_at": row["created_at"], "spec": json.loads(row["spec"]), "revisions": [
+                    {"id": rev["id"], "image": json.loads(rev["spec"])["image"], "status": rev["status"],
+                     "requested_by": rev["requested_by"], "created_at": rev["created_at"],
+                     "decided_at": rev["decided_at"], "decided_by": rev["decided_by"]} for rev in revisions]}
+                candidate = services + [item]
+                # Leave room for the rest of the socket response and the proxy envelope.
+                if len(candidate) > 500 or len(json.dumps(candidate, ensure_ascii=False).encode()) > 180000:
+                    truncated = True
+                    break
+                services = candidate
+        return {"ok": True, "role": actor, "services": services, "truncated": truncated}
     if action == "platform-register" and set(data) == {"spec"}:
         try:
             spec = store.register(principal, data["spec"])
@@ -33,6 +47,12 @@ def handle(store, request, secret):
         return {"ok": True, "service": spec}
     if action == "platform-decide" and set(data) == {"id", "approved"}:
         store.decide(principal, data["id"], data["approved"])
+        return {"ok": True}
+    if action == "platform-update-image" and set(data) == {"id", "image"}:
+        revision = store.request_image_update(principal, data["id"], data["image"])
+        return {"ok": True, "revision": revision}
+    if action == "platform-decide-image" and set(data) == {"revision", "approved"}:
+        store.decide_image_update(principal, data["revision"], data["approved"])
         return {"ok": True}
     raise ValueError("허용되지 않은 요청입니다.")
 

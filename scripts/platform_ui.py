@@ -48,7 +48,7 @@ def configure(app, controller_request, base, origin):
             return HTMLResponse(result.get("message", "등록 정보를 불러올 수 없습니다."), status_code=403 if result.get("code") == "forbidden" else 503)
         csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
         response = templates.TemplateResponse(request=request, name="platform.html", context={
-            "services": result["services"], "role": result["role"], "message": message,
+            "services": result["services"], "role": result["role"], "truncated": result.get("truncated", False), "message": message,
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {},
         }, status_code=status)
         response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"), samesite="strict", path="/")
@@ -120,6 +120,43 @@ def configure(app, controller_request, base, origin):
         if not result.get("ok"):
             return await page(request, message=result.get("message", "등록 요청을 처리할 수 없습니다."), status=400)
         return await page(request, message="등록 요청을 보냈습니다. 관리자가 승인할 때까지 기다려 주세요.")
+
+    @app.post("/platform/update-image", response_class=HTMLResponse)
+    async def platform_update_image(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"id", "image"}:
+                raise ValueError("Invalid update")
+            result = await call(request, "platform-update-image", fields)
+        except PermissionError:
+            return HTMLResponse("서비스 관리 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="이미지 변경 요청을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("이미지 변경 요청 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "변경 요청을 처리할 수 없습니다."), status=400)
+        return await page(request, message="이미지 변경을 요청했습니다. 관리자 승인 전까지 기존 승인 버전이 유지됩니다.")
+
+    @app.post("/platform/decision-image", response_class=HTMLResponse)
+    async def platform_decision_image(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"revision", "decision"} or fields["decision"] not in {"approve", "reject"}:
+                raise ValueError("Invalid decision")
+            revision = int(fields["revision"])
+            result = await call(request, "platform-decide-image", {"revision": revision, "approved": fields["decision"] == "approve"})
+        except PermissionError:
+            return HTMLResponse("관리자 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="승인 요청을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("승인 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="이미지 변경의 승인 상태를 기록했습니다. 실제 배포는 이루어지지 않았습니다.")
 
     @app.post("/platform/decision", response_class=HTMLResponse)
     async def platform_decision(request: Request):

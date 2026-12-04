@@ -22,3 +22,9 @@
 .platform-summary { display:grid; gap:.7rem; }.platform-summary > div { display:grid; grid-template-columns:140px 1fr; gap:1rem; }.platform-summary dt { font-weight:700; }.platform-summary dd { margin:0; }.platform-summary small { display:block; }.break { overflow-wrap:anywhere; }
 @media (max-width:600px) { .platform-fields { grid-template-columns:1fr; }.platform-fields .wide { grid-column:auto; }.platform-service { flex-direction:column; }.platform-summary > div { grid-template-columns:1fr; gap:.2rem; }.help details span { position:fixed; left:5vw; right:5vw; top:50%; transform:translateY(-50%); width:90vw; } }
 .platform [hidden] { display:none !important; }
+
+.platform-service-detail { flex:1; min-width:0; }
+.service-review { margin-top:1rem; }
+.service-review > summary { cursor:pointer; font-weight:600; }
+.revision { padding:.8rem 0; border-top:1px solid #aab5c44d; }
+.revision span { font-weight:600; }

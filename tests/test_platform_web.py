@@ -58,6 +58,31 @@ class PlatformWebTests(unittest.TestCase):
         other = {**headers, "X-Authentik-Uid": "other"}
         self.assertNotIn("member-app", self.client.get("/platform", headers=other).text)
 
+    def test_image_update_requires_review_and_admin_approval(self):
+        self.client.get("/platform", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
+                   "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        data = {"id": "member-app", "name": SPEC["name"], "description": "demo", "image": SPEC["image"],
+                "mode": "service", "gpu": "yes", "port": "7860"}
+        self.assertEqual(self.client.post("/platform/register", headers=headers, data=data).status_code, 200)
+        admin = {**headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        self.assertEqual(self.client.post("/platform/decision", headers=admin, data={"id": "member-app", "decision": "approve"}).status_code, 200)
+        new_image = "ghcr.io/gnuvil/example:2.0@sha256:" + "b" * 64
+        response = self.client.post("/platform/update-image", headers=headers, data={"id": "member-app", "image": new_image})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("관리자 승인 전까지 기존 승인 버전이 유지", response.text)
+        page = self.client.get("/platform", headers=admin)
+        self.assertIn(new_image, page.text)
+        self.assertIn(SPEC["image"], page.text)
+        with self.dispatcher._store.connect() as db:
+            revision = db.execute("SELECT id FROM service_revisions WHERE status='pending'").fetchone()[0]
+        decision = {"revision": str(revision), "decision": "approve"}
+        self.assertEqual(self.client.post("/platform/decision-image", headers=headers, data=decision).status_code, 403)
+        response = self.client.post("/platform/decision-image", headers=admin, data=decision)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("실제 배포는 이루어지지 않았습니다", response.text)
+        self.assertIn(new_image, self.client.get("/platform", headers=headers).text)
+
     def test_duplicate_identity_headers_are_denied(self):
         headers = list(self.headers.items()) + [("X-Authentik-Groups", "gnuvil-admins")]
         self.assertEqual(self.client.get("/platform", headers=headers).status_code, 403)

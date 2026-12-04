@@ -264,7 +264,7 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
-            elif isinstance(request, dict) and request.get("action") in {"platform-list", "platform-register", "platform-decide"}:
+            elif isinstance(request, dict) and request.get("action") in {"platform-list", "platform-register", "platform-decide", "platform-update-image", "platform-decide-image"}:
                 result = self.server.controller.platform.dispatch(request)
             elif isinstance(request, dict) and set(request) == {"action", "service", "confirm"}:
                 result = self.server.controller.submit(request["service"], request["action"], request["confirm"])

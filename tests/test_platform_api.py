@@ -57,6 +57,12 @@ class PlatformApiTests(unittest.TestCase):
             self.assertTrue(send(req("platform-register", {"spec": SPEC}))["ok"])
             result = send(req("platform-decide", {"id": SPEC["id"], "approved": True}))
             self.assertEqual(result["code"], "forbidden")
+            admin = {"uid": "admin", "groups": "gnuvil-admins"}
+            self.assertTrue(send(req("platform-decide", {"id": SPEC["id"], "approved": True}, **admin))["ok"])
+            image = "ghcr.io/gnuvil/example:2.0@sha256:" + "b" * 64
+            revision = send(req("platform-update-image", {"id": SPEC["id"], "image": image}))["revision"]
+            self.assertEqual(send(req("platform-decide-image", {"revision": revision, "approved": True}))["code"], "forbidden")
+            self.assertTrue(send(req("platform-decide-image", {"revision": revision, "approved": True}, **admin))["ok"])
         finally:
             server.shutdown()
             thread.join(timeout=5)

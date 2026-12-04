@@ -94,7 +94,7 @@ def validate_spec(raw, policy):
         raise ValueError("서비스 설명은 1000자 이하여야 합니다.")
     image = raw.get("image")
     match = IMAGE.fullmatch(image) if isinstance(image, str) else None
-    if (not match or match.group(1) not in policy["images"]["registries"]
+    if (not match or len(image) > 512 or match.group(1) not in policy["images"]["registries"]
             or match.group(3).lower() == "latest" or "//" in match.group(2)
             or any(not part or part in {".", ".."} for part in match.group(2).split("/"))):
         raise ValueError("허용된 레지스트리의 고정 태그와 SHA-256 다이제스트가 필요합니다.")
@@ -140,7 +140,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -162,6 +162,21 @@ class Store:
                 db.execute("""CREATE UNIQUE INDEX no_duplicate_request ON leases(owner_uid, gpu_group)
                     WHERE status IN ('queued', 'starting', 'ready', 'draining', 'stopping', 'blocked', 'recovery_required')""")
                 db.execute("PRAGMA user_version=1")
+                version = 1
+            if version == 1:
+                db.execute("""CREATE TABLE service_revisions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    service_id TEXT NOT NULL REFERENCES services(id),
+                    spec TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected')),
+                    requested_by TEXT NOT NULL, created_at TEXT NOT NULL,
+                    decided_at TEXT, decided_by TEXT
+                )""")
+                db.execute("""CREATE UNIQUE INDEX one_pending_revision ON service_revisions(service_id)
+                    WHERE status='pending'""")
+                db.execute("""INSERT INTO service_revisions(service_id, spec, status, requested_by, created_at, decided_at, decided_by)
+                    SELECT id, spec, status, owner_uid, created_at, decided_at, decided_by FROM services""")
+                db.execute("PRAGMA user_version=2")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -187,8 +202,12 @@ class Store:
         role(principal, self.policy)
         spec = validate_spec(raw, self.policy)
         with self.transaction() as db:
+            created = timestamp(utcnow())
+            encoded = json.dumps(spec, ensure_ascii=False, sort_keys=True)
             db.execute("INSERT INTO services(id, owner_uid, spec, status, created_at) VALUES (?, ?, ?, 'pending', ?)",
-                       (spec["id"], principal.uid, json.dumps(spec, ensure_ascii=False, sort_keys=True), timestamp(utcnow())))
+                       (spec["id"], principal.uid, encoded, created))
+            db.execute("INSERT INTO service_revisions(service_id, spec, status, requested_by, created_at) VALUES (?, ?, 'pending', ?, ?)",
+                       (spec["id"], encoded, principal.uid, created))
         return spec
 
     def decide(self, principal, service_id, approved):
@@ -197,10 +216,58 @@ class Store:
         if type(approved) is not bool:
             raise ValueError("승인 여부를 확인하세요.")
         with self.transaction() as db:
+            if approved:
+                row = db.execute("SELECT spec FROM services WHERE id=? AND status='pending'", (service_id,)).fetchone()
+                if not row:
+                    raise ValueError("승인 대기 중인 서비스가 아닙니다.")
+                spec = validate_spec(json.loads(row["spec"]), self.policy)
+                if spec["id"] != service_id:
+                    raise ValueError("서비스 명세가 일치하지 않습니다.")
             updated = db.execute("UPDATE services SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending'",
                                  ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, service_id))
             if updated.rowcount != 1:
                 raise ValueError("승인 대기 중인 서비스가 아닙니다.")
+            revision = db.execute("UPDATE service_revisions SET status=?, decided_at=?, decided_by=? WHERE service_id=? AND status='pending'",
+                                  ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, service_id))
+            if revision.rowcount != 1:
+                raise RuntimeError("Initial service revision is inconsistent")
+
+    def request_image_update(self, principal, service_id, image):
+        actor_role = role(principal, self.policy)
+        with self.transaction() as db:
+            service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+            if not service or (service["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("서비스를 관리할 권한이 없습니다.")
+            if service["status"] != "approved":
+                raise ValueError("승인된 서비스만 이미지를 변경할 수 있습니다.")
+            old = json.loads(service["spec"])
+            if image == old["image"]:
+                raise ValueError("현재 승인된 이미지와 같습니다.")
+            spec = validate_spec({**old, "image": image}, self.policy)
+            if db.execute("SELECT 1 FROM service_revisions WHERE service_id=? AND status='pending'", (service_id,)).fetchone():
+                raise ValueError("이미 검토 중인 이미지 변경 요청이 있습니다.")
+            cursor = db.execute("""INSERT INTO service_revisions(service_id, spec, status, requested_by, created_at)
+                                   VALUES (?, ?, 'pending', ?, ?)""",
+                                (service_id, json.dumps(spec, ensure_ascii=False, sort_keys=True), principal.uid, timestamp(utcnow())))
+            return cursor.lastrowid
+
+    def decide_image_update(self, principal, revision_id, approved):
+        if role(principal, self.policy) != "admin":
+            raise PermissionError("관리자 승인이 필요합니다.")
+        if type(revision_id) is not int or revision_id < 1 or type(approved) is not bool:
+            raise ValueError("요청을 확인하세요.")
+        with self.transaction() as db:
+            row = db.execute("""SELECT r.*, s.status AS service_status FROM service_revisions r
+                                JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision_id,)).fetchone()
+            if not row or row["status"] != "pending" or row["service_status"] != "approved":
+                raise ValueError("검토 대기 중인 이미지 변경이 아닙니다.")
+            if approved:
+                spec = validate_spec(json.loads(row["spec"]), self.policy)
+                if spec["id"] != row["service_id"]:
+                    raise ValueError("서비스 명세가 일치하지 않습니다.")
+                db.execute("UPDATE services SET spec=? WHERE id=?", (json.dumps(spec, ensure_ascii=False, sort_keys=True), row["service_id"]))
+            db.execute("UPDATE service_revisions SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending'",
+                       ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, revision_id))
 
     def request_lease(self, principal, service_id, gpu_group, minutes, purpose=""):
         role(principal, self.policy)
