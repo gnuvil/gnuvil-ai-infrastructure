@@ -1,0 +1,20 @@
+---
+# Runtime execution is intentionally not enabled by this policy alone.
+roles:
+  member_group: gnuvil-members
+  admin_group: gnuvil-admins
+images:
+  registries: [docker.io, ghcr.io]
+resources:
+  default_cpus: 1
+  max_cpus: 4
+  default_memory_mib: 1024
+  max_memory_mib: 8192
+  default_pids: 128
+  max_pids: 512
+leases:
+  durations_minutes: [30, 60, 120, 240, 480]
+  default_minutes: 60
+  extension_minutes: 30
+  max_extensions: 2
+  max_queued_per_member: 2

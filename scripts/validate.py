@@ -10,6 +10,7 @@ import shutil
 import subprocess
 
 from service_config import UniqueKeyLoader, load_yaml, validate_portal
+from platform_state import validate_policy
 
 import yaml
 
@@ -37,6 +38,8 @@ gpu = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gpu)
 policy = gpu.read_policy()
 portal = validate_portal(load_yaml(root / "configs/portal.yaml"), policy)
+validate_policy(load_yaml(root / "configs/platform-policy.yaml"))
+print("PASS: platform registration and lease policy")
 docker = shutil.which("docker")
 if docker:
     compose = (docker, "compose", "--file", str(root / "compose.yaml"))

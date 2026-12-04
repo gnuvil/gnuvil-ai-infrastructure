@@ -1,0 +1,255 @@
+"""Offline platform domain primitives; this module does not execute containers.
+
+Callers must establish a trusted, current identity before constructing Principal.
+Never accept these values directly from an HTTP or Discord request.
+"""
+
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import json
+import re
+import sqlite3
+
+
+SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
+IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)/([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@sha256:([a-f0-9]{64})\Z")
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}\Z")
+
+
+@dataclass(frozen=True)
+class Principal:
+    uid: str
+    groups: frozenset[str]
+
+
+def validate_policy(policy):
+    """Reject malformed policy before it can weaken validation or queue limits."""
+    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases"}:
+        raise ValueError("잘못된 플랫폼 정책입니다.")
+    roles, images, resources, leases = (policy[key] for key in ("roles", "images", "resources", "leases"))
+    if (not isinstance(roles, dict) or set(roles) != {"member_group", "admin_group"}
+            or roles["member_group"] != "gnuvil-members" or roles["admin_group"] != "gnuvil-admins"):
+        raise ValueError("허용되지 않은 역할 매핑입니다.")
+    if (not isinstance(images, dict) or set(images) != {"registries"}
+            or not isinstance(images["registries"], list) or not images["registries"]
+            or any(not isinstance(item, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", item)
+                   for item in images["registries"])):
+        raise ValueError("잘못된 레지스트리 정책입니다.")
+    fields = {"default_cpus", "max_cpus", "default_memory_mib", "max_memory_mib", "default_pids", "max_pids"}
+    if not isinstance(resources, dict) or set(resources) != fields:
+        raise ValueError("잘못된 자원 정책입니다.")
+    for key in ("cpus", "memory_mib", "pids"):
+        minimum = 64 if key == "memory_mib" else 1
+        maximum = bounded_int(resources["max_" + key], minimum, 1048576, key)
+        bounded_int(resources["default_" + key], minimum, maximum, key)
+    fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
+    if not isinstance(leases, dict) or set(leases) != fields:
+        raise ValueError("잘못된 사용권 정책입니다.")
+    durations = leases["durations_minutes"]
+    if (not isinstance(durations, list) or not durations
+            or any(type(item) is not int or not 1 <= item <= 1440 for item in durations)
+            or len(set(durations)) != len(durations) or leases["default_minutes"] not in durations
+            or type(leases["default_minutes"]) is not int):
+        raise ValueError("잘못된 사용 시간 정책입니다.")
+    bounded_int(leases["extension_minutes"], 1, 1440, "extension_minutes")
+    bounded_int(leases["max_extensions"], 0, 100, "max_extensions")
+    bounded_int(leases["max_queued_per_member"], 1, 100, "max_queued_per_member")
+    return deepcopy(policy)
+
+
+def role(principal, policy):
+    if (not isinstance(principal, Principal) or not isinstance(principal.uid, str)
+            or not principal.uid or len(principal.uid) > 256
+            or any(ord(c) < 32 or ord(c) == 127 for c in principal.uid)
+            or not isinstance(principal.groups, frozenset)
+            or any(not isinstance(group, str) for group in principal.groups)):
+        raise PermissionError("유효한 사용자 정보가 필요합니다.")
+    if policy["roles"]["admin_group"] in principal.groups:
+        return "admin"
+    if policy["roles"]["member_group"] in principal.groups:
+        return "member"
+    raise PermissionError("동아리 회원 권한이 필요합니다.")
+
+
+def bounded_int(value, lower, upper, name):
+    if type(value) is not int or not lower <= value <= upper:
+        raise ValueError(f"{name}: 허용 범위를 확인하세요.")
+    return value
+
+
+def validate_spec(raw, policy):
+    """Normalize an allowlisted registration request with server-side defaults."""
+    allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids", "environment"}
+    if not isinstance(raw, dict) or set(raw) - allowed:
+        raise ValueError("지원하지 않는 서비스 설정입니다.")
+    sid = raw.get("id")
+    if not isinstance(sid, str) or not SERVICE_ID.fullmatch(sid):
+        raise ValueError("서비스 ID는 소문자 영문으로 시작하는 영문, 숫자, 하이픈이어야 합니다.")
+    name, description = raw.get("name"), raw.get("description", "")
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        raise ValueError("서비스 이름을 1~100자로 입력하세요.")
+    if not isinstance(description, str) or len(description) > 1000:
+        raise ValueError("서비스 설명은 1000자 이하여야 합니다.")
+    image = raw.get("image")
+    match = IMAGE.fullmatch(image) if isinstance(image, str) else None
+    if (not match or match.group(1) not in policy["images"]["registries"]
+            or match.group(3).lower() == "latest" or "//" in match.group(2)
+            or any(not part or part in {".", ".."} for part in match.group(2).split("/"))):
+        raise ValueError("허용된 레지스트리의 고정 태그와 SHA-256 다이제스트가 필요합니다.")
+    mode = raw.get("mode")
+    if mode not in {"service", "job"} or type(raw.get("gpu")) is not bool:
+        raise ValueError("실행 방식과 GPU 사용 여부를 확인하세요.")
+    port = raw.get("port")
+    if mode == "service":
+        bounded_int(port, 1, 65535, "port")
+    elif port is not None:
+        raise ValueError("일회성 작업에는 포트를 설정할 수 없습니다.")
+    limits = policy["resources"]
+    cpus = bounded_int(raw.get("cpus", limits["default_cpus"]), 1, limits["max_cpus"], "cpus")
+    memory = bounded_int(raw.get("memory_mib", limits["default_memory_mib"]), 64, limits["max_memory_mib"], "memory")
+    pids = bounded_int(raw.get("pids", limits["default_pids"]), 1, limits["max_pids"], "pids")
+    env = raw.get("environment", {})
+    if not isinstance(env, dict) or len(env) > 32:
+        raise ValueError("환경변수를 확인하세요.")
+    for key, value in env.items():
+        if (not isinstance(key, str) or not ENV_NAME.fullmatch(key) or not isinstance(value, str)
+                or len(value) > 1024 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+            raise ValueError("환경변수의 이름 또는 값을 확인하세요.")
+    return {"id": sid, "name": name.strip(), "description": description, "image": image,
+            "mode": mode, "gpu": raw["gpu"], "port": port, "cpus": cpus,
+            "memory_mib": memory, "pids": pids, "environment": env}
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def timestamp(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+class Store:
+    """SQLite transactions protect registration and queue state across processes."""
+
+    def __init__(self, path, policy):
+        self.path = str(path)
+        self.policy = validate_policy(policy)
+        # Take the write lock before reading the schema version so concurrent
+        # first starts cannot both attempt the migration.
+        with self.transaction() as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, 1):
+                raise RuntimeError("Unsupported platform database version")
+            if version == 0:
+                db.execute("""CREATE TABLE services (
+                    id TEXT PRIMARY KEY, owner_uid TEXT NOT NULL, spec TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'rejected')),
+                    created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT
+                )""")
+                db.execute("""CREATE TABLE leases (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, owner_uid TEXT NOT NULL,
+                    service_id TEXT NOT NULL, gpu_group TEXT NOT NULL,
+                    requested_minutes INTEGER NOT NULL, purpose TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('queued', 'starting', 'ready', 'draining',
+                        'stopping', 'completed', 'failed', 'cancelled', 'blocked', 'recovery_required')),
+                    created_at TEXT NOT NULL, started_at TEXT, expires_at TEXT,
+                    extensions INTEGER NOT NULL DEFAULT 0, ended_at TEXT, reason TEXT
+                )""")
+                db.execute("""CREATE UNIQUE INDEX one_active_gpu ON leases ((1))
+                    WHERE status IN ('starting', 'ready', 'draining', 'stopping', 'blocked', 'recovery_required')""")
+                db.execute("""CREATE UNIQUE INDEX no_duplicate_request ON leases(owner_uid, gpu_group)
+                    WHERE status IN ('queued', 'starting', 'ready', 'draining', 'stopping', 'blocked', 'recovery_required')""")
+                db.execute("PRAGMA user_version=1")
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=5000")
+        return db
+
+    @contextmanager
+    def transaction(self):
+        db = self.connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def register(self, principal, raw):
+        role(principal, self.policy)
+        spec = validate_spec(raw, self.policy)
+        with self.transaction() as db:
+            db.execute("INSERT INTO services(id, owner_uid, spec, status, created_at) VALUES (?, ?, ?, 'pending', ?)",
+                       (spec["id"], principal.uid, json.dumps(spec, ensure_ascii=False, sort_keys=True), timestamp(utcnow())))
+        return spec
+
+    def decide(self, principal, service_id, approved):
+        if role(principal, self.policy) != "admin":
+            raise PermissionError("관리자 승인이 필요합니다.")
+        if type(approved) is not bool:
+            raise ValueError("승인 여부를 확인하세요.")
+        with self.transaction() as db:
+            updated = db.execute("UPDATE services SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending'",
+                                 ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, service_id))
+            if updated.rowcount != 1:
+                raise ValueError("승인 대기 중인 서비스가 아닙니다.")
+
+    def request_lease(self, principal, service_id, gpu_group, minutes, purpose=""):
+        role(principal, self.policy)
+        settings = self.policy["leases"]
+        if type(minutes) is not int or minutes not in settings["durations_minutes"]:
+            raise ValueError("허용된 사용 시간을 선택하세요.")
+        if not isinstance(gpu_group, str) or not SERVICE_ID.fullmatch(gpu_group):
+            raise ValueError("GPU 그룹을 확인하세요.")
+        if not isinstance(purpose, str) or len(purpose) > 500:
+            raise ValueError("작업 목적은 500자 이하여야 합니다.")
+        with self.transaction() as db:
+            service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+            if not service or service["status"] != "approved" or not json.loads(service["spec"])["gpu"]:
+                raise ValueError("승인된 GPU 서비스가 아닙니다.")
+            if service["owner_uid"] != principal.uid and role(principal, self.policy) != "admin":
+                raise PermissionError("서비스 소유자 또는 관리자만 요청할 수 있습니다.")
+            # Until group mapping is defined by a trusted policy, each service is its own group.
+            if gpu_group != service_id:
+                raise ValueError("서비스의 GPU 그룹이 일치하지 않습니다.")
+            count = db.execute("SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'", (principal.uid,)).fetchone()[0]
+            if count >= settings["max_queued_per_member"]:
+                raise ValueError("대기 작업 수 제한에 도달했습니다.")
+            cursor = db.execute("INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                                (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(utcnow())))
+            return cursor.lastrowid
+
+    def cancel(self, principal, lease_id):
+        actor_role = role(principal, self.policy)
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+            if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("작업을 관리할 권한이 없습니다.")
+            if row["status"] != "queued":
+                raise ValueError("대기 중인 작업만 취소할 수 있습니다.")
+            db.execute("UPDATE leases SET status='cancelled', ended_at=?, reason='cancelled' WHERE id=?",
+                       (timestamp(utcnow()), lease_id))
+
+    def extend(self, principal, lease_id, now=None):
+        actor_role = role(principal, self.policy)
+        now = now or utcnow()
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+            if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("사용권을 관리할 권한이 없습니다.")
+            if row["status"] != "ready" or row["extensions"] >= self.policy["leases"]["max_extensions"]:
+                raise ValueError("사용권을 연장할 수 없습니다.")
+            expires = datetime.fromisoformat(row["expires_at"])
+            if expires <= now:
+                raise ValueError("이미 만료된 사용권입니다.")
+            expires += timedelta(minutes=self.policy["leases"]["extension_minutes"])
+            db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (timestamp(expires), lease_id))
+            return timestamp(expires)

@@ -1,0 +1,141 @@
+"""Offline tests of registration and persistent GPU queue domain rules."""
+
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from service_config import load_yaml
+from platform_state import Principal, Store, role, timestamp, validate_policy, validate_spec
+
+POLICY = load_yaml(ROOT / "configs/platform-policy.yaml")
+MEMBER = Principal("member-1", frozenset({"gnuvil-members"}))
+OTHER = Principal("member-2", frozenset({"gnuvil-members"}))
+ADMIN = Principal("admin-1", frozenset({"gnuvil-admins"}))
+SPEC = {"id": "member-app", "name": "회원 서비스", "image": "ghcr.io/gnuvil/example:1.0@sha256:" + "a" * 64,
+        "mode": "service", "gpu": True, "port": 7860}
+
+
+class PlatformStateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(Path(self.tmp.name) / "state.db", POLICY)
+
+    def approved(self):
+        self.store.register(MEMBER, SPEC)
+        self.store.decide(ADMIN, SPEC["id"], True)
+
+    def test_exact_roles_and_admin_includes_member(self):
+        self.assertEqual(role(ADMIN, POLICY), "admin")
+        self.assertEqual(role(MEMBER, POLICY), "member")
+        for group in ("not-gnuvil-admins", "gnuvil-admins-extra", "gnuvil-developers"):
+            with self.assertRaises(PermissionError):
+                role(Principal("someone", frozenset({group})), POLICY)
+
+    def test_defaults_and_jobs(self):
+        spec = validate_spec(SPEC, POLICY)
+        self.assertEqual((spec["cpus"], spec["memory_mib"], spec["pids"]), (1, 1024, 128))
+        job = {**SPEC, "mode": "job", "port": None}
+        self.assertIsNone(validate_spec(job, POLICY)["port"])
+        with self.assertRaises(ValueError):
+            validate_spec({**job, "port": 8000}, POLICY)
+
+    def test_dangerous_fields_images_and_resources_rejected(self):
+        for changes in ({"privileged": True}, {"image": "ghcr.io/gnuvil/example:latest@sha256:" + "a" * 64},
+                        {"image": "evil.example/a:1@sha256:" + "a" * 64},
+                        {"image": "ghcr.io/a:1;touch /tmp/oops@sha256:" + "a" * 64},
+                        {"memory_mib": 999999}, {"cpus": True}, {"environment": {"BAD;NAME": "x"}},
+                        {"port": 0}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate_spec({**SPEC, **changes}, POLICY)
+
+    def test_approval_and_ownership(self):
+        self.store.register(MEMBER, SPEC)
+        with self.assertRaises(PermissionError):
+            self.store.decide(MEMBER, SPEC["id"], True)
+        with self.assertRaises(ValueError):
+            self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        self.store.decide(ADMIN, SPEC["id"], True)
+        with self.assertRaises(PermissionError):
+            self.store.request_lease(OTHER, SPEC["id"], SPEC["id"], 60)
+        lease = self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        with self.assertRaises(PermissionError):
+            self.store.cancel(OTHER, lease)
+        self.store.cancel(MEMBER, lease)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM leases WHERE id=?", (lease,)).fetchone()[0], "cancelled")
+
+    def test_duplicate_requests_and_persistence(self):
+        self.approved()
+        lease = self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        reopened = Store(Path(self.tmp.name) / "state.db", POLICY)
+        with reopened.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM leases WHERE id=?", (lease,)).fetchone()[0], "queued")
+            self.assertEqual(json.loads(db.execute("SELECT spec FROM services").fetchone()[0])["image"], SPEC["image"])
+
+    def test_simultaneous_extensions_cannot_exceed_limit(self):
+        self.approved()
+        lease = self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        now = datetime.now(timezone.utc)
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='ready', started_at=?, expires_at=?, extensions=1 WHERE id=?",
+                       (timestamp(now), timestamp(now + timedelta(hours=1)), lease))
+        def extend():
+            try:
+                self.store.extend(MEMBER, lease, now)
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(lambda _: extend(), range(2))), [False, True])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT extensions FROM leases WHERE id=?", (lease,)).fetchone()[0], 2)
+
+    def test_active_gpu_constraint_fails_closed(self):
+        self.approved()
+        first = self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        self.store.register(OTHER, {**SPEC, "id": "other-app"})
+        self.store.decide(ADMIN, "other-app", True)
+        second = self.store.request_lease(OTHER, "other-app", "other-app", 60)
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='recovery_required' WHERE id=?", (first,))
+        with self.assertRaises(sqlite3.IntegrityError), self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='starting' WHERE id=?", (second,))
+
+    def test_policy_cannot_swap_groups_or_disable_limits(self):
+        for section, key, value in (("roles", "admin_group", "gnuvil-members"),
+                                    ("leases", "max_queued_per_member", 0),
+                                    ("leases", "durations_minutes", [60, True]),
+                                    ("resources", "max_memory_mib", 0)):
+            policy = deepcopy(POLICY)
+            policy[section][key] = value
+            with self.subTest(section=section, key=key), self.assertRaises(ValueError):
+                validate_policy(policy)
+
+    def test_concurrent_first_start_migrates_once(self):
+        path = Path(self.tmp.name) / "new.db"
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
+        self.assertEqual(len(stores), 4)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+
+    def test_unknown_database_version_rejected(self):
+        with self.store.connect() as db:
+            db.execute("PRAGMA user_version=99")
+        with self.assertRaises(RuntimeError):
+            Store(Path(self.tmp.name) / "state.db", POLICY)
+
+
+if __name__ == "__main__":
+    unittest.main()
