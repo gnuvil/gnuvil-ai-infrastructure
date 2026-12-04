@@ -82,6 +82,17 @@ class ModelManagerTests(unittest.TestCase):
             self.manager._download('org/model', 'a' * 40, {'name': 'model.gguf', 'size': 1, 'sha256': 'a' * 64})
         self.assertEqual(partial.read_bytes(), b'existing')
 
+    def test_existing_model_can_be_deleted_without_touching_active_download(self):
+        model = self.root / 'old-model.gguf'
+        partial = self.root / '.new-model.gguf.gnuvil-download'
+        model.write_bytes(b'old')
+        partial.write_bytes(b'download-in-progress')
+        self.manager.job = {'state': 'downloading', 'name': 'new-model.gguf', 'bytes': partial.stat().st_size}
+        self.manager.delete(model.name)
+        self.assertFalse(model.exists())
+        self.assertEqual(partial.read_bytes(), b'download-in-progress')
+        self.assertEqual(self.manager.job['state'], 'downloading')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,6 +1,7 @@
 """Bounded public Hugging Face GGUF downloads for the host controller."""
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ MODEL_ROOT = Path(os.environ.get('GNUVIL_LLM_MODEL_DIR', '/srv/ai-data/models/ll
 REPO = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$')
 SHA = re.compile(r'^[a-f0-9]{40}$')
 HASH = re.compile(r'^[a-f0-9]{64}$')
+LOG = logging.getLogger('gnuvil.controller.models')
 
 
 def valid_filename(name):
@@ -134,7 +136,8 @@ class ModelManager:
             with self.lock:
                 self.repo, self.commit, self.catalog = repo, commit, files[:200]
                 self.job = {'state': 'ready', 'message': '다운로드할 GGUF 파일을 선택하세요.' if files else '검증 가능한 공개 GGUF 파일이 없습니다.'}
-        except Exception:
+        except Exception as error:
+            LOG.warning('model metadata lookup failed: type=%s status=%s', type(error).__name__, getattr(error, 'code', None))
             with self.lock:
                 self.job = {'state': 'error', 'message': '공개 저장소를 읽을 수 없습니다. 주소와 접근 권한을 확인하세요.'}
 
@@ -184,14 +187,21 @@ class ModelManager:
             partial.unlink()
             with self.lock:
                 self.job = {'state': 'complete', 'name': name, 'bytes': written, 'total': item['size'], 'message': '다운로드와 SHA-256 검증을 완료했습니다. 모델 검색을 위해 llama.cpp를 다시 시작하세요.'}
-        except Exception:
+        except Exception as error:
+            LOG.warning('model download failed: type=%s status=%s errno=%s downloaded_bytes=%s expected_bytes=%s',
+                        type(error).__name__, getattr(error, 'code', None), getattr(error, 'errno', None),
+                        locals().get('written', 0), item['size'])
             try:
                 if created:
                     partial.unlink(missing_ok=True)
             except OSError:
                 pass
+            if isinstance(error, ValueError) and str(error) in {'파일 크기가 일치하지 않습니다.', '파일 검증에 실패했습니다.'}:
+                message = str(error)
+            else:
+                message = '다운로드 연결 또는 저장 공간 오류가 발생했습니다. 운영자가 Controller 로그를 확인하세요.'
             with self.lock:
-                self.job = {'state': 'error', 'message': '다운로드 또는 파일 검증에 실패했습니다. 저장 공간과 연결을 확인하세요.'}
+                self.job = {'state': 'error', 'message': message}
 
     def delete(self, name):
         self.check_root()
@@ -199,8 +209,6 @@ class ModelManager:
             raise ValueError('올바른 모델 파일을 선택하세요.')
         path = self.root / name
         with self.lock:
-            if self.job['state'] == 'downloading':
-                raise ValueError('다운로드가 끝난 뒤 삭제하세요.')
             if path.is_symlink() or not path.is_file():
                 raise ValueError('모델 파일을 확인할 수 없습니다.')
             path.unlink()
