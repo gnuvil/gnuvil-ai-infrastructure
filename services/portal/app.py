@@ -214,6 +214,44 @@ async def gpu_history(seconds: int = 3600):
         return JSONResponse({"detail": "GPU 기록을 가져올 수 없습니다."}, status_code=503)
 
 
+@app.get("/models")
+async def models():
+    try:
+        result = await controller_request({"action": "models"})
+        if not result.get("ok"):
+            return JSONResponse({"detail": result.get("message", "모델 목록을 확인할 수 없습니다.")}, status_code=503)
+        return JSONResponse(result["data"])
+    except (OSError, ValueError, KeyError, TimeoutError):
+        return JSONResponse({"detail": "모델 목록을 확인할 수 없습니다."}, status_code=503)
+
+
+@app.post("/models/{action}")
+async def model_action(request: Request, action: str):
+    fields = {"inspect": ("url", "model-inspect"), "download": ("name", "model-download"), "delete": ("name", "model-delete")}
+    if action not in fields:
+        return JSONResponse({"detail": "지원하지 않는 요청입니다."}, status_code=400)
+    try:
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > 2048:
+                raise ValueError("요청이 너무 큽니다.")
+        body = json.loads(raw)
+        key, command = fields[action]
+        expected = {key, "confirm"} if action == "delete" else {key}
+        if not isinstance(body, dict) or set(body) != expected or not isinstance(body[key], str) or (action == "delete" and body["confirm"] is not True):
+            raise ValueError("올바르지 않은 요청입니다.")
+        payload = {"action": command, key: body[key]}
+        if action == "delete":
+            payload["confirm"] = True
+        result = await controller_request(payload)
+        return JSONResponse(result, status_code=200 if result.get("ok") else 400)
+    except (ValueError, json.JSONDecodeError):
+        return JSONResponse({"detail": "올바르지 않은 요청입니다."}, status_code=400)
+    except (OSError, TimeoutError):
+        return JSONResponse({"detail": "Controller에 연결할 수 없습니다."}, status_code=503)
+
+
 @app.post("/services/{service}/{action}", response_class=HTMLResponse)
 async def control(request: Request, service: str, action: str):
     global _cache_until

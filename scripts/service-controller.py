@@ -21,6 +21,7 @@ import time
 
 from service_config import load_yaml, portal_spec, validate_portal
 from service_runtime import ControlRefused, container_state, idle_for
+from model_manager import ModelManager
 
 ROOT = Path(__file__).resolve().parents[1]
 module_spec = importlib.util.spec_from_file_location("gpu_switch", ROOT / "scripts/gpu-switch.py")
@@ -146,6 +147,7 @@ class Controller:
         self.cache_time = 0
         self.cpu_sample = None
         self.gpu_history = deque(maxlen=604800 // HISTORY_INTERVAL + 1)
+        self.models = ModelManager()
         self.sampler_stop = threading.Event()
         if start_sampler:
             threading.Thread(target=self.sample, daemon=True, name="host-sampler").start()
@@ -395,12 +397,30 @@ class Handler(socketserver.StreamRequestHandler):
                 result = {"ok": True, "data": self.server.controller.snapshot()}
             elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
                 result = {"ok": True, "data": self.server.controller.history(request["seconds"])}
+            elif request == {"action": "models"}:
+                result = {"ok": True, "data": self.server.controller.models.list()}
+            elif isinstance(request, dict) and set(request) == {"action", "url"} and request["action"] == "model-inspect":
+                self.server.controller.models.inspect(request["url"])
+                result = {"ok": True}
+            elif isinstance(request, dict) and set(request) == {"action", "name"} and request["action"] == "model-download":
+                self.server.controller.models.download(request["name"])
+                result = {"ok": True}
+            elif isinstance(request, dict) and set(request) == {"action", "name", "confirm"} and request["action"] == "model-delete" and request["confirm"] is True:
+                controller = self.server.controller
+                with gpu.gpu_lock():
+                    targets = portal_spec({"gpu_service": "llamacpp"}, controller.policy)["targets"]
+                    if gpu.active_containers(controller.project, targets):
+                        raise ValueError("모델 삭제 전 llama.cpp를 종료하세요.")
+                    controller.models.delete(request["name"])
+                result = {"ok": True}
             elif isinstance(request, dict) and set(request) == {"action", "service", "confirm"}:
                 result = self.server.controller.submit(request["service"], request["action"], request["confirm"])
             elif isinstance(request, dict) and set(request) == {"action", "service", "confirm", "actor"}:
                 result = self.server.controller.submit(request["service"], request["action"], request["confirm"], request["actor"])
             else:
                 raise ValueError("Invalid action")
+        except (ValueError, ControlRefused) as error:
+            result = {"ok": False, "message": str(error)}
         except Exception:
             result = {"ok": False, "message": "허용되지 않은 요청이거나 Controller 조회에 실패했습니다."}
         try:

@@ -37,6 +37,81 @@
   for (const event of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
     document.body.addEventListener(event, showRequestError);
   }
+  let openCategories = {};
+  document.body.addEventListener('htmx:beforeSwap', event => {
+    if (event.detail.target?.id !== 'dashboard') return;
+    openCategories = Object.fromEntries([...document.querySelectorAll('#dashboard details[id]')].map(item => [item.id, item.open]));
+  });
+  document.body.addEventListener('htmx:afterSwap', event => {
+    if (event.detail.target?.id !== 'dashboard') return;
+    for (const [id, isOpen] of Object.entries(openCategories)) {
+      const item = document.getElementById(id);
+      if (item) item.open = isOpen;
+    }
+  });
+  const modelDialog = document.getElementById('model-dialog');
+  const modelMessage = document.getElementById('model-message');
+  const modelChoice = document.getElementById('model-choice');
+  const modelCatalog = document.getElementById('model-catalog');
+  const modelProgress = document.getElementById('model-progress');
+  let catalogKey = '';
+  let modelBusy = false;
+  const sizeText = bytes => `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+  async function modelAction(action, payload) {
+    const response = await fetch(`/models/${action}`, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.getElementById('dashboard').dataset.csrf}, body: JSON.stringify(payload)});
+    const body = await response.json();
+    if (!response.ok || !body.ok) throw new Error(body.message || body.detail || '요청을 처리할 수 없습니다.');
+    await refreshModels();
+  }
+  async function refreshModels() {
+    if (!modelDialog.open || modelBusy) return;
+    modelBusy = true;
+    try {
+      const response = await fetch('/models', {cache: 'no-store'});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || '모델 목록을 확인할 수 없습니다.');
+      document.getElementById('model-storage').textContent = `사용 ${sizeText(data.used)} / 전체 ${sizeText(data.total)} · 여유 ${sizeText(data.free)}`;
+      modelMessage.textContent = data.job.message || ({searching: '저장소를 확인하고 있습니다.', downloading: '모델을 다운로드하고 있습니다.'}[data.job.state] || '');
+      modelProgress.hidden = data.job.state !== 'downloading';
+      if (!modelProgress.hidden) {
+        document.getElementById('model-progress-bar').value = 100 * data.job.bytes / data.job.total;
+        document.getElementById('model-progress-text').textContent = `${data.job.name} · ${sizeText(data.job.bytes)} / ${sizeText(data.job.total)}`;
+      }
+      const key = JSON.stringify([data.repo, data.commit, data.catalog]);
+      if (key !== catalogKey) {
+        catalogKey = key;
+        modelChoice.replaceChildren();
+        for (const file of data.catalog) {
+          const option = document.createElement('option'); option.value = file.name; option.textContent = `${file.name} · ${sizeText(file.size)}`; modelChoice.append(option);
+        }
+      }
+      modelCatalog.hidden = !data.catalog.length || !['ready', 'complete'].includes(data.job.state);
+      const list = document.getElementById('model-list'); list.replaceChildren();
+      if (!data.files.length) list.textContent = '설치된 GGUF 모델이 없습니다.';
+      for (const file of data.files) {
+        const row = document.createElement('div'); row.className = 'model-row';
+        const info = document.createElement('div'); info.textContent = file.name;
+        const size = document.createElement('small'); size.textContent = sizeText(file.size); info.append(size);
+        const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'button secondary'; remove.textContent = '삭제';
+        remove.addEventListener('click', async () => {
+          if (!window.confirm(`${file.name} 모델을 삭제할까요? 삭제하면 복구할 수 없습니다.`)) return;
+          try { await modelAction('delete', {name: file.name, confirm: true}); } catch (error) { modelMessage.textContent = error.message; }
+        });
+        row.append(info, remove); list.append(row);
+      }
+    } catch (error) { modelMessage.textContent = error.message; }
+    finally { modelBusy = false; }
+  }
+  document.body.addEventListener('click', event => { if (event.target.closest('[data-model-settings]')) { modelDialog.showModal(); refreshModels(); } });
+  document.getElementById('model-close').addEventListener('click', () => modelDialog.close());
+  document.getElementById('model-search').addEventListener('submit', async event => {
+    event.preventDefault();
+    try { await modelAction('inspect', {url: document.getElementById('model-url').value}); } catch (error) { modelMessage.textContent = error.message; }
+  });
+  document.getElementById('model-download').addEventListener('click', async () => {
+    try { await modelAction('download', {name: modelChoice.value}); } catch (error) { modelMessage.textContent = error.message; }
+  });
+  setInterval(refreshModels, 2000);
   const range = document.getElementById('history-range');
   const graph = document.getElementById('history-graph');
   const historyStatus = document.getElementById('history-status');

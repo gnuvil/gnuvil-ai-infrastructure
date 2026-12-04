@@ -429,6 +429,22 @@ class ControllerTests(unittest.TestCase):
             self.controller = controller_module.Controller(start_sampler=False)
         self.addCleanup(self.controller.worker.shutdown)
 
+    def test_model_deletion_requires_confirmation_and_stopped_llama(self):
+        def send(payload):
+            handler = object.__new__(controller_module.Handler)
+            handler.request = Mock()
+            handler.rfile, handler.wfile = io.BytesIO(json.dumps(payload).encode() + b'\n'), io.BytesIO()
+            handler.server = Mock(controller=self.controller)
+            handler.handle()
+            return json.loads(handler.wfile.getvalue())
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.controller.models, 'delete') as delete, \
+             patch.object(controller_module.gpu, 'LOCK_PATH', Path(directory) / 'gpu.lock'), \
+             patch.object(controller_module.gpu, 'active_containers', return_value=['running']):
+            self.assertFalse(send({'action': 'model-delete', 'name': 'test.gguf', 'confirm': False})['ok'])
+            self.assertFalse(send({'action': 'model-delete', 'name': 'test.gguf', 'confirm': True})['ok'])
+            delete.assert_not_called()
+
     def test_history_retains_peaks_and_gaps_and_rejects_invalid_ranges(self):
         with patch.object(controller_module, "container_state", return_value={"state": "stopped", "reason": "", "can_stop": False}), \
              patch.object(controller_module.gpu, "active_containers", return_value=[]), \
@@ -766,6 +782,22 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.json()["values"], [None, 80])
         self.request.assert_called_once_with({"action": "history", "seconds": 600})
 
+    def test_model_management_requires_authentication_csrf_and_confirmation(self):
+        self.assertEqual(self.client.get('/models').status_code, 403)
+        self.assertEqual(self.client.post('/models/delete', headers=self.headers, json={'name': 'test.gguf', 'confirm': True}).status_code, 403)
+        headers = self.csrf_headers()
+        self.assertEqual(self.client.post('/models/delete', headers=headers, json={'name': 'test.gguf', 'confirm': False}).status_code, 400)
+        self.assertNotIn('model-delete', [call.args[0]['action'] for call in self.request.call_args_list])
+
+    def test_category_groups_and_model_dialog_are_present(self):
+        response = self.client.get('/', headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('class="category-group"', response.text)
+        self.assertIn('data-model-settings', response.text)
+        self.assertIn('id="model-dialog"', response.text)
+        self.assertIn('id="gpu-activity-title"', response.text)
+        self.assertIn('id="gpu-history-card"', response.text)
+
     def test_unconfigured_or_wrong_proxy_token_rejected(self):
         with patch.object(web, "PROXY_TOKEN", ""):
             self.assertEqual(self.client.get("/", headers=self.headers).status_code, 403)
@@ -808,6 +840,7 @@ class WebTests(unittest.TestCase):
         self.assertNotIn('hx-post="/services/sage-test/', response.text)
 
     def test_activity_card_separates_summary_users_and_unknown_work(self):
+        self.data["active_gpu"] = ["comfyui"]
         self.data["services"]["comfyui"] = {
             "state": "busy", "reason": "진행 중인 작업이 있습니다.", "can_stop": False,
             "started_at": "2026-11-29T00:00:00Z", "started_by": {"name": "홍길동"},
@@ -825,6 +858,7 @@ class WebTests(unittest.TestCase):
         self.assertIn("사용자 미확인", response.text)
 
     def test_llama_backend_busy_is_not_presented_as_idle(self):
+        self.data["active_gpu"] = ["llamacpp"]
         self.data["services"]["llamacpp"] = {
             "state": "busy", "reason": "작업 중", "can_stop": False,
             "activity": {"active_users": [], "unknown_active_requests": 0, "backend_unattributed_busy": True},

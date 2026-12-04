@@ -45,33 +45,16 @@
       <small>CPU {{ '%g'|format(metrics.cpu_percent) ~ '%' if metrics.get('cpu_percent') is not none else '확인 불가' }}</small>
     </article>
   </section>
-  {% set external = data.get('external_gpu') %}
-  {% set external_containers = external.containers if external and not stale else [] %}
-  <section id="services" class="service-section" aria-labelledby="service-title">
-    <div class="section-heading"><div><h2 id="service-title">서비스</h2></div><span class="service-count">{{ (services|length) + (external_containers|length) }}개 서비스</span></div>
-    {% if not stale and external is none %}<p class="notice" role="status">등록되지 않은 GPU 사용을 확인할 수 없습니다.</p>{% endif %}
-    {% if not stale and external and external.unknown_processes %}<p class="notice" role="status">출처를 확인할 수 없는 GPU 프로세스 {{ external.unknown_processes }}개</p>{% endif %}
-    <div class="service-grid">
-    {% for service in services %}
-      <article class="service-card{{ ' is-ready' if service.state == 'ready' else '' }}">
-        <div class="card-heading">
-          <span class="service-icon">{{ service_icon(service.icon) }}</span>
-          <span class="badge {{ service.state }}">
-            {% if service.state in ['starting', 'stopping'] %}
-            <span class="status-spinner" aria-hidden="true"></span>
-            {% endif %}
-            {{ states.get(service.state, '확인 불가') }}
-          </span>
-        </div>
-        <span class="category">{{ service.category }} · {{ 'GPU' if service.gpu_service is defined else 'CPU' }}</span>
-        <h3>{{ service.name }}</h3><p class="description">{{ service.description }}</p>
-        {% if service.started_at %}
-        <dl class="service-facts">
-          <div><dt>시작 요청자</dt><dd>{{ service.started_by.name if service.started_by else '사용자 미확인' }}</dd></div>
-          <div><dt>가동 시간</dt><dd>{{ service.uptime or '확인 불가' }}</dd></div>
-        </dl>
-        {% endif %}
-        {% if service.last_control %}<p class="recent-control"><span>최근 제어</span> {{ service.last_control.actor.name if service.last_control.actor else '사용자 미확인' }} · {{ {'start': '시작', 'stop': '종료', 'switch': '전환'}.get(service.last_control.action, service.last_control.action) }}</p>{% endif %}
+  <section class="gpu-activity-section" aria-labelledby="gpu-activity-title">
+    <div class="section-heading"><h2 id="gpu-activity-title">현재 GPU 작업</h2></div>
+    {% set active = data.get('active_gpu') %}
+    {% if stale or active is none %}<p class="gpu-work-summary">GPU 작업 상태를 확인할 수 없습니다.</p>
+    {% elif not active %}<p class="gpu-work-summary">실행 중인 등록 GPU 서비스가 없습니다.</p>
+    {% else %}
+      {% for group in active %}
+        {% set candidates = services|selectattr('gpu_service', 'defined')|selectattr('gpu_service', 'equalto', group)|list %}
+        {% set service = candidates|selectattr('activity', 'defined')|first or candidates|first %}
+        {% if service %}<div class="gpu-work-summary"><strong>{{ service.name }}</strong> · {{ states.get(service.state, '확인 불가') }}</div>
         {% if service.activity and not stale %}
         {% set totals = namespace(running=service.activity.get('unknown_running', 0), queued=service.activity.get('unknown_queued', 0), requests=service.activity.get('unknown_active_requests', 0)) %}
         {% for person in service.activity.active_users %}
@@ -89,10 +72,46 @@
           {% if service.activity.backend_unattributed_busy %}<p class="activity-empty">백엔드 작업 상태 확인 중 · 사용자 미확인</p>{% elif not service.activity.active_users and not service.activity.unknown_running and not service.activity.unknown_queued and not service.activity.unknown_active_requests %}<p class="activity-empty"><span class="activity-idle-dot" aria-hidden="true"></span>{{ '현재 유휴 상태' if service.state == 'ready' else '추적 중인 작업 없음' }}</p>{% endif %}
         </div>
         {% elif service.activity_error and not stale %}<p class="activity-unavailable">사용자 작업 현황을 확인할 수 없습니다.</p>{% endif %}
+        {% endif %}
+      {% endfor %}
+    {% endif %}
+    {% include 'history.html' %}
+  </section>
+  {% set external = data.get('external_gpu') %}
+  {% set external_containers = external.containers if external and not stale else [] %}
+  <section id="services" class="service-section" aria-labelledby="service-title">
+    <div class="section-heading"><div><h2 id="service-title">서비스</h2></div><span class="service-count">{{ (services|length) + (external_containers|length) }}개 서비스</span></div>
+    {% if not stale and external is none %}<p class="notice" role="status">등록되지 않은 GPU 사용을 확인할 수 없습니다.</p>{% endif %}
+    {% if not stale and external and external.unknown_processes %}<p class="notice" role="status">출처를 확인할 수 없는 GPU 프로세스 {{ external.unknown_processes }}개</p>{% endif %}
+    {% for category, category_services in services|groupby('category') %}
+    <details class="category-group" id="category-{{ loop.index }}"{% if category_services|selectattr('state', 'in', ['ready', 'busy'])|list %} open{% endif %}>
+      <summary><span>{{ category }}</span><span class="category-count">{{ category_services|length }}개 서비스</span></summary>
+      {% if category == '언어 모델' %}<div class="category-actions"><button type="button" class="button secondary" data-model-settings>모델 설정</button></div>{% endif %}
+      <div class="service-grid">
+    {% for service in category_services %}
+      <article class="service-card{{ ' is-ready' if service.state == 'ready' else '' }}">
+        <div class="card-heading">
+          <span class="service-icon">{% if service.id == "comfyui" %}<img src="/static/comfyui-logo.svg" alt="" width="28" height="28">{% elif service.id == "llamacpp" %}<img src="/static/llamacpp-logo.svg" alt="" width="28" height="28">{% else %}{{ service_icon(service.icon) }}{% endif %}</span>
+          <span class="badge {{ service.state }}">
+            {% if service.state in ['starting', 'stopping'] %}
+            <span class="status-spinner" aria-hidden="true"></span>
+            {% endif %}
+            {{ states.get(service.state, '확인 불가') }}
+          </span>
+        </div>
+        <span class="category">{{ service.category }} · {{ 'GPU' if service.gpu_service is defined else 'CPU' }}</span>
+        <h3>{{ service.name }}</h3><p class="description">{{ service.description }}</p>
+        {% if service.started_at %}
+        <dl class="service-facts">
+          <div><dt>시작 요청자</dt><dd>{{ service.started_by.name if service.started_by else '사용자 미확인' }}</dd></div>
+          <div><dt>가동 시간</dt><dd>{{ service.uptime or '확인 불가' }}</dd></div>
+        </dl>
+        {% endif %}
+        {% if service.last_control %}<p class="recent-control"><span>최근 제어</span> {{ service.last_control.actor.name if service.last_control.actor else '사용자 미확인' }} · {{ {'start': '시작', 'stop': '종료', 'switch': '전환'}.get(service.last_control.action, service.last_control.action) }}</p>{% endif %}
         {% set reason = (service.start_reason if service.state in ['stopped', 'error'] and service.start_reason else service.reason) %}
         {% if reason or service.state == 'stopped' %}<p class="service-reason" role="status">{{ reason or '시작할 수 있습니다.' }}</p>{% endif %}
         <div class="card-actions">
-          {% if service.url %}{% if service.state in ['ready', 'busy'] %}<a class="button primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">서비스 접속</a>{% else %}<button class="button primary" disabled>서비스 접속</button>{% endif %}{% endif %}
+          {% if service.url %}{% if service.state in ['ready', 'busy'] %}<a class="button primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">서비스 접속 <span aria-hidden="true">↗</span></a>{% else %}<button class="button primary" disabled>서비스 접속</button>{% endif %}{% endif %}
           {% if service.state in ['stopped', 'error'] %}
           {% if service.can_start %}<form hx-post="/services/{{ service.id }}/start" hx-target="#dashboard" hx-swap="outerHTML" hx-sync="#dashboard:drop" hx-disabled-elt="find button"{% if service.needs_confirm %} hx-confirm="다른 GPU 서비스를 안전하게 종료한 뒤 전환합니다. 진행할까요? 작업 중이거나 안전한 종료를 확인할 수 없으면 전환하지 않습니다."{% endif %}>
             <input type="hidden" name="confirm" value="{{ 'true' if service.needs_confirm else 'false' }}"><button id="start-{{ service.id }}" class="button secondary"{% if not data.connected or data.operation %} disabled{% endif %}>{{ '전환하여 시작' if service.needs_confirm else '시작' }}</button>
@@ -102,7 +121,11 @@
           {% else %}<button class="button secondary" disabled>{{ '작업 완료 대기' if service.state == 'busy' else ('시작 중' if service.state == 'starting' else ('종료 중' if service.state == 'stopping' else '제어 제한')) }}</button>{% endif %}
         </div>
       </article>
+    {% endfor %}
+      </div>
+    </details>
     {% else %}<p class="empty-state">아직 등록된 서비스가 없습니다. 운영자가 서비스 설정을 추가하면 이곳에 표시됩니다.</p>{% endfor %}
+    {% if external_containers %}<details class="category-group" open><summary><span>등록되지 않은 컨테이너</span><span class="category-count">{{ external_containers|length }}개</span></summary><div class="service-grid">
     {% for container in external_containers %}
       <article class="service-card">
         <div class="card-heading"><span class="service-icon">{{ service_icon('chip') }}</span><span class="badge busy">GPU 프로세스 감지</span></div>
@@ -112,7 +135,7 @@
         <p class="service-reason">상태 조회 전용</p>
       </article>
     {% endfor %}
-    </div>
+    </div></details>{% endif %}
   </section>
   <aside class="usage-note"><strong>GPU 서비스 전환</strong><p>작업 중이거나 작업 상태를 확인할 수 없으면 종료·전환할 수 없습니다.</p></aside>
   <p class="refresh-note" id="refresh-status" role="status">3초마다 자동 갱신</p>
