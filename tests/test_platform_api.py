@@ -69,6 +69,15 @@ class PlatformApiTests(unittest.TestCase):
             self.assertTrue(result["ok"])
             self.assertFalse(result["plan"]["executable"])
             self.assertEqual(send(req("platform-inspect-image", {"revision": revision}, uid="other"))["code"], "forbidden")
+            job = {**SPEC, "id": "cpu-job", "mode": "job", "gpu": False, "port": None}
+            self.assertTrue(send(req("platform-register", {"spec": job}))["ok"])
+            self.assertTrue(send(req("platform-decide", {"id": "cpu-job", "approved": True}, **admin))["ok"])
+            with dispatcher._store.connect() as db:
+                job_revision = db.execute("SELECT id FROM service_revisions WHERE service_id='cpu-job'").fetchone()[0]
+            dispatcher.inspector = lambda _: metadata(job)
+            preview = send(req("platform-preview-cpu", {"revision": job_revision}))
+            self.assertFalse(preview["preview"]["executable"])
+            self.assertIn("network_mode: none", preview["preview"]["compose"])
         finally:
             server.shutdown()
             thread.join(timeout=5)

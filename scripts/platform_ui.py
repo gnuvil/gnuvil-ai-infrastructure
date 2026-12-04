@@ -37,7 +37,7 @@ def configure(app, controller_request, base, origin):
         assertion = identity(request)
         return await controller_request({"action": action, "identity": assertion, "data": data})
 
-    async def page(request, *, message="", review=None, values=None, inspection=None, status=200):
+    async def page(request, *, message="", review=None, values=None, inspection=None, preview=None, status=200):
         try:
             result = await call(request, "platform-list", {})
         except PermissionError:
@@ -49,7 +49,7 @@ def configure(app, controller_request, base, origin):
         csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
         response = templates.TemplateResponse(request=request, name="platform.html", context={
             "services": result["services"], "role": result["role"], "truncated": result.get("truncated", False), "message": message,
-            "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection,
+            "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
         }, status_code=status)
         response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"), samesite="strict", path="/")
         return response
@@ -120,6 +120,24 @@ def configure(app, controller_request, base, origin):
         if not result.get("ok"):
             return await page(request, message=result.get("message", "등록 요청을 처리할 수 없습니다."), status=400)
         return await page(request, message="등록 요청을 보냈습니다. 관리자가 승인할 때까지 기다려 주세요.")
+
+    @app.post("/platform/preview-cpu", response_class=HTMLResponse)
+    async def platform_preview_cpu(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"revision"}:
+                raise ValueError("Invalid revision")
+            result = await call(request, "platform-preview-cpu", {"revision": int(fields["revision"])})
+        except PermissionError:
+            return HTMLResponse("서비스 조회 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="이미지 이력을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("실행 구성 미리보기를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "실행 구성을 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, preview=result["preview"])
 
     @app.post("/platform/inspect-image", response_class=HTMLResponse)
     async def platform_inspect_image(request: Request):

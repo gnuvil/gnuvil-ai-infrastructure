@@ -28,3 +28,5 @@
 .service-review > summary { cursor:pointer; font-weight:600; }
 .revision { padding:.8rem 0; border-top:1px solid #aab5c44d; }
 .revision span { font-weight:600; }
+
+.compose-preview { max-width:100%; overflow:auto; padding:1rem; border:1px solid #aab5c44d; border-radius:9px; font-size:.85rem; }

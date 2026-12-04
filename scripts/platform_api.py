@@ -5,6 +5,7 @@ import json
 import sqlite3
 
 from platform_auth import authenticate
+from platform_compose import PreviewUnavailable, preview_cpu_job
 from platform_state import role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local
 
@@ -49,6 +50,29 @@ def handle(store, request, secret, *, inspector=inspect_local):
     if action == "platform-decide" and set(data) == {"id", "approved"}:
         store.decide(principal, data["id"], data["approved"])
         return {"ok": True}
+    if action == "platform-preview-cpu" and set(data) == {"revision"}:
+        revision = data["revision"]
+        if type(revision) is not int or revision < 1:
+            raise ValueError("올바른 이미지 이력을 선택하세요.")
+        with closing(store.connect()) as db:
+            row = db.execute("""SELECT r.spec AS revision_spec, r.status AS revision_status, s.id, s.spec AS service_spec,
+                                s.status AS service_status, s.owner_uid FROM service_revisions r
+                                JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision,)).fetchone()
+        if not row or (row["owner_uid"] != principal.uid and role(principal, store.policy) != "admin"):
+            raise PermissionError("서비스를 확인할 권한이 없습니다.")
+        spec = validate_spec(json.loads(row["revision_spec"]), store.policy)
+        if (row["revision_status"] != "approved" or row["service_status"] != "approved"
+                or spec != json.loads(row["service_spec"])):
+            raise PreviewUnavailable("현재 승인된 이미지 버전만 미리볼 수 있습니다.")
+        if spec["gpu"] or spec["mode"] != "job":
+            raise PreviewUnavailable("CPU 일회성 작업만 격리 구성 미리보기를 지원합니다.")
+        preview = preview_cpu_job(spec, store.policy, inspector(spec["image"]))
+        # The current approval may have changed during the Docker metadata read.
+        with closing(store.connect()) as db:
+            current = db.execute("SELECT status, spec FROM services WHERE id=?", (row["id"],)).fetchone()
+        if not current or current["status"] != "approved" or json.loads(current["spec"]) != spec:
+            raise PreviewUnavailable("검사 중 승인된 설정이 변경되었습니다. 다시 시도하세요.")
+        return {"ok": True, "revision": revision, "preview": preview}
     if action == "platform-inspect-image" and set(data) == {"revision"}:
         revision = data["revision"]
         if type(revision) is not int or revision < 1:
@@ -108,6 +132,8 @@ class Dispatcher:
             return handle(store, request, self.secret, inspector=self.inspector)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
+        except PreviewUnavailable as error:
+            return {"ok": False, "code": "preview_unavailable", "message": str(error)}
         except ImageMismatch as error:
             return {"ok": False, "code": "image_mismatch", "message": str(error)}
         except ImageUnavailable:

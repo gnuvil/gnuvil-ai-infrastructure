@@ -101,6 +101,26 @@ class PlatformWebTests(unittest.TestCase):
         other = {**headers, "X-Authentik-Uid": "other"}
         self.assertEqual(self.client.post("/platform/inspect-image", headers=other, data={"revision": "1"}).status_code, 403)
 
+    def test_approved_cpu_job_preview_is_never_a_start_action(self):
+        from test_platform_image import metadata
+        job = {**SPEC, "id": "cpu-job", "mode": "job", "gpu": False, "port": None}
+        self.dispatcher.inspector = lambda image: metadata(job)
+        self.client.get("/platform", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
+                   "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        data = {"id": "cpu-job", "name": "테스트 작업", "image": job["image"], "mode": "job", "gpu": "no", "port": ""}
+        self.assertEqual(self.client.post("/platform/register", headers=headers, data=data).status_code, 200)
+        admin = {**headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        self.assertEqual(self.client.post("/platform/decision", headers=admin, data={"id": "cpu-job", "decision": "approve"}).status_code, 200)
+        page = self.client.get("/platform", headers=headers)
+        self.assertIn("CPU 작업 구성 미리보기", page.text)
+        response = self.client.post("/platform/preview-cpu", headers=headers, data={"revision": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("아직 실행할 수 없으며", response.text)
+        self.assertIn("network_mode: none", response.text)
+        other = {**headers, "X-Authentik-Uid": "other"}
+        self.assertEqual(self.client.post("/platform/preview-cpu", headers=other, data={"revision": "1"}).status_code, 403)
+
     def test_duplicate_identity_headers_are_denied(self):
         headers = list(self.headers.items()) + [("X-Authentik-Groups", "gnuvil-admins")]
         self.assertEqual(self.client.get("/platform", headers=headers).status_code, 403)

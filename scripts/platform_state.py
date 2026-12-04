@@ -26,7 +26,7 @@ class Principal:
 
 def validate_policy(policy):
     """Reject malformed policy before it can weaken validation or queue limits."""
-    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases"}:
+    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview"}:
         raise ValueError("잘못된 플랫폼 정책입니다.")
     roles, images, resources, leases = (policy[key] for key in ("roles", "images", "resources", "leases"))
     if (not isinstance(roles, dict) or set(roles) != {"member_group", "admin_group"}
@@ -44,6 +44,15 @@ def validate_policy(policy):
         minimum = 64 if key == "memory_mib" else 1
         maximum = bounded_int(resources["max_" + key], minimum, 1048576, key)
         bounded_int(resources["default_" + key], minimum, maximum, key)
+    execution = policy["execution_preview"]
+    execution_fields = {"uid", "gid", "tmpfs_mib", "log_max_mib", "log_max_files"}
+    if not isinstance(execution, dict) or set(execution) != execution_fields:
+        raise ValueError("잘못된 실행 미리보기 정책입니다.")
+    bounded_int(execution["uid"], 1, 2147483647, "uid")
+    bounded_int(execution["gid"], 1, 2147483647, "gid")
+    bounded_int(execution["tmpfs_mib"], 1, 1024, "tmpfs_mib")
+    bounded_int(execution["log_max_mib"], 1, 100, "log_max_mib")
+    bounded_int(execution["log_max_files"], 1, 10, "log_max_files")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
     if not isinstance(leases, dict) or set(leases) != fields:
         raise ValueError("잘못된 사용권 정책입니다.")
