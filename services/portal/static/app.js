@@ -56,6 +56,7 @@
   const modelProgress = document.getElementById('model-progress');
   let catalogKey = '';
   let modelBusy = false;
+  let downloadSample = null;
   const sizeText = bytes => `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
   async function modelAction(action, payload) {
     const response = await fetch(`/models/${action}`, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': document.getElementById('dashboard').dataset.csrf}, body: JSON.stringify(payload)});
@@ -75,7 +76,16 @@
       modelProgress.hidden = data.job.state !== 'downloading';
       if (!modelProgress.hidden) {
         document.getElementById('model-progress-bar').value = 100 * data.job.bytes / data.job.total;
-        document.getElementById('model-progress-text').textContent = `${data.job.name} · ${sizeText(data.job.bytes)} / ${sizeText(data.job.total)}`;
+        const now = performance.now();
+        let speed = '속도 계산 중';
+        if (downloadSample && downloadSample.name === data.job.name && data.job.bytes >= downloadSample.bytes && now > downloadSample.time) {
+          const bytesPerSecond = (data.job.bytes - downloadSample.bytes) * 1000 / (now - downloadSample.time);
+          speed = bytesPerSecond >= 1024 ** 2 ? `${(bytesPerSecond / 1024 ** 2).toFixed(1)} MiB/s` : `${(bytesPerSecond / 1024).toFixed(1)} KiB/s`;
+        }
+        downloadSample = {name: data.job.name, bytes: data.job.bytes, time: now};
+        document.getElementById('model-progress-text').textContent = `${data.job.name} · ${sizeText(data.job.bytes)} / ${sizeText(data.job.total)} · ${speed}`;
+      } else {
+        downloadSample = null;
       }
       const key = JSON.stringify([data.repo, data.commit, data.catalog]);
       if (key !== catalogKey) {
@@ -99,11 +109,12 @@
         });
         row.append(info, remove); list.append(row);
       }
-    } catch (error) { modelMessage.textContent = error.message; }
+    } catch (error) { downloadSample = null; modelMessage.textContent = error.message; }
     finally { modelBusy = false; }
   }
   document.body.addEventListener('click', event => { if (event.target.closest('[data-model-settings]')) { modelDialog.showModal(); refreshModels(); } });
   document.getElementById('model-close').addEventListener('click', () => modelDialog.close());
+  modelDialog.addEventListener('close', () => { downloadSample = null; });
   document.getElementById('model-search').addEventListener('submit', async event => {
     event.preventDefault();
     try { await modelAction('inspect', {url: document.getElementById('model-url').value}); } catch (error) { modelMessage.textContent = error.message; }
