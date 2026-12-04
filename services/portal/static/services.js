@@ -18,7 +18,4 @@
   type.addEventListener('change', filter);
   category.addEventListener('change', filter);
   document.body.addEventListener('htmx:afterSwap', filter);
-  document.body.addEventListener('htmx:beforeRequest', event => {
-    if (event.detail.requestConfig?.verb === 'get' && document.getElementById('dashboard')?.contains(document.activeElement)) event.preventDefault();
-  });
 })();

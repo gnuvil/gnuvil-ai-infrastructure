@@ -21,6 +21,7 @@
       {% for href, key, icon, label in [('/', 'dashboard', '◫', '대시보드'), ('/services', 'services', '▦', '서비스'), ('/platform', 'my', '◇', '내 서비스'), ('/platform/queue', 'queue', '◷', 'GPU 작업 큐'), ('/platform/jobs', 'jobs', '≡', '작업 이력')] %}
       <a class="nav-link{{ ' is-active' if active_page == key else '' }}" href="{{ href }}"{% if active_page == key %} aria-current="page"{% endif %} title="{{ label }}"><span class="nav-icon" aria-hidden="true">{{ icon }}</span><span class="nav-label">{{ label }}</span></a>
       {% endfor %}
+      <a class="nav-link{{ ' is-active' if active_page == 'models' else '' }}" href="/models/manage"{% if active_page == 'models' %} aria-current="page"{% endif %} title="모델 관리"><span class="nav-icon" aria-hidden="true">▣</span><span class="nav-label">모델 관리</span></a>
       <span class="nav-caption nav-label">ACCOUNT</span>
       <a class="nav-link{{ ' is-active' if active_page == 'settings' else '' }}" href="/platform/settings"{% if active_page == 'settings' %} aria-current="page"{% endif %} title="사용자 설정"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">사용자 설정</span></a>
       {% if nav.role == 'admin' %}<a class="nav-link{{ ' is-active' if active_page == 'admin' else '' }}" href="/platform/admin"{% if active_page == 'admin' %} aria-current="page"{% endif %} title="관리자"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">관리자</span></a>{% endif %}

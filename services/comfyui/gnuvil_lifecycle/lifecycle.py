@@ -1,10 +1,16 @@
 """Host-only lifecycle control for the pinned ComfyUI PromptQueue."""
 
 import json
+import contextvars
+from collections import Counter
+import os
 from pathlib import Path
 import time
+from identity import extract_identity, read_identity_token
 
 SOCKET_PATH = Path("/run/gnuvil-comfyui/lifecycle.sock")
+CURRENT_ACTOR = contextvars.ContextVar("gnuvil_comfy_actor", default=None)
+IDENTITY_TOKEN = read_identity_token("/run/gnuvil-identity/token")
 
 
 class WorkAdmissionClosed(RuntimeError):
@@ -18,6 +24,37 @@ class QueueLifecycle:
         self.notify_queue_updated = server.queue_updated
         self.drained = False
         self.idle_since = None
+        self.actors = {}
+
+    def activity(self):
+        """Called under the upstream queue RLock; metadata never affects drain."""
+        pending, running = self.queue.queue, self.queue.currently_running
+        if not isinstance(pending, list) or not isinstance(running, dict):
+            return None
+        try:
+            queued_ids = [item[1] for item in pending]
+            running_ids = [item[1] for item in running.values()]
+            ids = queued_ids + running_ids
+            if not all(isinstance(pid, str) and len(pid) <= 128 for pid in ids):
+                return None
+            counts = Counter(ids)
+            self.actors = {pid: actor for pid, actor in self.actors.items() if pid in counts}
+            users, unknown = {}, {"running": 0, "queued": 0}
+            for kind, jobs in (("running", running_ids), ("queued", queued_ids)):
+                for pid in jobs:
+                    record = self.actors.get(pid) if counts[pid] == 1 else None
+                    actor = record[0] if record else None
+                    if actor is None or len(actor["uid"]) > 80 or len(users) >= 8 and actor["uid"] not in users:
+                        unknown[kind] += 1
+                        continue
+                    user = users.setdefault(actor["uid"], {"uid": actor["uid"], "name": actor["name"][:48],
+                                                            "running": 0, "queued": 0, "oldest_submitted_at": record[1]})
+                    user[kind] += 1
+                    user["oldest_submitted_at"] = min(user["oldest_submitted_at"], record[1])
+            return {"active_users": list(users.values()), "unknown_running": unknown["running"],
+                    "unknown_queued": unknown["queued"]}
+        except (KeyError, IndexError, TypeError):
+            return None
 
     def state(self, *, action="state", minimum_idle=0, hold=False):
         with self.queue.mutex:
@@ -32,13 +69,21 @@ class QueueLifecycle:
                 self.drained = False
             elif action == "drain" and (hold or (not busy and idle_seconds >= minimum_idle)):
                 self.drained = True
-            return {"ready": True, "busy": busy, "drained": self.drained, "idle_seconds": idle_seconds}
+            result = {"ready": True, "busy": busy, "drained": self.drained, "idle_seconds": idle_seconds}
+            activity = self.activity()
+            if activity is not None:
+                result["activity"] = activity
+            return result
 
     def put(self, item):
         # The same RLock protects both job admission and the drain decision.
         with self.queue.mutex:
             if self.drained:
                 raise WorkAdmissionClosed("ComfyUI is shutting down. Submit again after it starts.")
+            if isinstance(item, tuple) and len(item) > 1 and isinstance(item[1], str):
+                pid = item[1]
+                # Duplicate client-chosen IDs are ambiguous and are never attributed.
+                self.actors[pid] = (CURRENT_ACTOR.get(), int(time.time())) if pid not in self.actors else None
             return self.enqueue(item)
 
     def queue_updated(self):
@@ -51,6 +96,23 @@ def install(server, socket_path=SOCKET_PATH):
 
     lifecycle = QueueLifecycle(server)
 
+    @web.middleware
+    async def identity_middleware(request, handler):
+        from multidict import CIMultiDict
+        actor = None
+        if request.method == "POST" and request.path in {"/prompt", "/api/prompt"}:
+            actor = extract_identity(request.headers, IDENTITY_TOKEN,
+                                     os.environ.get("COMFY_IDENTITY_ENCODING", "raw"))
+        token = CURRENT_ACTOR.set(actor)
+        try:
+            headers = CIMultiDict((key, value) for key, value in request.headers.items()
+                                  if not key.lower().startswith("x-authentik-") and key.lower() != "x-identity-token")
+            return await handler(request.clone(headers=headers))
+        finally:
+            CURRENT_ACTOR.reset(token)
+
+    server.app.middlewares.append(identity_middleware)
+
     def put(item):
         try:
             return lifecycle.put(item)
@@ -61,7 +123,7 @@ def install(server, socket_path=SOCKET_PATH):
             ) from error
 
     async def state(_request):
-        return web.json_response(lifecycle.state())
+        return web.json_response(lifecycle.state(), dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
     async def drain(request):
         try:

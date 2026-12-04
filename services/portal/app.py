@@ -20,13 +20,20 @@ from starlette.datastructures import MutableHeaders
 
 from service_config import load_yaml, validate_portal
 from platform_ui import configure as configure_platform, nav_state
+from identity import extract_identity, read_identity_token
 
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("PORTAL_CONFIG", BASE.parent.parent / "configs/portal.yaml"))
 SETTINGS = validate_portal(load_yaml(CONFIG_PATH))
 SOCKET_PATH = os.environ.get("PORTAL_SOCKET", "/run/gnuvil-ai/controller.sock")
 PROXY_TOKEN = os.environ.get("PORTAL_PROXY_TOKEN", "")
+IDENTITY_TOKEN = read_identity_token(os.environ.get("PORTAL_IDENTITY_TOKEN_FILE", "/run/gnuvil-identity/token"))
+IDENTITY_ENCODING = os.environ.get("PORTAL_IDENTITY_ENCODING", "raw")
+TRUST_FORWARDED_IDENTITY = os.environ.get("PORTAL_TRUST_FORWARDED_IDENTITY", "false").lower() == "true"
 COOKIE = "gnuvil_csrf"
+# Pages allowed to show the portal in an iframe (e.g. the club hub). Empty keeps framing disabled.
+EMBED_ORIGINS = SETTINGS.get("embed_origins", [])
+FRAME_ANCESTORS = "'self' " + " ".join(EMBED_ORIGINS) if EMBED_ORIGINS else "'none'"
 STATES = {"stopped": "중지됨", "starting": "시작 중", "ready": "접속 가능", "busy": "작업 중",
           "stopping": "종료 중", "error": "오류", "unknown": "확인 불가"}
 
@@ -37,12 +44,16 @@ templates = Jinja2Templates(directory=BASE / "templates")
 templates.env.globals["nav_state"] = nav_state
 
 
+def trusted_identity(headers):
+    return extract_identity(headers, IDENTITY_TOKEN, IDENTITY_ENCODING, TRUST_FORWARDED_IDENTITY)
+
+
 async def controller_request(payload):
     writer = None
     try:
         async with asyncio.timeout(4):
             reader, writer = await asyncio.open_unix_connection(SOCKET_PATH, limit=262144)
-            writer.write(json.dumps(payload).encode() + b"\n")
+            writer.write(json.dumps(payload, ensure_ascii=False).encode() + b"\n")
             await writer.drain()
             response = await reader.readline()
             if not response.endswith(b"\n"):
@@ -110,7 +121,7 @@ class SecurityMiddleware:
                     "Cache-Control": "no-store",
                     "X-Content-Type-Options": "nosniff",
                     "Referrer-Policy": "same-origin",
-                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
                 })
             await send(message)
 
@@ -126,7 +137,7 @@ async def platform_controller_request(payload):
     return await controller_request(payload)
 
 
-configure_platform(app, platform_controller_request, BASE, SETTINGS["public_origin"])
+configure_platform(app, platform_controller_request, BASE, SETTINGS["public_origin"], EMBED_ORIGINS)
 
 
 def usage_percent(used, total=100):
@@ -151,24 +162,44 @@ def render(request, template, data, *, message=None, catalog=None):
     active_gpu = data.get("active_gpu")
     for key, definition in SETTINGS["services"].items():
         state = data["services"].get(key, {"state": "unknown", "reason": "상태를 확인할 수 없습니다.", "can_stop": False})
-        services.append({**definition, **state, "id": key,
+        uptime = None
+        try:
+            started = datetime.fromisoformat(state.get("started_at", "").replace("Z", "+00:00"))
+            seconds = int((datetime.now(timezone.utc) - started).total_seconds())
+            if seconds >= 0:
+                uptime = f"{seconds // 3600}시간 {(seconds % 3600) // 60}분" if seconds >= 3600 else f"{seconds // 60}분 {seconds % 60}초"
+        except (ValueError, TypeError, OverflowError):
+            pass
+        services.append({**definition, **state, "id": key, "uptime": uptime,
                          "needs_confirm": "gpu_service" in definition and (active_gpu is None or any(other != definition["gpu_service"] for other in active_gpu))})
+    categories = {}
+    for service in services:
+        categories.setdefault(service["category"], []).append(service)
+    category_order = {"이미지 생성": 0, "언어 모델": 1, "시스템 진단": 2}
+    category_groups = sorted(categories.items(), key=lambda item: (category_order.get(item[0], 3), item[0]))
     metrics = data["metrics"]
     gpu = metrics.get("gpu") or {}
     usage = {
         "gpu": usage_percent(gpu.get("utilization")),
         "vram": usage_percent(gpu.get("memory_used"), gpu.get("memory_total")),
         "ram": usage_percent(metrics.get("ram_used_mib"), metrics.get("ram_total_mib")),
+        "storage": usage_percent(metrics.get("storage_used_mib"), metrics.get("storage_total_mib")),
     }
     response = templates.TemplateResponse(request=request, name=template, context={
-        "settings": SETTINGS, "services": services, "data": data, "states": STATES, "csrf": csrf, "message": message,
-        "collected_time": collected_time, "usage": usage,
+        "settings": SETTINGS, "services": services, "category_groups": category_groups, "data": data, "states": STATES, "csrf": csrf, "message": message,
+        "collected_time": collected_time, "usage": usage, "identity": trusted_identity(request.headers),
         "view": request.query_params.get("view", "all") if request.query_params.get("view", "all") in {"summary", "services", "all"} else "all",
         "focus_service": (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) if (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) in SETTINGS["services"] else None,
         "catalog": catalog,
     })
-    response.set_cookie(COOKIE, csrf, httponly=True, secure=SETTINGS["public_origin"].startswith("https:"),
-                        samesite="strict", path="/")
+    if EMBED_ORIGINS:
+        response.set_cookie(COOKIE, csrf, httponly=True, secure=True, samesite="none", path="/")
+        prefix = f"{COOKIE}=".encode()
+        response.raw_headers = [(k, v + b"; Partitioned" if k == b"set-cookie" and v.startswith(prefix) else v)
+                                for k, v in response.raw_headers]
+    else:
+        response.set_cookie(COOKIE, csrf, httponly=True, secure=SETTINGS["public_origin"].startswith("https:"),
+                            samesite="strict", path="/")
     return response
 
 
@@ -225,6 +256,62 @@ async def status(request: Request):
     return render(request, "dashboard.html", await snapshot())
 
 
+@app.get("/gpu-history")
+async def gpu_history(seconds: int = 3600):
+    if seconds not in {600, 1800, 3600, 21600, 86400, 604800}:
+        return JSONResponse({"detail": "지원하지 않는 기간입니다."}, status_code=400)
+    try:
+        result = await controller_request({"action": "history", "seconds": seconds})
+        if result.get("ok") is not True:
+            raise ValueError("History unavailable")
+        return JSONResponse(result["data"])
+    except (OSError, ValueError, KeyError, TimeoutError):
+        return JSONResponse({"detail": "GPU 기록을 가져올 수 없습니다."}, status_code=503)
+
+
+@app.get("/models/manage", response_class=HTMLResponse)
+async def manage_models(request: Request):
+    return render(request, "models.html", await snapshot())
+
+
+@app.get("/models")
+async def models():
+    try:
+        result = await controller_request({"action": "models"})
+        if not result.get("ok"):
+            return JSONResponse({"detail": result.get("message", "모델 목록을 확인할 수 없습니다.")}, status_code=503)
+        return JSONResponse(result["data"])
+    except (OSError, ValueError, KeyError, TimeoutError):
+        return JSONResponse({"detail": "모델 목록을 확인할 수 없습니다."}, status_code=503)
+
+
+@app.post("/models/{action}")
+async def model_action(request: Request, action: str):
+    fields = {"inspect": ("url", "model-inspect"), "download": ("name", "model-download"), "delete": ("name", "model-delete")}
+    if action not in fields:
+        return JSONResponse({"detail": "지원하지 않는 요청입니다."}, status_code=400)
+    try:
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > 2048:
+                raise ValueError("요청이 너무 큽니다.")
+        body = json.loads(raw)
+        key, command = fields[action]
+        expected = {key, "confirm"} if action == "delete" else {key}
+        if not isinstance(body, dict) or set(body) != expected or not isinstance(body[key], str) or (action == "delete" and body["confirm"] is not True):
+            raise ValueError("올바르지 않은 요청입니다.")
+        payload = {"action": command, key: body[key]}
+        if action == "delete":
+            payload["confirm"] = True
+        result = await controller_request(payload)
+        return JSONResponse(result, status_code=200 if result.get("ok") else 400)
+    except (ValueError, json.JSONDecodeError):
+        return JSONResponse({"detail": "올바르지 않은 요청입니다."}, status_code=400)
+    except (OSError, TimeoutError):
+        return JSONResponse({"detail": "Controller에 연결할 수 없습니다."}, status_code=503)
+
+
 @app.post("/services/{service}/{action}", response_class=HTMLResponse)
 async def control(request: Request, service: str, action: str):
     global _cache_until
@@ -251,7 +338,11 @@ async def control(request: Request, service: str, action: str):
             if state.get("state") in {"stopped", "error", "unknown"} and not state.get("can_start", False):
                 return render(request, "dashboard.html", data,
                               message=state.get("start_reason") or "현재 서비스를 시작할 수 없습니다.")
-        result = await controller_request({"action": action, "service": service, "confirm": payload.get("confirm", False)})
+        command = {"action": action, "service": service, "confirm": payload.get("confirm", False)}
+        actor = trusted_identity(request.headers)
+        if actor:
+            command["actor"] = actor
+        result = await controller_request(command)
         message = result.get("message", "요청을 처리할 수 없습니다.")
     except ValueError:
         return JSONResponse({"detail": "올바르지 않은 요청입니다."}, status_code=400)

@@ -6,3 +6,8 @@ License: Zero-Clause BSD (HTMX-LICENSE.txt)
 Gnuvil logo: supplied by the club for this portal; original bitmap preserved.
 The small SVG favicon uses the portal initials AI.
 HTMX SHA-256: 22283ef68cb7545914f0a88a1bdedc7256a703d1d580c1d255217d0a50d31313
+
+ComfyUI logo: https://github.com/Comfy-Org/docs/blob/8811c1c4d880cb61ae7828276c7fb162911e872c/logo.svg
+ComfyUI docs license: GPL-3.0 (COMFYUI-DOCS-LICENSE.txt).
+Llama icon: https://github.com/ggml-org/llama.brand/tree/9e91eb167731ae69a3f2108b3b577b6baf32dede
+License and additional permission: LLAMA-BRAND-LICENSE.txt and LLAMA-BRAND-USAGE.txt.

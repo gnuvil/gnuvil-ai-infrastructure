@@ -1,7 +1,7 @@
 ---
 title: Gnuvil AI Lab
 public_origin: https://ai.gnuvil.org
-allowed_hosts: [ai.gnuvil.org, localhost, 127.0.0.1]
+allowed_hosts: [ai.gnuvil.org, 192.168.50.14, localhost, 127.0.0.1]
 services:
   gpu-smoke:
     name: GPU 동작 확인
@@ -15,7 +15,14 @@ services:
     description: 노드 기반 이미지 생성 · NoobAI XL
     category: 이미지 생성
     icon: image
-    url: http://192.168.50.14:8188
+    url: https://comfyui.gnuvil.org
+    gpu_service: comfyui
+  studio:
+    name: Image AI Studio
+    description: 채팅형 이미지·영상 생성 · ComfyUI와 함께 켜지고 꺼집니다
+    category: 이미지 생성
+    icon: image
+    url: https://ai-studio.gnuvil.org
     gpu_service: comfyui
   llamacpp:
     name: llama.cpp

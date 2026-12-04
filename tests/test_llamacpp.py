@@ -1,6 +1,7 @@
 import asyncio
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 try:
@@ -10,8 +11,11 @@ except ModuleNotFoundError:
     ClientSession = None
 
 if ClientSession is not None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "llamacpp"))
     from lifecycle import Lifecycle
+    import lifecycle as llamacpp_lifecycle
+    sys.path.pop(0)
     sys.path.pop(0)
 
 
@@ -70,6 +74,7 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
                                  f"llamacpp:requests_deferred {self.deferred}\n")
 
     async def stream(self, request):
+        self.upstream_headers = request.headers
         self.assertEqual(await request.json(), {"model": "model / 1", "stream": True})
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
@@ -81,7 +86,27 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def drain(self):
         async with self.control.post("/drain", json={}) as response:
             self.assertEqual(response.status, 200)
-            return await response.json()
+            return {key: value for key, value in (await response.json()).items() if key != "activity"}
+
+    async def test_inference_identity_is_not_forwarded_and_stays_until_stream_finishes(self):
+        token = "s" * 48
+        headers = {"X-Identity-Token": token, "X-Authentik-Uid": "user-1", "X-Authentik-Name": "Test"}
+        with patch.object(llamacpp_lifecycle, "IDENTITY_TOKEN", token):
+            response = await self.public.post("/v1/chat/completions", headers=headers,
+                                              json={"model": "model / 1", "stream": True})
+            self.assertEqual(await response.content.readline(), b"data: first\n")
+            self.assertNotIn("X-Authentik-Uid", self.upstream_headers)
+            self.assertNotIn("X-Identity-Token", self.upstream_headers)
+            async with self.control.get("/state") as state_response:
+                activity = (await state_response.json())["activity"]
+                self.assertEqual(activity["active_users"][0]["uid"], "user-1")
+                self.assertEqual(activity["active_users"][0]["active_requests"], 1)
+            response.close()
+            self.assertEqual(len(self.lifecycle.requests), 1)
+            self.stream_end.set()
+            async with asyncio.timeout(1):
+                while self.lifecycle.requests:
+                    await asyncio.sleep(0.01)
 
     async def test_stream_and_disconnect_block_drain_until_backend_finishes(self):
         response = await self.public.post("/v1/chat/completions", json={"model": "model / 1", "stream": True})
@@ -100,7 +125,7 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
         active = await self.public.post("/v1/chat/completions", json={"model": "model / 1", "stream": True})
         self.assertEqual(await active.content.readline(), b"data: first\n")
         async with self.control.post("/drain", json={"hold": True}) as response:
-            self.assertEqual(await response.json(), {"ready": True, "busy": True, "drained": True})
+            self.assertEqual({k: v for k, v in (await response.json()).items() if k != "activity"}, {"ready": True, "busy": True, "drained": True})
         async with self.public.get("/v1/models") as response:
             self.assertEqual(response.status, 503)
         self.stream_end.set()
@@ -109,7 +134,7 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
             while self.lifecycle.active:
                 await asyncio.sleep(0.01)
         async with self.control.get("/state") as response:
-            self.assertEqual(await response.json(), {"ready": True, "busy": False, "drained": True})
+            self.assertEqual({k: v for k, v in (await response.json()).items() if k != "activity"}, {"ready": True, "busy": False, "drained": True})
         async with self.public.get("/v1/models") as response:
             self.assertEqual(response.status, 503)
         async with self.control.post("/resume", json={}) as response:
@@ -118,7 +143,7 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_held_drain_stays_closed_if_backend_status_unknown(self):
         self.models[0]["status"]["value"] = "unknown"
         async with self.control.post("/drain", json={"hold": True}) as response:
-            self.assertEqual(await response.json(), {"ready": False, "busy": True, "drained": True})
+            self.assertEqual({k: v for k, v in (await response.json()).items() if k != "activity"}, {"ready": False, "busy": True, "drained": True})
         async with self.public.get("/v1/models") as response:
             self.assertEqual(response.status, 503)
 

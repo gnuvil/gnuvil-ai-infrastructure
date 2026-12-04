@@ -86,6 +86,29 @@
     group: root
     mode: "0600"
     force: false
+- name: Initialize disabled identity tokens without replacing operator secrets
+  ansible.builtin.copy:
+    dest: "/etc/gnuvil-ai/{{ item.name }}-identity-token"
+    content: ""
+    owner: root
+    group: "{{ item.gid }}"
+    mode: "0440"
+    force: false
+  loop:
+    - {name: portal, gid: "{{ portal_socket_gid }}"}
+    - {name: studio, gid: "1000"}
+    - {name: llamacpp, gid: "65534"}
+  no_log: true
+
+- name: Initialize the Studio to ComfyUI identity secret once
+  ansible.builtin.copy:
+    dest: /etc/gnuvil-ai/comfy-identity-token
+    content: "{{ lookup('ansible.builtin.password', '/dev/null length=64 chars=ascii_letters,digits') }}"
+    owner: root
+    group: '1000'
+    mode: '0440'
+    force: false
+  no_log: true
 
 - name: Configure optional LAN access
   ansible.builtin.include_tasks: lan.yaml
@@ -109,6 +132,7 @@
     mode: "0700"
   loop:
     - {service: comfyui, uid: "1000"}
+    - {service: studio, uid: "1000"}
     - {service: llamacpp, uid: "65534"}
 
 - name: Create lifecycle directories and the shared GPU lock at boot
@@ -117,6 +141,7 @@
     content: |
       d /run/gnuvil-ai 0750 root gnuvil-portal -
       d /run/gnuvil-comfyui 0700 1000 1000 -
+      d /run/gnuvil-studio 0700 1000 1000 -
       d /run/gnuvil-llamacpp 0700 65534 65534 -
       f /run/gnuvil-ai-gpu.lock 0600 root root -
     owner: root

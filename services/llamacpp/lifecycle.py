@@ -8,13 +8,18 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from yarl import URL
+from identity import extract_identity, read_identity_token
 
 ROUTER = "http://127.0.0.1:8082"
 SOCKET = Path("/run/gnuvil-llamacpp/lifecycle.sock")
+IDENTITY_TOKEN = read_identity_token("/run/gnuvil-identity/token")
 METRICS = {"llamacpp:requests_processing", "llamacpp:requests_deferred"}
+INFERENCE_PATHS = {"/completion", "/infill", "/embedding", "/embeddings", "/reranking",
+                   "/v1/completions", "/v1/chat/completions", "/v1/responses", "/v1/embeddings", "/v1/messages"}
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
                "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 
@@ -22,7 +27,8 @@ HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriz
 def forwarded_headers(headers):
     tokens = {part.strip().lower() for value in headers.getall("Connection", ()) for part in value.split(",")}
     return [(key, value) for key, value in headers.items()
-            if key.lower() not in HOP_HEADERS | tokens | {"host"}]
+            if key.lower() not in HOP_HEADERS | tokens | {"host", "x-identity-token"}
+            and not key.lower().startswith("x-authentik-")]
 
 
 def worker_idle(metrics):
@@ -48,6 +54,20 @@ class Lifecycle:
         self.active = 0
         self.drained = False
         self.control_lock = asyncio.Lock()
+        self.requests = {}
+
+    def activity(self, *, backend_unattributed_busy=False):
+        users, unknown = {}, 0
+        for actor, started in self.requests.values():
+            if actor is None or len(actor["uid"]) > 80 or len(users) >= 8 and actor["uid"] not in users:
+                unknown += 1
+                continue
+            user = users.setdefault(actor["uid"], {"uid": actor["uid"], "name": actor["name"][:48],
+                                                   "active_requests": 0, "oldest_started_at": started})
+            user["active_requests"] += 1
+            user["oldest_started_at"] = min(user["oldest_started_at"], started)
+        return {"active_users": list(users.values()), "unknown_active_requests": unknown,
+                "backend_unattributed_busy": backend_unattributed_busy}
 
     async def backend_busy(self):
         # A completed or disconnected HTTP request does not prove its worker is idle.
@@ -77,7 +97,7 @@ class Lifecycle:
             if self.active:
                 if drain and hold:
                     self.drained = True
-                return {"ready": True, "busy": True, "drained": self.drained}
+                return {"ready": True, "busy": True, "drained": self.drained, "activity": self.activity()}
             previous = self.drained
             if drain:
                 # Admission and the counter run on this event loop. Close the gate
@@ -90,7 +110,8 @@ class Lifecycle:
                 busy, ready = True, False
             if drain and busy and not hold:
                 self.drained = previous
-            return {"ready": ready, "busy": busy or self.active > 0, "drained": self.drained}
+            return {"ready": ready, "busy": busy or self.active > 0, "drained": self.drained,
+                    "activity": self.activity(backend_unattributed_busy=ready and busy and not self.requests)}
 
     async def control(self, request):
         if request.path == "/resume":
@@ -107,7 +128,8 @@ class Lifecycle:
             if not isinstance(body, dict) or set(body) - {"hold"} or type(body.get("hold", False)) is not bool:
                 raise web.HTTPBadRequest()
             hold = body.get("hold", False)
-        return web.json_response(await self.state(drain=request.path == "/drain", hold=hold))
+        return web.json_response(await self.state(drain=request.path == "/drain", hold=hold),
+                                 dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
     async def forward(self, request):
         if request.method in {"GET", "HEAD"} and request.path in {"/health", "/v1/health"}:
@@ -115,9 +137,17 @@ class Lifecycle:
         if self.drained:
             return web.json_response({"error": {"message": "llama.cpp is shutting down"}}, status=503)
         self.active += 1
+        marker = None
+        if request.method == "POST" and request.path in INFERENCE_PATHS:
+            actor = extract_identity(request.headers, IDENTITY_TOKEN,
+                                     os.environ.get("LLAMACPP_IDENTITY_ENCODING", "raw"))
+            marker = object()
+            self.requests[marker] = (actor, int(time.time()))
         try:
             return await self.relay(request)
         finally:
+            if marker is not None:
+                self.requests.pop(marker, None)
             self.active -= 1
 
     async def relay(self, request):

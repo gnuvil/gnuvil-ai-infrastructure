@@ -36,4 +36,7 @@
   backdrop.addEventListener('click', () => { setOpen(false); toggle.focus(); });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && layout.classList.contains('menu-open')) { setOpen(false); toggle.focus(); } });
   mobile.addEventListener('change', () => setOpen(false));
+  document.body.addEventListener('htmx:beforeRequest', event => {
+    if (event.detail.requestConfig?.verb === 'get' && document.getElementById('dashboard')?.contains(document.activeElement)) event.preventDefault();
+  });
 })();

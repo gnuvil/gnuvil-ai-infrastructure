@@ -34,7 +34,7 @@ def nav_state(request):
         return {"role": None, "uid": None}
 
 
-def configure(app, controller_request, base, origin):
+def configure(app, controller_request, base, origin, embed_origins=()):
     templates = Jinja2Templates(directory=base / "templates")
     templates.env.globals["nav_state"] = nav_state
 
@@ -102,7 +102,13 @@ def configure(app, controller_request, base, origin):
         response.headers["X-Portal-Page"] = {"my": "/platform", "new": "/platform/new", "jobs": "/platform/jobs",
                                                 "admin": "/platform/admin", "queue": "/platform/queue", "settings": "/platform/settings",
                                                 "detail": "/platform"}[section]
-        response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"), samesite="strict", path="/")
+        if embed_origins:
+            response.set_cookie(COOKIE, csrf, httponly=True, secure=True, samesite="none", path="/")
+            prefix = f"{COOKIE}=".encode()
+            response.raw_headers = [(key, value + b"; Partitioned" if key == b"set-cookie" and value.startswith(prefix) else value)
+                                    for key, value in response.raw_headers]
+        else:
+            response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"), samesite="strict", path="/")
         return response
 
     async def form(request):

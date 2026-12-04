@@ -73,6 +73,20 @@ class ConfigTests(unittest.TestCase):
         validate_portal(self.portal, self.policy)
         self.assertEqual(portal_spec(self.portal["services"]["chat"], self.policy)["targets"], ["chat", "frontend"])
 
+    def test_cards_may_share_a_gpu_group_but_not_cpu_targets(self):
+        # comfyui and studio cards both control the comfyui group (studio is its companion)
+        self.assertEqual(portal_spec(self.portal["services"]["studio"], self.policy)["targets"], ["comfyui", "studio"])
+        validate_portal(self.portal, self.policy)
+        self.portal["services"]["cpu"] = {"name": "CPU", "description": "Test", "category": "cpu", "icon": "chip", "cpu_service": {"service": "studio"}}
+        with self.assertRaises(ValueError):
+            validate_portal(self.portal, self.policy)
+
+    def test_studio_uses_specific_lan_address_and_has_a_lifecycle_probe(self):
+        studio = load_yaml(ROOT / "services/studio/compose.yaml")["services"]["studio"]
+        self.assertEqual(studio["ports"], ["192.168.50.14:8190:8000"])
+        self.assertEqual(self.portal["services"]["studio"]["url"], "https://ai-studio.gnuvil.org")
+        self.assertEqual(service_spec("comfyui", self.policy["services"]["comfyui"])["companion_probe_sockets"],
+                         ["/run/gnuvil-studio/lifecycle.sock"])
     def test_two_cards_can_control_one_registered_gpu_group(self):
         self.portal["services"]["second-card"] = dict(self.portal["services"]["comfyui"])
         validate_portal(self.portal, self.policy)
@@ -91,6 +105,14 @@ class ConfigTests(unittest.TestCase):
         self.portal["allowed_hosts"] = ["*"]
         with self.assertRaises(ValueError):
             validate_portal(self.portal)
+
+    def test_embedded_portal_requires_explicit_https_origins(self):
+        self.portal["embed_origins"] = ["https://example.org"]
+        validate_portal(self.portal)
+        for origin in ("http://example.org", "https://evil.example/path", "https://evil.example;script-src *"):
+            self.portal["embed_origins"] = [origin]
+            with self.assertRaises(ValueError):
+                validate_portal(self.portal)
 
     def test_compose_gpu_allowlist_mismatch(self):
         with self.assertRaises(ValueError):
@@ -143,6 +165,33 @@ class ComfyLifecycleTests(unittest.TestCase):
         self.assertEqual(state["idle_seconds"], 1)
         self.assertFalse(state["drained"])
 
+    def test_queue_activity_is_keyed_by_trusted_uid_and_duplicate_ids_are_unknown(self):
+        self.queue.queue, self.queue.currently_running = [], {}
+        self.queue.get_tasks_remaining.side_effect = lambda: len(self.queue.queue) + len(self.queue.currently_running)
+        self.queue.put.side_effect = self.queue.queue.append
+        alice = {"uid": "u1", "name": "홍길동", "username": "a"}
+        bob = {"uid": "u2", "name": "홍길동", "username": "b"}
+        for actor, item in ((alice, (1, "id-a")), (bob, (2, "id-b"))):
+            token = comfy_lifecycle.CURRENT_ACTOR.set(actor)
+            try:
+                self.lifecycle.put(item)
+            finally:
+                comfy_lifecycle.CURRENT_ACTOR.reset(token)
+        activity = self.lifecycle.state()["activity"]
+        self.assertEqual({u["uid"] for u in activity["active_users"]}, {"u1", "u2"})
+        token = comfy_lifecycle.CURRENT_ACTOR.set(bob)
+        try:
+            self.lifecycle.put((3, "id-a"))
+        finally:
+            comfy_lifecycle.CURRENT_ACTOR.reset(token)
+        self.assertEqual(self.lifecycle.state()["activity"]["unknown_queued"], 2)
+        self.queue.currently_running[1] = self.queue.queue.pop(1)
+        self.assertEqual(self.lifecycle.state()["activity"]["active_users"][0]["running"], 1)
+        self.queue.queue.clear()
+        self.queue.currently_running.clear()
+        self.lifecycle.state()
+        self.assertEqual(self.lifecycle.actors, {})
+
 
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
@@ -160,6 +209,36 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 runtime.drain_services([self.spec, self.spec])
             self.assertEqual([call.args[1] for call in probe.call_args_list], ["drain", "drain", "resume", "resume"])
+
+    def test_companion_drains_first_and_resumes_if_main_is_busy(self):
+        self.spec["companion_probe_sockets"] = ["/run/gnuvil-studio/lifecycle.sock"]
+        ready = {"ready": True, "busy": False, "drained": True}
+        busy = {"ready": True, "busy": True, "drained": False}
+        with patch.object(runtime, "probe", side_effect=[ready, busy, {}, {}]) as probe:
+            with self.assertRaises(runtime.ControlRefused):
+                runtime.drain_services([self.spec])
+            self.assertEqual(probe.call_args_list[0].args[0]["probe_socket"], "/run/gnuvil-studio/lifecycle.sock")
+            self.assertEqual([c.args[1] for c in probe.call_args_list], ["drain", "drain", "resume", "resume"])
+
+    def test_companion_busy_prevents_stop(self):
+        self.spec["companion_probe_sockets"] = ["/run/gnuvil-studio/lifecycle.sock"]
+        busy = {"ready": True, "busy": True, "drained": False}
+        idle = {"ready": True, "busy": False, "drained": False}
+        with patch.object(runtime, "probe", side_effect=[busy, idle]):
+            state = runtime.container_state(Mock(return_value=json.dumps({"Status": "running", "Health": {"Status": "healthy"}})),
+                                            ("docker",), "test", self.spec, Mock(return_value=["id"]))
+        self.assertEqual(state["state"], "busy")
+        self.assertFalse(state["can_stop"])
+
+    def test_invalid_activity_does_not_weaken_or_break_safe_state(self):
+        work = {"ready": True, "busy": True, "drained": False,
+                "activity": {"active_users": [{"uid": "u", "name": "n", "running": -1}]}}
+        with patch.object(runtime, "probe", return_value=work):
+            state = runtime.container_state(Mock(return_value=json.dumps({"Status": "running", "Health": {"Status": "healthy"}})),
+                                            ("docker",), "test", self.spec, Mock(return_value=["id"]))
+        self.assertEqual(state["state"], "busy")
+        self.assertFalse(state["can_stop"])
+        self.assertTrue(state["activity_error"])
 
     def test_idle_shutdown_rechecks_activity_after_draining(self):
         for idle_seconds in (None, True, 0, 14399, 14400):
@@ -350,11 +429,101 @@ class ControllerTests(unittest.TestCase):
             self.controller = controller_module.Controller(start_sampler=False)
         self.addCleanup(self.controller.worker.shutdown)
 
+    def test_storage_metrics_require_the_data_mount(self):
+        with patch.object(controller_module.subprocess, 'run', side_effect=OSError('unavailable')), \
+             patch.object(controller_module.os.path, 'ismount', return_value=False), \
+             patch.object(controller_module.shutil, 'disk_usage') as usage:
+            metrics, _ = controller_module.system_metrics()
+            self.assertIsNone(metrics['storage_total_mib'])
+            usage.assert_not_called()
+        with patch.object(controller_module.subprocess, 'run', side_effect=OSError('unavailable')), \
+             patch.object(controller_module.os.path, 'ismount', return_value=True), \
+             patch.object(controller_module.shutil, 'disk_usage', return_value=Mock(total=4 * 1024**3, used=1024**3)):
+            metrics, _ = controller_module.system_metrics()
+            self.assertEqual((metrics['storage_used_mib'], metrics['storage_total_mib']), (1024, 4096))
+
+    def test_model_deletion_requires_confirmation_and_stopped_llama(self):
+        def send(payload):
+            handler = object.__new__(controller_module.Handler)
+            handler.request = Mock()
+            handler.rfile, handler.wfile = io.BytesIO(json.dumps(payload).encode() + b'\n'), io.BytesIO()
+            handler.server = Mock(controller=self.controller)
+            handler.handle()
+            return json.loads(handler.wfile.getvalue())
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.controller.models, 'delete') as delete, \
+             patch.object(controller_module.gpu, 'LOCK_PATH', Path(directory) / 'gpu.lock'), \
+             patch.object(controller_module.gpu, 'active_containers', return_value=['running']):
+            self.assertFalse(send({'action': 'model-delete', 'name': 'test.gguf', 'confirm': False})['ok'])
+            self.assertFalse(send({'action': 'model-delete', 'name': 'test.gguf', 'confirm': True})['ok'])
+            delete.assert_not_called()
+
+    def test_history_retains_peaks_and_gaps_and_rejects_invalid_ranges(self):
+        with patch.object(controller_module, "container_state", return_value={"state": "stopped", "reason": "", "can_stop": False}), \
+             patch.object(controller_module.gpu, "active_containers", return_value=[]), \
+             patch.object(controller_module.time, "time", side_effect=[1000, 1002, 1020]), \
+             patch.object(controller_module, "system_metrics", side_effect=[({"gpu": {"utilization": value}}, None) for value in (5, 87, None)]):
+            for _ in range(3):
+                self.controller.refresh()
+        with patch.object(controller_module.time, "time", return_value=1020):
+            history = self.controller.history(600)
+        self.assertEqual(max(value for value in history["values"] if value is not None), 87)
+        self.assertIn(None, history["values"])
+        for invalid in (True, 10, 604801):
+            with self.assertRaises(ValueError):
+                self.controller.history(invalid)
+
     def test_unknown_service_arbitrary_action_and_bad_confirmation_rejected(self):
         for key, action, confirm in (("../../etc/passwd", "start", False), ("gpu-smoke", "exec", False),
                                      ("gpu-smoke", "idle-stop", False), ("gpu-smoke", "start", "yes")):
             with self.assertRaises(ValueError):
                 self.controller.submit(key, action, confirm)
+
+    def test_external_gpu_processes_are_mapped_to_actual_docker_cgroups(self):
+        registered, external = "a" * 64, "b" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid, content in (("101", f"0::/system.slice/docker-{registered}.scope\n"),
+                                 ("102", f"0::/system.slice/docker-{external}.scope\n"),
+                                 ("103", "0::/user.slice\n")):
+                (root / pid).mkdir()
+                (root / pid / "cgroup").write_text(content)
+            def run(command, **_kwargs):
+                if command[0] == "nvidia-smi":
+                    return "101\n102\n103\n"
+                return f"{registered}\tmanaged\n{external}\tsage-test\n"
+            result = controller_module.external_gpu_containers({registered}, run=run, proc_root=root)
+        self.assertEqual(result, {"containers": [{"name": "sage-test", "processes": 1}], "unknown_processes": 1})
+
+    def test_external_gpu_lookup_failure_and_empty_gpu_are_distinct(self):
+        self.assertIsNone(controller_module.external_gpu_containers(None))
+        self.assertIsNone(controller_module.external_gpu_containers(set(), run=Mock(side_effect=OSError())))
+        self.assertEqual(controller_module.external_gpu_containers(set(), run=Mock(return_value="")),
+                         {"containers": [], "unknown_processes": 0})
+
+    def test_successful_start_attribution_survives_duplicate_but_not_new_instance(self):
+        actor = {"uid": "u1", "name": "홍길동", "username": "hong"}
+        self.controller.cache = {"services": {key: {"state": "ready", "reason": "", "can_stop": True,
+                                                         "_instance_id": "container-a", "_instance_started_at": "2026-11-29T00:00:00Z"}
+                                               for key in self.controller.portal["services"]},
+                                 "metrics": {}, "active_gpu": []}
+        self.controller.cache_time = time.monotonic()
+        with patch.object(controller_module.gpu, "transition", side_effect=[True, False]), \
+             patch.object(controller_module.gpu, "container_ids", return_value=["container-a"]), \
+             patch.object(controller_module.gpu, "run", return_value="2026-11-29T00:00:00Z"):
+            for user in (actor, {"uid": "u2", "name": "다른 사람", "username": "other"}):
+                self.controller.operation_lock.acquire()
+                self.controller.execute("comfyui", "start", False, user)
+        self.assertEqual(self.controller.snapshot()["services"]["comfyui"]["started_by"], actor)
+        self.controller.cache["services"]["comfyui"]["_instance_id"] = "container-b"
+        self.assertNotIn("started_by", self.controller.snapshot()["services"]["comfyui"])
+        self.controller.cache["services"]["comfyui"].update(_instance_id="container-a", _instance_started_at="2026-11-30T00:00:00Z")
+        self.assertNotIn("started_by", self.controller.snapshot()["services"]["comfyui"])
+
+    def test_untrusted_actor_schema_rejected(self):
+        for actor in ({"uid": "u\n1", "name": "x", "username": "y"}, {"uid": "1"}, {"uid": 1, "name": "x", "username": ""}):
+            with self.assertRaises(ValueError):
+                self.controller.submit("comfyui", "start", False, actor)
 
     def test_idle_shutdown_schedules_only_an_opted_in_ready_service_at_threshold(self):
         self.assertNotIn("gpu-smoke", self.controller.idle_shutdowns)
@@ -575,6 +744,78 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.get("/healthz").status_code, 200)
         self.request.assert_not_called()
 
+    def test_identity_requires_separate_proxy_secret_and_is_request_scoped(self):
+        token = "b" * 48
+        headers = {**self.headers, "X-Identity-Token": token, "X-Authentik-Uid": "user-1",
+                   "X-Authentik-Name": "%ED%99%8D%EA%B8%B8%EB%8F%99", "X-Authentik-Username": "hong"}
+        with patch.object(web, "IDENTITY_TOKEN", token), patch.object(web, "IDENTITY_ENCODING", "percent"):
+            self.assertIn("홍길동", self.client.get("/", headers=headers).text)
+            self.assertNotIn("홍길동", self.client.get("/", headers=self.headers).text)
+            headers["X-Identity-Token"] = "wrong"
+            self.assertNotIn("홍길동", self.client.get("/", headers=headers).text)
+
+    def test_configured_embed_preserves_csp_and_cookie_protection(self):
+        with patch.object(web, "EMBED_ORIGINS", ["https://example.org"]), \
+             patch.object(web, "FRAME_ANCESTORS", "'self' https://example.org"):
+            response = self.client.get("/", headers=self.headers)
+        self.assertIn("frame-ancestors 'self' https://example.org", response.headers["content-security-policy"])
+        self.assertIn("Partitioned", response.headers["set-cookie"])
+        self.assertIn("SameSite=none", response.headers["set-cookie"])
+
+    def test_duplicate_and_malformed_identity_fields_are_not_attributed(self):
+        from starlette.datastructures import Headers
+        token = "b" * 48
+        with patch.object(web, "IDENTITY_TOKEN", token), patch.object(web, "IDENTITY_ENCODING", "percent"):
+            for fields in ([('x-identity-token', token), ('x-authentik-uid', '1'), ('x-authentik-uid', '2'), ('x-authentik-name', 'name')],
+                           [('x-identity-token', token), ('x-authentik-uid', '1'), ('x-authentik-name', '%0A')],
+                           [('x-identity-token', token), ('x-authentik-uid', '1'), ('x-authentik-name', '%FF')]):
+                self.assertIsNone(web.trusted_identity(Headers(raw=[(k.encode(), v.encode()) for k, v in fields])))
+
+    def test_raw_utf8_identity_and_literal_percent(self):
+        from starlette.datastructures import Headers
+        fields = [(b"x-identity-token", b"b" * 48), (b"x-authentik-uid", b"1"),
+                  (b"x-authentik-name", "홍길동 100%".encode())]
+        with patch.object(web, "IDENTITY_TOKEN", "b" * 48), patch.object(web, "IDENTITY_ENCODING", "raw"):
+            self.assertEqual(web.trusted_identity(Headers(raw=fields))["name"], "홍길동 100%")
+
+    def test_forwarded_identity_can_be_enabled_for_existing_proxy(self):
+        from starlette.datastructures import Headers
+        headers = Headers(raw=[(b"x-authentik-uid", b"u1"), (b"x-authentik-name", b"Alice")])
+        with patch.object(web, "IDENTITY_TOKEN", ""), patch.object(web, "TRUST_FORWARDED_IDENTITY", True):
+            self.assertEqual(web.trusted_identity(headers)["uid"], "u1")
+        with patch.object(web, "IDENTITY_TOKEN", "x" * 48), patch.object(web, "TRUST_FORWARDED_IDENTITY", True):
+            self.assertIsNone(web.trusted_identity(headers))
+
+    def test_history_endpoint_is_authenticated_and_validates_range(self):
+        self.assertEqual(self.client.get("/gpu-history").status_code, 403)
+        self.assertEqual(self.client.get("/gpu-history?seconds=5", headers=self.headers).status_code, 400)
+        self.request.return_value = {"ok": True, "data": {"start": 0, "end": 600, "values": [None, 80]}}
+        self.request.side_effect = None
+        response = self.client.get("/gpu-history?seconds=600", headers=self.headers)
+        self.assertEqual(response.json()["values"], [None, 80])
+        self.request.assert_called_once_with({"action": "history", "seconds": 600})
+
+    def test_model_management_requires_authentication_csrf_and_confirmation(self):
+        self.assertEqual(self.client.get('/models').status_code, 403)
+        self.assertEqual(self.client.post('/models/delete', headers=self.headers, json={'name': 'test.gguf', 'confirm': True}).status_code, 403)
+        headers = self.csrf_headers()
+        self.assertEqual(self.client.post('/models/delete', headers=headers, json={'name': 'test.gguf', 'confirm': False}).status_code, 400)
+        self.assertNotIn('model-delete', [call.args[0]['action'] for call in self.request.call_args_list])
+
+    def test_service_filters_model_page_and_gpu_summary_are_present(self):
+        response = self.client.get('/', headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('id="gpu-activity-title"', response.text)
+        self.assertIn('id="gpu-history-card"', response.text)
+        self.assertIn('href="/models/manage"', response.text)
+        listing = self.client.get('/services', headers=self.headers)
+        self.assertIn('id="service-category"', listing.text)
+        self.assertIn('id="service-type"', listing.text)
+        models = self.client.get('/models/manage', headers=self.headers)
+        self.assertIn('id="model-page"', models.text)
+        self.assertIn('id="model-search"', models.text)
+        self.assertIn('id="model-download"', models.text)
+
     def test_unconfigured_or_wrong_proxy_token_rejected(self):
         with patch.object(web, "PROXY_TOKEN", ""):
             self.assertEqual(self.client.get("/", headers=self.headers).status_code, 403)
@@ -605,8 +846,46 @@ class WebTests(unittest.TestCase):
         self.assertIn("Controller 연결 확인 필요", response.text)
         self.assertIn("확인 불가", response.text)
         self.assertNotIn("SECRET_PATH", response.text)
-        self.assertNotIn("0%", response.text)
+        self.assertNotIn("<strong>0%</strong>", response.text)
         self.assertNotIn("<meter ", response.text)
+
+    def test_dashboard_shows_external_gpu_container_without_controls(self):
+        self.data["external_gpu"] = {"containers": [{"name": "sage-test", "processes": 1}], "unknown_processes": 0}
+        response = self.client.get("/", headers=self.headers)
+        self.assertIn("등록되지 않은 컨테이너 · GPU", response.text)
+        self.assertIn("sage-test", response.text)
+        self.assertNotIn('hx-post="/services/sage-test/', response.text)
+
+    def test_activity_card_separates_summary_users_and_unknown_work(self):
+        self.data["active_gpu"] = ["comfyui"]
+        self.data["services"]["comfyui"] = {
+            "state": "busy", "reason": "진행 중인 작업이 있습니다.", "can_stop": False,
+            "started_at": "2026-11-29T00:00:00Z", "started_by": {"name": "홍길동"},
+            "activity": {"active_users": [{"uid": "1", "name": "홍길동", "running": 1, "queued": 0},
+                                          {"uid": "2", "name": "김민수", "running": 0, "queued": 2}],
+                         "unknown_running": 0, "unknown_queued": 1},
+        }
+        response = self.client.get("/", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("시작 요청자", response.text)
+        self.assertIn("가동 시간", response.text)
+        self.assertIn("실행 1 · 대기 3", response.text)
+        self.assertIn("홍길동", response.text)
+        self.assertIn("김민수", response.text)
+        self.assertIn("사용자 미확인", response.text)
+        card = response.text.split('<div class="gpu-work-card">', 1)[1].split("</section>", 1)[0]
+        self.assertIn('class="gpu-work-summary"', card)
+        self.assertIn('class="service-activity"', card)
+
+    def test_llama_backend_busy_is_not_presented_as_idle(self):
+        self.data["active_gpu"] = ["llamacpp"]
+        self.data["services"]["llamacpp"] = {
+            "state": "busy", "reason": "작업 중", "can_stop": False,
+            "activity": {"active_users": [], "unknown_active_requests": 0, "backend_unattributed_busy": True},
+        }
+        response = self.client.get("/", headers=self.headers)
+        self.assertIn("백엔드 작업 상태 확인 중", response.text)
+        self.assertNotIn("현재 유휴 상태", response.text)
 
     def test_dashboard_shows_resource_usage_bars_and_percentages(self):
         self.data["metrics"] = {

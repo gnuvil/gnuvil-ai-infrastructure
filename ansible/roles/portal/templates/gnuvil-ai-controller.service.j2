@@ -13,6 +13,8 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=COMPOSE_DISABLE_ENV_FILE=1
 Environment=PLATFORM_STATE_PATH={{ ai_data_root }}/state/platform/platform.sqlite3
 EnvironmentFile=-/etc/gnuvil-ai/platform.env
+Environment=GNUVIL_LLM_MODEL_DIR={{ ai_data_root }}/models/llamacpp
+Environment=GNUVIL_DATA_ROOT={{ ai_data_root }}
 ExecStartPre=/usr/bin/python3 -I {{ ai_project_root }}/scripts/check-controller-files.py {{ ai_project_root }}
 ExecStart=/usr/bin/python3 {{ ai_project_root }}/scripts/service-controller.py
 RuntimeDirectory=gnuvil-ai
@@ -24,7 +26,7 @@ RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/run/gnuvil-ai /run/gnuvil-ai-gpu.lock -{{ ai_data_root }}/state/platform
+ReadWritePaths=/run/gnuvil-ai /run/gnuvil-ai-gpu.lock -{{ ai_data_root }}/state/platform -{{ ai_data_root }}/models/llamacpp
 PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

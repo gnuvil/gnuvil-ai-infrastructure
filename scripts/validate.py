@@ -29,6 +29,7 @@ for path in sorted(yaml_paths):
         list(yaml.load_all(stream, Loader=UniqueKeyLoader))
 python_paths = [path for folder in ("scripts", "services/portal", "services/comfyui/gnuvil_lifecycle", "services/llamacpp", "tests")
                 for path in (root / folder).glob("*.py")]
+python_paths.extend((root / "services/studio/app/backend/app").rglob("*.py"))
 for path in sorted(python_paths):
     ast.parse(path.read_text(), filename=str(path))
 print(f"PASS: {len(yaml_paths)} YAML files and Python script syntax")
@@ -62,10 +63,23 @@ if docker:
                                 "published": "8080", "protocol": "tcp"}]:
         raise ValueError("Portal must only publish 127.0.0.1:8080")
     mounts = service.get("volumes", [])
-    if len(mounts) != 2 or any(not mount.get("read_only") for mount in mounts):
+    if len(mounts) != 12 or any(not mount.get("read_only") for mount in mounts):
         raise ValueError("Portal mounts must be restricted and read-only")
-    if {mount["target"] for mount in mounts} != {"/etc/gnuvil-ai/portal.yaml", "/run/gnuvil-ai"}:
+    if {mount["target"] for mount in mounts} != {"/etc/gnuvil-ai/portal.yaml", "/run/gnuvil-ai", "/run/gnuvil-identity/token",
+                                                   "/app/app.py", "/app/service_config.py", "/app/identity.py", "/app/platform_state.py",
+                                                   "/app/platform_auth.py", "/app/platform_ui.py", "/app/platform-policy.yaml",
+                                                   "/app/templates", "/app/static"}:
         raise ValueError("Portal may not mount Docker or other host paths")
+    expected_sources = {
+        "/app/app.py": root / "services/portal/app.py", "/app/templates": root / "services/portal/templates",
+        "/app/static": root / "services/portal/static", "/app/service_config.py": root / "scripts/service_config.py",
+        "/app/identity.py": root / "scripts/identity.py", "/app/platform_state.py": root / "scripts/platform_state.py",
+        "/app/platform_auth.py": root / "scripts/platform_auth.py", "/app/platform_ui.py": root / "scripts/platform_ui.py",
+        "/app/platform-policy.yaml": root / "configs/platform-policy.yaml", "/etc/gnuvil-ai/portal.yaml": root / "configs/portal.yaml",
+        "/run/gnuvil-ai": Path("/run/gnuvil-ai"), "/run/gnuvil-identity/token": Path("/etc/gnuvil-ai/portal-identity-token"),
+    }
+    if any(Path(mount.get("source", "")).resolve() != expected_sources[mount["target"]].resolve() for mount in mounts):
+        raise ValueError("Portal mount sources must match their declared paths")
     proxy = config["services"].get("portal-proxy")
     if proxy:
         ports = proxy.get("ports", [])

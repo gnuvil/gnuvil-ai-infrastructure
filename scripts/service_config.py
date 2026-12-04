@@ -37,7 +37,7 @@ def service_spec(name, value):
     """Preserve the original `gpu-smoke: job` policy shorthand."""
     if isinstance(value, str):
         value = {"mode": value}
-    fields = {"mode", "companions", "probe_url", "probe_socket", "ready_url", "idle_shutdown_seconds"}
+    fields = {"mode", "companions", "probe_url", "probe_socket", "ready_url", "idle_shutdown_seconds", "companion_probe_sockets"}
     if not isinstance(value, dict) or set(value) - fields:
         raise ValueError(f"{name}: invalid service policy")
     mode = value.get("mode")
@@ -58,11 +58,19 @@ def service_spec(name, value):
             raise ValueError(f"{name}: probe_url must be http://127.0.0.1:<port>")
         probe_url = probe_url.rstrip("/")
     probe_socket = value.get("probe_socket")
+    companion_probes = value.get("companion_probe_sockets", [])
+    if (not isinstance(companion_probes, list) or len(companion_probes) > len(companions)
+            or any(not isinstance(path, str) or len(path) > 103 or not PROBE_SOCKET.fullmatch(path)
+                   for path in companion_probes)
+            or len(set(companion_probes)) != len(companion_probes)):
+        raise ValueError(f"{name}: invalid companion lifecycle sockets")
     if probe_socket is not None:
         if not isinstance(probe_socket, str) or len(probe_socket) > 103 or not PROBE_SOCKET.fullmatch(probe_socket):
             raise ValueError(f"{name}: probe_socket must use /run/gnuvil-<service>/lifecycle.sock")
         if probe_url:
             raise ValueError(f"{name}: configure only one lifecycle probe")
+        if probe_socket in companion_probes:
+            raise ValueError(f"{name}: duplicate lifecycle probe")
     ready_url = value.get("ready_url")
     if ready_url is not None:
         if not isinstance(ready_url, str):
@@ -80,11 +88,12 @@ def service_spec(name, value):
         if mode != "service" or not (probe_url or probe_socket):
             raise ValueError(f"{name}: idle shutdown requires a long-running service and a drain probe")
     return {"mode": mode, "targets": targets, "probe_url": probe_url, "probe_socket": probe_socket, "ready_url": ready_url,
+            "companion_probe_sockets": companion_probes,
             "idle_shutdown_seconds": idle_shutdown}
 
 
 def validate_portal(portal, policy=None, compose=None):
-    if set(portal) - {"title", "public_origin", "allowed_hosts", "services"}:
+    if set(portal) - {"title", "public_origin", "allowed_hosts", "embed_origins", "services"}:
         raise ValueError("Unknown portal setting")
     if not isinstance(portal.get("title"), str) or not portal["title"].strip():
         raise ValueError("Portal title is required")
@@ -97,6 +106,16 @@ def validate_portal(portal, policy=None, compose=None):
             or not all(isinstance(host, str) and re.fullmatch(r"[a-zA-Z0-9.-]+", host) for host in hosts)
             or origin.hostname not in hosts):
         raise ValueError("allowed_hosts must explicitly include the public_origin host")
+    embed = portal.get("embed_origins", [])
+    if not isinstance(embed, list):
+        raise ValueError("embed_origins must be a list of HTTPS origins")
+    for value in embed:
+        parsed = urlsplit(value) if isinstance(value, str) else None
+        if (parsed is None or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                or parsed.path or parsed.query or parsed.fragment or not re.fullmatch(r"https://[a-zA-Z0-9.:\[\]-]+", value)):
+            raise ValueError("embed_origins must be a list of HTTPS origins without a trailing slash")
+    if embed and origin.scheme != "https":
+        raise ValueError("embed_origins requires an HTTPS public_origin")
     services = portal.get("services")
     if not isinstance(services, dict):
         raise ValueError("Portal services must be a mapping")

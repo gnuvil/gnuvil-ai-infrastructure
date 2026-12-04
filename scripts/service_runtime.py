@@ -71,11 +71,45 @@ def idle_for(state, seconds):
     return type(idle_seconds) is int and idle_seconds >= seconds
 
 
+def validated_activity(value):
+    if not isinstance(value, dict) or set(value) - {"active_users", "unknown_running", "unknown_queued",
+                                                    "unknown_active_requests", "backend_unattributed_busy"}:
+        raise ValueError("Invalid activity")
+    users = value.get("active_users")
+    if not isinstance(users, list) or len(users) > 8:
+        raise ValueError("Invalid activity users")
+    seen = set()
+    for user in users:
+        if not isinstance(user, dict) or set(user) - {"uid", "name", "running", "queued", "active_requests",
+                                                        "oldest_submitted_at", "oldest_started_at"}:
+            raise ValueError("Invalid activity user")
+        uid, name = user.get("uid"), user.get("name")
+        if (not isinstance(uid, str) or not 1 <= len(uid) <= 80 or uid in seen
+                or not isinstance(name, str) or not 1 <= len(name) <= 48
+                or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in uid + name)):
+            raise ValueError("Invalid activity identity")
+        seen.add(uid)
+        for field in ("running", "queued", "active_requests", "oldest_submitted_at", "oldest_started_at"):
+            if field in user and (type(user[field]) is not int or not 0 <= user[field] <= 2**53):
+                raise ValueError("Invalid activity count")
+    for field in ("unknown_running", "unknown_queued", "unknown_active_requests"):
+        if field in value and (type(value[field]) is not int or not 0 <= value[field] <= 2**31):
+            raise ValueError("Invalid unknown activity count")
+    if "backend_unattributed_busy" in value and type(value["backend_unattributed_busy"]) is not bool:
+        raise ValueError("Invalid backend activity")
+    return value
+
+
+def lifecycle_probes(spec):
+    # Close companion admission first, before draining the service it submits to.
+    return [{"probe_socket": path} for path in spec.get("companion_probe_sockets", [])] + [spec]
+
+
 def drain_services(specs, *, min_idle_seconds=None):
     """All-or-nothing preparation. Resume even a failed probe: its POST may have arrived."""
     attempted = []
     try:
-        for spec in specs:
+        for spec in (probe_spec for group in specs for probe_spec in lifecycle_probes(group)):
             attempted.append(spec)
             if min_idle_seconds is None:
                 state = probe(spec, "drain")
@@ -129,6 +163,7 @@ def http_ready(spec):
 
 def container_state(run, docker, project, spec, container_ids):
     containers = []
+    primary_ids = []
     for target in spec["targets"]:
         ids = container_ids(project, target, running=False)
         if not ids:
@@ -137,6 +172,8 @@ def container_state(run, docker, project, spec, container_ids):
             for container in ids:
                 rows = json.loads(run((*docker, "inspect", "--format", "{{json .State}}", container)))
                 containers.append(rows)
+                if target == spec["targets"][0] and rows.get("Status") == "running":
+                    primary_ids.append((container, rows.get("StartedAt")))
     if all(c["Status"] in {"absent", "exited", "dead", "created"} for c in containers):
         if any(c.get("ExitCode", 0) != 0 or c["Status"] == "dead" for c in containers):
             return {"state": "error", "reason": "컨테이너가 비정상 종료되었습니다. 운영자에게 문의하세요.", "can_stop": False}
@@ -150,7 +187,12 @@ def container_state(run, docker, project, spec, container_ids):
     if not running or not (healthy or http_ready(spec)):
         return {"state": "starting", "reason": "모든 컨테이너의 Health Check 통과를 기다리고 있습니다.", "can_stop": False}
     try:
-        work = probe(spec)
+        work_items = [probe(item) for item in lifecycle_probes(spec)]
+        work = {"ready": all(item["ready"] for item in work_items),
+                "busy": any(item["busy"] for item in work_items),
+                "drained": any(item["drained"] for item in work_items)}
+        if all(idle_for(item, 0) for item in work_items):
+            work["idle_seconds"] = min(item["idle_seconds"] for item in work_items)
     except Exception:
         return {"state": "ready", "reason": "접속은 가능하지만 작업 상태를 확인할 수 없어 웹 종료·전환이 제한됩니다.", "can_stop": False}
     if not work["ready"]:
@@ -158,6 +200,22 @@ def container_state(run, docker, project, spec, container_ids):
     state = {"state": "busy" if work["busy"] else "ready",
              "reason": "진행 중인 작업이 있습니다." if work["busy"] else ("신규 작업이 차단되어 있습니다. 운영자 확인이 필요합니다." if work["drained"] else ""),
              "can_stop": not work["busy"]}
+    if len(primary_ids) == 1:
+        state["_instance_id"], state["_instance_started_at"] = primary_ids[0]
+    if "activity" in work_items[-1]:
+        try:
+            state["activity"] = validated_activity(work_items[-1]["activity"])
+        except ValueError:
+            state["activity_error"] = True
+    companion_activities = {}
+    for path, companion in zip(spec.get("companion_probe_sockets", []), work_items[:-1]):
+        if "activity" in companion:
+            try:
+                companion_activities[path.split("/")[2].removeprefix("gnuvil-")] = validated_activity(companion["activity"])
+            except ValueError:
+                state["activity_error"] = True
+    if companion_activities:
+        state["_companion_activities"] = companion_activities
     if not work["busy"] and not work["drained"] and idle_for(work, 0):
         state["idle_seconds"] = work["idle_seconds"]
     return state
