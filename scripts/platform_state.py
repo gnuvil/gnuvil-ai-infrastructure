@@ -305,7 +305,13 @@ class Store:
                 raise RuntimeError("Initial service revision is inconsistent")
 
     def request_image_update(self, principal, service_id, image):
+        return self.request_spec_update(principal, service_id, {"image": image})
+
+    def request_spec_update(self, principal, service_id, changes):
         actor_role = role(principal, self.policy)
+        allowed = {"name", "description", "image", "cpus", "memory_mib", "pids", "environment"}
+        if not isinstance(changes, dict) or not changes or set(changes) - allowed:
+            raise ValueError("변경할 수 없는 설정입니다.")
         with self.transaction() as db:
             service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
             if not service or (service["owner_uid"] != principal.uid and actor_role != "admin"):
@@ -313,11 +319,11 @@ class Store:
             if service["deleted_at"] is not None or service["status"] != "approved":
                 raise ValueError("승인된 서비스만 이미지를 변경할 수 있습니다.")
             old = json.loads(service["spec"])
-            if image == old["image"]:
-                raise ValueError("현재 승인된 이미지와 같습니다.")
-            spec = validate_spec({**old, "image": image}, self.policy)
+            spec = validate_spec({**old, **changes}, self.policy)
+            if spec == old:
+                raise ValueError("현재 승인된 설정과 같습니다.")
             if db.execute("SELECT 1 FROM service_revisions WHERE service_id=? AND status='pending'", (service_id,)).fetchone():
-                raise ValueError("이미 검토 중인 이미지 변경 요청이 있습니다.")
+                raise ValueError("이미 검토 중인 변경 요청이 있습니다.")
             cursor = db.execute("""INSERT INTO service_revisions(service_id, spec, status, requested_by, created_at)
                                    VALUES (?, ?, 'pending', ?, ?)""",
                                 (service_id, json.dumps(spec, ensure_ascii=False, sort_keys=True), principal.uid, timestamp(utcnow())))

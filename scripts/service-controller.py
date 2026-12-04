@@ -410,7 +410,7 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
-            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-register", "platform-decide", "platform-update-image", "platform-decide-image", "platform-inspect-image", "platform-preview-cpu", "platform-cpu-submit", "platform-cpu-cancel", "platform-cpu-logs", "platform-cpu-attest", "platform-cpu-recover", "platform-cpu-history", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
+            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-preview-cpu", "platform-cpu-submit", "platform-cpu-cancel", "platform-cpu-logs", "platform-cpu-attest", "platform-cpu-recover", "platform-cpu-history", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
                 result = self.server.controller.platform.dispatch(request)
             elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
                 result = {"ok": True, "data": self.server.controller.history(request["seconds"])}

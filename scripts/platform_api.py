@@ -48,13 +48,21 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
                                         WHERE service_id=? AND status='approved' AND spec=? ORDER BY id DESC LIMIT 1""", (row["id"], row["spec"])).fetchone()
                 deletion = db.execute("""SELECT id, reason, requested_by, requested_at FROM service_deletion_requests
                                           WHERE service_id=? AND status='pending'""", (row["id"],)).fetchone()
+                current_spec = json.loads(row["spec"])
+                history = []
+                for rev in revisions:
+                    revision_spec = json.loads(rev["spec"])
+                    changes = ({key: {"before": current_spec[key], "after": value}
+                                for key, value in revision_spec.items() if current_spec.get(key) != value}
+                               if rev["status"] == "pending" else {})
+                    history.append({"id": rev["id"], "image": revision_spec["image"], "status": rev["status"], "changes": changes,
+                                    "requested_by": rev["requested_by"], "created_at": rev["created_at"],
+                                    "decided_at": rev["decided_at"], "decided_by": rev["decided_by"],
+                                    "cpu_verified_by": rev["cpu_verified_by"], "cpu_verified_at": rev["cpu_verified_at"], "cpu_verified_note": rev["cpu_verified_note"]})
                 item = {"id": row["id"], "owner_uid": row["owner_uid"], "status": row["status"],
-                        "created_at": row["created_at"], "spec": json.loads(row["spec"]),
-                        "current_revision": dict(current) if current else None, "pending_deletion": dict(deletion) if deletion else None, "revisions": [
-                    {"id": rev["id"], "image": json.loads(rev["spec"])["image"], "status": rev["status"],
-                     "requested_by": rev["requested_by"], "created_at": rev["created_at"],
-                     "decided_at": rev["decided_at"], "decided_by": rev["decided_by"],
-                     "cpu_verified_by": rev["cpu_verified_by"], "cpu_verified_at": rev["cpu_verified_at"], "cpu_verified_note": rev["cpu_verified_note"]} for rev in revisions]}
+                        "created_at": row["created_at"], "spec": current_spec,
+                        "current_revision": dict(current) if current else None, "pending_deletion": dict(deletion) if deletion else None,
+                        "revisions": history}
                 candidate = services + [item]
                 # Leave room for the rest of the socket response and the proxy envelope.
                 if len(candidate) > 500 or len(json.dumps(candidate, ensure_ascii=False).encode()) > 180000:
@@ -150,6 +158,9 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
         return {"ok": True, "inspection": inspection, "plan": deployment_plan(spec, store.policy, inspection)}
     if action == "platform-update-image" and set(data) == {"id", "image"}:
         revision = store.request_image_update(principal, data["id"], data["image"])
+        return {"ok": True, "revision": revision}
+    if action == "platform-update-settings" and set(data) == {"id", "changes"}:
+        revision = store.request_spec_update(principal, data["id"], data["changes"])
         return {"ok": True, "revision": revision}
     if action == "platform-decide-image" and set(data) == {"revision", "approved"}:
         store.decide_image_update(principal, data["revision"], data["approved"])

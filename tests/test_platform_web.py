@@ -149,6 +149,31 @@ class PlatformWebTests(unittest.TestCase):
         self.assertNotIn('테스트 서비스', self.client.get('/services', headers=other).text)
         self.assertEqual(self.client.get('/services/member/member-app', headers=other).status_code, 404)
 
+    def test_settings_update_requires_owner_and_admin_review(self):
+        self.client.get('/platform', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'job', 'gpu': 'no', 'port': ''}
+        self.client.post('/platform/register', headers=headers, data=data)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
+        changes = {'id': 'member-app', 'name': '테스트 서비스', 'description': '새 설명', 'cpus': '2', 'memory_mib': '2048', 'pids': '128', 'environment': 'LOG_LEVEL=info\nMODE=demo'}
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        self.assertEqual(self.client.post('/platform/update-settings', headers=other, data=changes).status_code, 403)
+        invalid = {**changes, 'environment': 'DUP=a\nDUP=b'}
+        self.assertEqual(self.client.post('/platform/update-settings', headers=headers, data=invalid).status_code, 400)
+        response = self.client.post('/platform/update-settings', headers=headers, data=changes)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('운영진 승인 전에는 기존 설정이 유지', response.text)
+        review = self.client.get('/platform/admin', headers=admin)
+        self.assertIn('요청한 변경 내용', review.text)
+        self.assertIn('LOG_LEVEL', review.text)
+        self.assertIn('2048', review.text)
+        self.assertEqual(self.client.post('/platform/decision-image', headers=headers, data={'revision':'2', 'decision':'approve'}).status_code, 403)
+        self.assertEqual(self.client.post('/platform/decision-image', headers=admin, data={'revision':'2', 'decision':'approve'}).status_code, 200)
+        updated = self.client.get('/platform', headers=headers)
+        self.assertIn('새 설명', updated.text)
+        self.assertIn('LOG_LEVEL=info', updated.text)
+
     def test_pages_and_admin_navigation_require_exact_role(self):
         member = self.client.get('/platform', headers=self.headers)
         self.assertIn('href="/platform/new"', member.text)

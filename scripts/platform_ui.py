@@ -415,7 +415,37 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return HTMLResponse("승인 결과를 확인할 수 없습니다.", status_code=503)
         if not result.get("ok"):
             return await page(request, message=result.get("message", "요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, message="이미지 변경의 승인 상태를 기록했습니다. 실제 배포는 이루어지지 않았습니다.")
+        return await page(request, message="변경 요청의 승인 상태를 기록했습니다. 실제 배포는 이루어지지 않았습니다.")
+
+    @app.post("/platform/update-settings", response_class=HTMLResponse)
+    async def platform_update_settings(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"id", "name", "description", "cpus", "memory_mib", "pids", "environment"}:
+                raise ValueError("Invalid settings")
+            environment = {}
+            for line in fields["environment"].splitlines():
+                if not line.strip():
+                    continue
+                name, separator, value = line.partition("=")
+                name = name.strip()
+                if not separator or name in environment:
+                    raise ValueError("Invalid environment")
+                environment[name] = value
+            changes = {"name": fields["name"], "description": fields["description"],
+                       "cpus": int(fields["cpus"]), "memory_mib": int(fields["memory_mib"]),
+                       "pids": int(fields["pids"]), "environment": environment}
+            result = await call(request, "platform-update-settings", {"id": fields["id"], "changes": changes})
+        except PermissionError:
+            return HTMLResponse("서비스 관리 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="자원 제한과 환경변수 형식을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("설정 변경 요청 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "설정 변경을 요청할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="설정 변경을 요청했습니다. 운영진 승인 전에는 기존 설정이 유지됩니다.")
 
     @app.post("/platform/decision", response_class=HTMLResponse)
     async def platform_decision(request: Request):

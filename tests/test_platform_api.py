@@ -100,6 +100,10 @@ class PlatformApiTests(unittest.TestCase):
             admin = {"uid": "admin", "groups": "gnuvil-admins"}
             self.assertTrue(send(req("platform-decide", {"id": SPEC["id"], "approved": True}, **admin))["ok"])
             self.assertEqual(send(req("platform-catalog", {}, uid="other"))["services"][0]["id"], SPEC["id"])
+            settings = {"id": SPEC["id"], "changes": {"cpus": 2}}
+            self.assertEqual(send(req("platform-update-settings", settings, uid="other"))["code"], "forbidden")
+            request_id = send(req("platform-update-settings", settings))["revision"]
+            self.assertTrue(send(req("platform-decide-image", {"revision": request_id, "approved": True}, **admin))["ok"])
             image = "ghcr.io/gnuvil/example:2.0@sha256:" + "b" * 64
             revision = send(req("platform-update-image", {"id": SPEC["id"], "image": image}))["revision"]
             self.assertEqual(send(req("platform-decide-image", {"revision": revision, "approved": True}))["code"], "forbidden")
