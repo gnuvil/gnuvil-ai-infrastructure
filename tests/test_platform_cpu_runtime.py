@@ -163,6 +163,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn('\x1b', self.runtime.logs(run))
         self.command.obj['Config']['Labels'][LABEL] = 'other'
         with self.assertRaises(RuntimeRefused): self.runtime.logs(run)
+        with self.assertRaises(RuntimeRefused): self.runtime.observe(run)
+
+    def test_lock_contention_fails_without_waiting(self):
+        with self.runtime.exclusive():
+            with self.assertRaises(BlockingIOError):
+                with self.runtime.exclusive():
+                    self.fail('A second owner must not enter')
 
 
 if __name__ == '__main__': unittest.main()

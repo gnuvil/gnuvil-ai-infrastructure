@@ -9,7 +9,7 @@ import unittest
 
 from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
 from test_platform_compose import JOB
-from platform_cpu_jobs import CpuJobs, CpuScheduler
+from platform_cpu_jobs import CpuJobs, CpuScheduler, RecoveryUnavailable
 from platform_state import Store
 
 KEY1 = "first-request-0001"
@@ -266,6 +266,7 @@ class CpuJobTests(unittest.TestCase):
     def test_migration_v3_blocks_preexisting_unattested_queue(self):
         run_id = self.jobs.submit(MEMBER, JOB['id'], KEY1)
         with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_recovery_events')
             for field in ('cpu_verified_by', 'cpu_verified_at', 'cpu_verified_note'):
                 db.execute(f'ALTER TABLE service_revisions DROP COLUMN {field}')
             db.execute('PRAGMA user_version=3')
@@ -277,15 +278,84 @@ class CpuJobTests(unittest.TestCase):
 
     def test_migrate_v2_preserves_existing_service_data(self):
         with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_recovery_events')
             db.execute('DROP TABLE cpu_runs')
             for field in ('cpu_verified_by', 'cpu_verified_at', 'cpu_verified_note'):
                 db.execute(f'ALTER TABLE service_revisions DROP COLUMN {field}')
             db.execute('PRAGMA user_version=2')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 5)
             self.assertEqual(db.execute('SELECT status FROM services WHERE id=?', (JOB['id'],)).fetchone()[0], 'approved')
             self.assertEqual(db.execute('SELECT count(*) FROM service_revisions').fetchone()[0], 1)
+
+    def test_migrate_v4_preserves_uncertain_job(self):
+        run_id = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.scheduler.tick(self.now)
+        self.scheduler.recover_after_restart()
+        with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_recovery_events')
+            db.execute('PRAGMA user_version=4')
+        reopened = Store(self.path, POLICY)
+        with reopened.connect() as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 5)
+            self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run_id,)).fetchone()[0], 'recovery_required')
+            self.assertEqual(db.execute('SELECT count(*) FROM cpu_recovery_events').fetchone()[0], 0)
+
+    def test_admin_recovers_verified_exit_and_queue_resumes(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        self.scheduler.tick(self.now)
+        self.scheduler.recover_after_restart()
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual(self.row(second)['status'], 'queued')
+        with self.assertRaises(PermissionError):
+            self.jobs.recover_exited(MEMBER, first, self.runtime)
+        with self.assertRaises(RecoveryUnavailable):
+            self.jobs.recover_exited(ADMIN, first, self.runtime)
+        self.runtime.result = {'id': CONTAINER, 'state': 'exited', 'exit_code': 3}
+        self.assertEqual(self.jobs.recover_exited(ADMIN, first, self.runtime), 3)
+        self.assertEqual((self.row(first)['status'], self.row(first)['exit_code']), ('failed', 3))
+        with self.store.connect() as db:
+            event = db.execute('SELECT actor_uid, previous_reason, container_id, exit_code FROM cpu_recovery_events').fetchone()
+            self.assertEqual(tuple(event), (ADMIN.uid, 'controller_restarted', CONTAINER, 3))
+        self.assertNotIn('recovered_by', self.jobs.history(MEMBER)[1])
+        self.assertEqual(self.jobs.history(ADMIN)[1]['recovered_by'], ADMIN.uid)
+        self.scheduler.tick(self.now + timedelta(seconds=2))
+        self.assertEqual(self.row(second)['status'], 'running')
+        with self.assertRaises(RecoveryUnavailable):
+            self.jobs.recover_exited(ADMIN, first, self.runtime)
+
+    def test_recovery_rejects_missing_wrong_or_unverified_container(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.jobs.reserve_next()
+        self.jobs.require_recovery(first, 'start_uncertain')
+        with self.assertRaises(RecoveryUnavailable):
+            self.jobs.recover_exited(ADMIN, first, self.runtime)
+        with self.store.transaction() as db:
+            db.execute('UPDATE cpu_runs SET container_id=? WHERE id=?', (CONTAINER, first))
+        for result in ({'id': 'f' * 64, 'state': 'exited', 'exit_code': 0},
+                       {'id': CONTAINER, 'state': 'exited', 'exit_code': True},
+                       {'id': CONTAINER, 'state': 'exited', 'exit_code': 256},
+                       {'id': CONTAINER, 'state': 'running'}):
+            self.runtime.result = result
+            with self.subTest(result=result), self.assertRaises(RecoveryUnavailable):
+                self.jobs.recover_exited(ADMIN, first, self.runtime)
+        self.assertEqual(self.row(first)['status'], 'recovery_required')
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM cpu_recovery_events').fetchone()[0], 0)
+
+    def test_recovery_audit_failure_rolls_back_state(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.scheduler.tick(self.now)
+        self.scheduler.recover_after_restart()
+        self.runtime.result = {'id': CONTAINER, 'state': 'exited', 'exit_code': 0}
+        with self.store.transaction() as db:
+            db.execute("CREATE TRIGGER reject_audit BEFORE INSERT ON cpu_recovery_events BEGIN SELECT RAISE(ABORT, 'audit failure'); END")
+        import sqlite3
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.jobs.recover_exited(ADMIN, first, self.runtime)
+        self.assertEqual(self.row(first)['status'], 'recovery_required')
 
 
 if __name__ == '__main__':

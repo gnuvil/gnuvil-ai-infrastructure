@@ -1,5 +1,6 @@
 """CPU request, status, log and permission UI using a simulated runtime."""
 from pathlib import Path
+from contextlib import nullcontext
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,6 +17,8 @@ TOKEN = 't' * 48
 
 class Runtime:
     def logs(self, run): return '<script>unsafe</script>\nfinished'
+    def exclusive(self): return nullcontext()
+    def observe(self, run): return {'id': run['container_id'], 'state': 'exited', 'exit_code': 0}
 
 
 class CpuWebTests(unittest.TestCase):
@@ -67,6 +70,22 @@ class CpuWebTests(unittest.TestCase):
         response = self.client.post('/platform/cpu-logs', headers=self.member, data={'run_id': '1'})
         self.assertIn('&lt;script&gt;unsafe&lt;/script&gt;', response.text)
         self.assertNotIn('<script>unsafe</script>', response.text)
+
+    def test_only_admin_can_recover_verified_exit(self):
+        self.client.post('/platform/cpu-attest', headers=self.admin, data={'revision': '1', 'evidence': 'Ivy Bridge AVX compatibility checked'})
+        self.client.post('/platform/cpu-submit', headers=self.member, data={'id': 'cpu-job', 'request_key': 'test-request-0000001'})
+        jobs = CpuJobs(self.dispatcher._store)
+        jobs.reserve_next()
+        jobs.mark_running(1, 'a' * 64)
+        jobs.recover_after_restart()
+        self.assertNotIn('종료 확인 후 복구</button>', self.client.get('/platform', headers=self.member).text)
+        self.assertIn('종료 확인 후 복구</button>', self.client.get('/platform', headers=self.admin).text)
+        self.assertEqual(self.client.post('/platform/cpu-recover', headers=self.member, data={'run_id': '1'}).status_code, 403)
+        response = self.client.post('/platform/cpu-recover', headers=self.admin, data={'run_id': '1'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('종료 확인 후 복구됨', response.text)
+        self.assertIn('운영진 admin', response.text)
+        self.assertIn('종료 코드 0', response.text)
 
 
 if __name__ == '__main__': unittest.main()

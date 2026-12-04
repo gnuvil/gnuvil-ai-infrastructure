@@ -1,4 +1,4 @@
-"""Registration UI; actual deployment is intentionally not exposed here."""
+"""Registration and opt-in CPU job portal routes."""
 
 import os
 from pathlib import Path
@@ -176,6 +176,24 @@ def configure(app, controller_request, base, origin):
         if not result.get("ok"):
             return await page(request, message=result.get("message", "작업을 취소할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, message="대기 중인 CPU 작업을 취소했습니다.")
+
+    @app.post("/platform/cpu-recover", response_class=HTMLResponse)
+    async def platform_cpu_recover(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"run_id"}:
+                raise ValueError("Invalid job")
+            result = await call(request, "platform-cpu-recover", {"run_id": int(fields["run_id"])})
+        except PermissionError:
+            return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="작업 번호를 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("복구 결과를 확인할 수 없습니다. 작업 이력을 확인하세요.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "복구할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="종료된 컨테이너를 확인하고 CPU 작업 이력을 복구했습니다.")
 
     @app.post("/platform/cpu-logs", response_class=HTMLResponse)
     async def platform_cpu_logs(request: Request):

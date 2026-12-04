@@ -6,7 +6,7 @@ import sqlite3
 
 from platform_auth import authenticate
 from platform_compose import PreviewUnavailable, preview_cpu_job
-from platform_cpu_jobs import CpuJobs
+from platform_cpu_jobs import CpuJobs, RecoveryUnavailable
 from platform_state import role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local
 
@@ -59,6 +59,18 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
             raise ValueError("작업 번호를 확인하세요.")
         CpuJobs(store).cancel(principal, data["run_id"])
         return {"ok": True}
+    if action == "platform-cpu-recover" and set(data) == {"run_id"}:
+        if role(principal, store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if not cpu_enabled or cpu_runtime is None:
+            raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")
+        try:
+            exit_code = CpuJobs(store).recover_exited(principal, data["run_id"], cpu_runtime)
+        except BlockingIOError as exc:
+            raise PreviewUnavailable("CPU 작업 상태 확인 중입니다. 잠시 후 다시 시도하세요.") from exc
+        except RecoveryUnavailable as exc:
+            raise PreviewUnavailable(str(exc)) from exc
+        return {"ok": True, "exit_code": exit_code}
     if action == "platform-cpu-logs" and set(data) == {"run_id"}:
         run = CpuJobs(store).owned_run(principal, data["run_id"])
         if cpu_runtime is None or not run["container_id"]:
@@ -173,7 +185,11 @@ class Dispatcher:
         def loop():
             try:
                 while not self._cpu_stop.is_set():
-                    scheduler.tick()
+                    try:
+                        scheduler.tick()
+                    except BlockingIOError:
+                        # An administrator may be inspecting an exit under the same lock.
+                        pass
                     self._cpu_stop.wait(self.policy["cpu_jobs"]["poll_seconds"])
             except Exception as error:
                 self.cpu_enabled = False

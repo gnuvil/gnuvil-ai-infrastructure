@@ -50,6 +50,33 @@ class PlatformApiTests(unittest.TestCase):
         self.assertFalse(enabled.cpu_enabled)
         self.assertFalse(Path(self.temp.name, 'missing.db').exists())
 
+    def test_cpu_worker_retries_lock_contention(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        policy = deepcopy(POLICY)
+        policy['cpu_jobs']['enabled'] = True
+        policy['cpu_jobs']['poll_seconds'] = 2
+        dispatcher = Dispatcher(Path(self.temp.name) / 'retry.db', policy, SECRET)
+        retried = threading.Event()
+        class Scheduler:
+            def __init__(self, *args): self.calls = 0
+            def recover_after_restart(self): pass
+            def tick(self):
+                self.calls += 1
+                if self.calls == 1: raise BlockingIOError('busy')
+                retried.set()
+        with patch('platform_identity_lookup.read_api_token', return_value='x' * 48), \
+             patch('platform_identity_lookup.AuthentikMembership'), \
+             patch('platform_cpu_runtime.CpuDockerRuntime'), \
+             patch('platform_cpu_jobs.CpuScheduler', Scheduler):
+            self.assertTrue(dispatcher.start_cpu_worker())
+            try:
+                self.assertTrue(retried.wait(4))
+                self.assertTrue(dispatcher.cpu_enabled)
+            finally:
+                dispatcher._cpu_stop.set()
+                dispatcher._cpu_thread.join(timeout=2)
+
     def test_real_unix_socket_rechecks_identity(self):
         path = str(Path(self.temp.name) / "controller.sock")
         dispatcher = Dispatcher(Path(self.temp.name) / "socket.db", POLICY, SECRET)
@@ -100,7 +127,16 @@ class PlatformApiTests(unittest.TestCase):
             self.assertTrue(submitted["ok"])
             run_id = submitted["run_id"]
             self.assertEqual(send(req("platform-cpu-cancel", {"run_id": run_id}, uid="other"))["code"], "forbidden")
-            self.assertTrue(send(req("platform-cpu-cancel", {"run_id": run_id}))["ok"])
+            from contextlib import nullcontext
+            from platform_cpu_jobs import CpuJobs
+            dispatcher.cpu_runtime = SimpleNamespace(exclusive=lambda: nullcontext(),
+                observe=lambda run: {"id": run["container_id"], "state": "exited", "exit_code": 0})
+            jobs = CpuJobs(dispatcher._store)
+            jobs.reserve_next()
+            jobs.mark_running(run_id, 'a' * 64)
+            jobs.recover_after_restart()
+            self.assertEqual(send(req("platform-cpu-recover", {"run_id": run_id}))["code"], "forbidden")
+            self.assertTrue(send(req("platform-cpu-recover", {"run_id": run_id}, **admin))["ok"])
         finally:
             server.shutdown()
             thread.join(timeout=5)

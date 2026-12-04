@@ -1,8 +1,4 @@
-"""Durable CPU job reservations and a runtime-independent scheduler.
-
-No Docker runtime or portal endpoint is wired to this module. A future runtime
-must provide a cross-process exclusive lock and current Authentik checks.
-"""
+"""Durable CPU job reservations, scheduler and guarded recovery."""
 
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -13,6 +9,10 @@ from platform_state import role, timestamp, utcnow, validate_spec
 
 REQUEST_KEY = re.compile(r"[A-Za-z0-9_-]{16,64}\Z")
 CONTAINER_ID = re.compile(r"[a-f0-9]{64}\Z")
+
+
+class RecoveryUnavailable(Exception):
+    """The observed state does not permit recovery."""
 
 
 class CpuJobs:
@@ -59,12 +59,18 @@ class CpuJobs:
     def history(self, principal):
         actor_role = role(principal, self.store.policy)
         with closing(self.store.connect()) as db:
-            query = "SELECT id, owner_uid, service_id, status, created_at, started_at, ended_at, exit_code, reason FROM cpu_runs"
+            query = """SELECT id, owner_uid, service_id, status, created_at, started_at, ended_at, exit_code, reason,
+                       (SELECT actor_uid FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_by,
+                       (SELECT recorded_at FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_at FROM cpu_runs"""
             if actor_role == "admin":
                 rows = db.execute(query + " ORDER BY id DESC LIMIT 100").fetchall()
             else:
                 rows = db.execute(query + " WHERE owner_uid=? ORDER BY id DESC LIMIT 100", (principal.uid,)).fetchall()
-        return [dict(row) for row in rows]
+        result = [dict(row) for row in rows]
+        if actor_role != "admin":
+            for item in result:
+                item.pop("recovered_by", None)
+        return result
 
     def owned_run(self, principal, run_id):
         actor_role = role(principal, self.store.policy)
@@ -193,6 +199,43 @@ class CpuJobs:
         with self.store.transaction() as db:
             db.execute("""UPDATE cpu_runs SET status='recovery_required', reason='controller_restarted'
                           WHERE status IN ('starting','running')""")
+
+    def recover_exited(self, principal, run_id, runtime):
+        """Resolve only a known container whose ownership and exit were observed.
+
+        The shared runtime lock fences scheduler launches and observations while
+        the exit and its audit record are committed together. No process is
+        stopped, restarted, created or deleted by this operation.
+        """
+        if role(principal, self.store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if type(run_id) is not int or run_id < 1:
+            raise ValueError("작업 번호를 확인하세요.")
+        with runtime.exclusive():
+            run = self.owned_run(principal, run_id)
+            if run["status"] != "recovery_required":
+                raise RecoveryUnavailable("복구 대기 중인 작업이 아닙니다. 최신 작업 이력을 확인하세요.")
+            if not CONTAINER_ID.fullmatch(run["container_id"] or ""):
+                raise RecoveryUnavailable("기록된 컨테이너가 없어 자동으로 확인할 수 없습니다. 운영자가 호스트를 확인해야 합니다.")
+            result = runtime.observe(run)
+            if (not isinstance(result, dict) or result.get("id") != run["container_id"]
+                    or result.get("state") != "exited" or type(result.get("exit_code")) is not int
+                    or not 0 <= result["exit_code"] <= 255):
+                raise RecoveryUnavailable("컨테이너가 종료된 상태인지 확인할 수 없습니다. 작업은 복구 대기 상태로 유지됩니다.")
+            code, recorded = result["exit_code"], timestamp(utcnow())
+            with self.store.transaction() as db:
+                updated = db.execute("""UPDATE cpu_runs SET status=?, exit_code=?, ended_at=?, reason=?
+                    WHERE id=? AND status='recovery_required' AND container_id=? AND reason=?""",
+                    ("completed" if code == 0 else "failed", code, recorded,
+                     "recovered_exit" if code == 0 else "recovered_nonzero_exit",
+                     run_id, run["container_id"], run["reason"]))
+                if updated.rowcount != 1:
+                    raise ValueError("작업 상태가 변경되었습니다.")
+                db.execute("""INSERT INTO cpu_recovery_events
+                    (run_id, actor_uid, recorded_at, previous_reason, container_id, exit_code)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (run_id, principal.uid, recorded, run["reason"], run["container_id"], code))
+            return code
 
     def active(self):
         with closing(self.store.connect()) as db:
