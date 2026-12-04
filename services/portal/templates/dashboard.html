@@ -93,7 +93,7 @@
     {% for service in category_services %}
       <article class="service-card{{ ' is-ready' if service.state == 'ready' else '' }}">
         <div class="card-heading">
-          <span class="service-icon">{% if service.id == "comfyui" %}<img src="/static/comfyui-logo.svg" alt="" width="28" height="28">{% elif service.id == "llamacpp" %}<img src="/static/llamacpp-logo.svg" alt="" width="28" height="28">{% else %}{{ service_icon(service.icon) }}{% endif %}</span>
+          <span class="service-icon">{% if service.id == "comfyui" %}<img src="/static/comfyui-logo.svg" alt="" width="28" height="28">{% elif service.id == "studio" %}<img src="/static/studio-favicon.svg" alt="" width="28" height="28">{% elif service.id == "llamacpp" %}<img src="/static/llamacpp-logo.svg" alt="" width="28" height="28">{% else %}{{ service_icon(service.icon) }}{% endif %}</span>
           <span class="badge {{ service.state }}">
             {% if service.state in ['starting', 'stopping'] %}
             <span class="status-spinner" aria-hidden="true"></span>
