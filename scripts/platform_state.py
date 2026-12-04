@@ -15,6 +15,7 @@ import sqlite3
 
 SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)/([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@sha256:([a-f0-9]{64})\Z")
+LOCAL_IMAGE = re.compile(r"sha256:[a-f0-9]{64}\Z")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}\Z")
 
 
@@ -32,7 +33,8 @@ def validate_policy(policy):
     if (not isinstance(roles, dict) or set(roles) != {"member_group", "admin_group"}
             or roles["member_group"] != "gnuvil-members" or roles["admin_group"] != "gnuvil-admins"):
         raise ValueError("허용되지 않은 역할 매핑입니다.")
-    if (not isinstance(images, dict) or set(images) != {"registries"}
+    if (not isinstance(images, dict) or set(images) != {"registries", "allow_local"}
+            or type(images["allow_local"]) is not bool
             or not isinstance(images["registries"], list) or not images["registries"]
             or any(not isinstance(item, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", item)
                    for item in images["registries"])):
@@ -116,10 +118,14 @@ def validate_spec(raw, policy):
         raise ValueError("서비스 설명은 1000자 이하여야 합니다.")
     image = raw.get("image")
     match = IMAGE.fullmatch(image) if isinstance(image, str) else None
-    if (not match or len(image) > 512 or match.group(1) not in policy["images"]["registries"]
-            or match.group(3).lower() == "latest" or "//" in match.group(2)
-            or any(not part or part in {".", ".."} for part in match.group(2).split("/"))):
-        raise ValueError("허용된 레지스트리의 고정 태그와 SHA-256 다이제스트가 필요합니다.")
+    local = isinstance(image, str) and LOCAL_IMAGE.fullmatch(image)
+    if local:
+        if not policy["images"]["allow_local"]:
+            raise ValueError("로컬 이미지 등록이 비활성화되어 있습니다.")
+    elif (not match or len(image) > 512 or match.group(1) not in policy["images"]["registries"]
+          or match.group(3).lower() == "latest" or "//" in match.group(2)
+          or any(not part or part in {".", ".."} for part in match.group(2).split("/"))):
+        raise ValueError("고정된 레지스트리 이미지 또는 전체 로컬 이미지 ID가 필요합니다.")
     mode = raw.get("mode")
     if mode not in {"service", "job"} or type(raw.get("gpu")) is not bool:
         raise ValueError("실행 방식과 GPU 사용 여부를 확인하세요.")

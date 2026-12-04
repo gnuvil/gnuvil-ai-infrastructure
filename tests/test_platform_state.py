@@ -57,6 +57,17 @@ class PlatformStateTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 validate_spec({**SPEC, **changes}, POLICY)
 
+    def test_local_image_requires_full_immutable_id_and_policy(self):
+        image = "sha256:" + "f" * 64
+        self.assertEqual(validate_spec({**SPEC, "image": image}, POLICY)["image"], image)
+        for invalid in ("sha256:abcd", "sha256:" + "F" * 64, "local:1", image + "x"):
+            with self.subTest(image=invalid), self.assertRaises(ValueError):
+                validate_spec({**SPEC, "image": invalid}, POLICY)
+        disabled = deepcopy(POLICY)
+        disabled["images"]["allow_local"] = False
+        with self.assertRaises(ValueError):
+            validate_spec({**SPEC, "image": image}, disabled)
+
     def test_approval_and_ownership(self):
         self.store.register(MEMBER, SPEC)
         with self.assertRaises(PermissionError):

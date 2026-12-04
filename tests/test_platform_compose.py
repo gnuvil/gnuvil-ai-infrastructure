@@ -55,6 +55,15 @@ class ComposePreviewTests(unittest.TestCase):
         for forbidden in ("ports", "volumes", "gpus", "devices", "privileged", "cap_add", "runtime", "entrypoint", "command"):
             self.assertNotIn(forbidden, definition)
 
+    def test_local_image_preview_preserves_immutable_id(self):
+        image = "sha256:" + "f" * 64
+        local = {**JOB, "image": image}
+        info = {**metadata(JOB), "RepoDigests": None}
+        result = preview_cpu_job(local, POLICY, info)
+        self.assertEqual(yaml.safe_load(result["compose"])["services"][JOB["id"]]["image"], image)
+        with self.assertRaises(ImageMismatch):
+            preview_cpu_job(local, POLICY, {**info, "Id": "sha256:" + "e" * 64})
+
     @unittest.skipUnless(shutil.which("docker"), "Docker CLI is unavailable")
     def test_compose_config_keeps_interpolation_escaped_without_a_daemon(self):
         env = {**os.environ, "COMPOSE_DISABLE_ENV_FILE": "1", "SECRET": "must-not-be-injected"}

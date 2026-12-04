@@ -59,6 +59,27 @@ class ImageInspectionTests(unittest.TestCase):
         self.assertNotIn('/private-secret-data', str(result))
         self.assertTrue(any('볼륨' in item for item in deployment_plan(SPEC, POLICY, result)['blockers']))
 
+    def test_local_id_must_match_exactly_and_still_checks_architecture(self):
+        local = {**SPEC, 'image': 'sha256:' + 'f' * 64}
+        info = {**metadata(), 'RepoDigests': None}
+        self.assertEqual(assess_image(local, POLICY, info)['image_id'], local['image'])
+        for changes in ({'Id': 'sha256:' + 'e' * 64}, {'Architecture': 'arm64'}, {'Variant': 'v3'}):
+            with self.subTest(changes=changes), self.assertRaises(ImageMismatch):
+                assess_image(local, POLICY, {**info, **changes})
+
+    def test_local_listing_is_bounded_deduplicated_and_read_only(self):
+        calls = []
+        ids = ['sha256:' + format(i, '064x') for i in range(101)]
+        def command(args, **kwargs):
+            calls.append((args, kwargs))
+            return '\n'.join(ids + ids[:1])
+        result = platform_image.list_local_image_ids(command=command)
+        self.assertEqual(result, {'ids': sorted(ids)[:100], 'truncated': True})
+        self.assertEqual(calls[0][0], ('image', 'ls', '--all', '--no-trunc', '--format={{.ID}}'))
+        self.assertEqual(calls[0][1], {'timeout': 2, 'max_output': 262144})
+        with self.assertRaises(ImageUnavailable):
+            platform_image.list_local_image_ids(command=lambda *a, **kw: 'sha256:bad')
+
     def test_inspection_requires_service_owner_or_admin(self):
         calls = []
         def inspector(image):

@@ -5,6 +5,30 @@
     if (!Number.isNaN(date.getTime())) time.textContent = new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'medium'}).format(date);
   }
   const mode = document.querySelector('select[name=mode]');
+  const localButton = document.querySelector('#load-local-images');
+  if (localButton) {
+    const status = document.querySelector('#local-images-status');
+    const label = document.querySelector('#local-images-label');
+    const select = document.querySelector('#local-images-select');
+    select.addEventListener('change', () => {
+      if (select.value) localButton.closest('form').querySelector('input[name=image]').value = select.value;
+    });
+    localButton.addEventListener('click', async () => {
+      localButton.disabled = true;
+      status.textContent = '로컬 이미지 목록을 불러오는 중입니다.';
+      try {
+        const response = await fetch('/platform/local-images', {cache:'no-store'});
+        const result = await response.json();
+        if (!response.ok || !result.ok || !Array.isArray(result.ids)) throw new Error(result.message || '목록을 불러올 수 없습니다.');
+        select.replaceChildren(new Option('이미지 ID 선택', ''), ...result.ids.map(id => new Option(id, id)));
+        label.hidden = result.ids.length === 0;
+        status.textContent = result.ids.length ? (result.truncated ? '일부 이미지만 표시합니다. 목록은 호환성을 보장하지 않습니다.' : '이미지 ID를 선택하세요. 목록은 호환성을 보장하지 않습니다.') : '서버에 준비된 이미지가 없습니다.';
+      } catch (_) {
+        label.hidden = true;
+        status.textContent = '로컬 이미지 목록을 불러올 수 없습니다. 운영자에게 확인하세요.';
+      } finally { localButton.disabled = false; }
+    });
+  }
   const port = document.querySelector('[data-service-only]');
   if (mode && port) {
     const updateMode = () => { port.hidden = mode.value === 'job'; };

@@ -8,16 +8,20 @@ from platform_auth import authenticate
 from platform_compose import PreviewUnavailable, preview_cpu_job
 from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
 from platform_state import DeletionBlocked, role, validate_spec
-from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local
+from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, list_local_image_ids
 
 
-def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None, cpu_enabled=False):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-local-images" and data == {}:
+        if not store.policy["images"]["allow_local"]:
+            raise PreviewUnavailable("로컬 이미지 등록이 비활성화되어 있습니다.")
+        return {"ok": True, **image_lister()}
     if action == "platform-catalog" and data == {}:
         # Approved service descriptions are visible to members; private specs,
         # environment variables, images, revisions and job details are not.
@@ -176,13 +180,14 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
 class Dispatcher:
     """Validate each proxy assertion before opening the protected state database."""
 
-    def __init__(self, path, policy, secret, *, inspector=inspect_local, cpu_runtime=None, cpu_enabled=False):
+    def __init__(self, path, policy, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False):
         import threading
         from platform_state import validate_policy
         self.path = path
         self.policy = validate_policy(policy)
         self.secret = secret
         self.inspector = inspector
+        self.image_lister = image_lister
         self.cpu_runtime = cpu_runtime
         self.cpu_enabled = cpu_enabled
         self._store = None
@@ -249,7 +254,7 @@ class Dispatcher:
                 raise ValueError("Invalid request")
             authenticate(request["identity"], self.secret, self.policy)
             store = self._get_store()
-            return handle(store, request, self.secret, inspector=self.inspector,
+            return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
                           cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}

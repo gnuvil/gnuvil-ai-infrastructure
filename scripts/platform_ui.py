@@ -6,7 +6,7 @@ import secrets
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
 from platform_auth import authenticate
@@ -154,6 +154,18 @@ def configure(app, controller_request, base, origin, embed_origins=()):
     @app.get("/platform/new", response_class=HTMLResponse)
     async def platform_new(request: Request):
         return await page(request, section="new")
+
+    @app.get("/platform/local-images")
+    async def platform_local_images(request: Request):
+        try:
+            result = await call(request, "platform-local-images", {})
+        except PermissionError:
+            return JSONResponse({"ok": False, "message": "회원 인증 또는 권한을 확인해 주세요."}, status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            return JSONResponse({"ok": False, "message": "로컬 이미지 목록을 불러올 수 없습니다."}, status_code=503)
+        response = JSONResponse(result, status_code=200 if result.get("ok") else 503)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/platform/jobs", response_class=HTMLResponse)
     async def platform_jobs(request: Request):

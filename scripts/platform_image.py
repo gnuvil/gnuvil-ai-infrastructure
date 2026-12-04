@@ -11,7 +11,7 @@ import selectors
 import subprocess
 import time
 
-from platform_state import validate_spec
+from platform_state import LOCAL_IMAGE, validate_spec
 
 DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
 MAX_BYTES = 262144
@@ -83,15 +83,20 @@ def assess_image(spec, policy, metadata):
     spec = validate_spec(spec, policy)
     if not isinstance(metadata, dict):
         raise ImageMismatch("이미지 메타데이터를 확인할 수 없습니다.")
-    ref, digest = spec["image"].rsplit("@", 1)
-    repo = ref.rsplit(":", 1)[0]
-    reported = metadata.get("RepoDigests")
     image_id = metadata.get("Id")
-    if (not isinstance(reported, list) or not all(isinstance(item, str) for item in reported)
-            or not isinstance(image_id, str) or not IMAGE_ID.fullmatch(image_id)):
+    if not isinstance(image_id, str) or not IMAGE_ID.fullmatch(image_id):
         raise ImageMismatch("이미지 다이제스트를 확인할 수 없습니다.")
-    if f"{repo}@{digest}" not in reported:
-        raise ImageMismatch("로컬 이미지의 저장소 다이제스트가 등록된 명세와 일치하지 않습니다.")
+    if LOCAL_IMAGE.fullmatch(spec["image"]):
+        if image_id != spec["image"]:
+            raise ImageMismatch("로컬 이미지 ID가 등록된 명세와 일치하지 않습니다.")
+    else:
+        ref, digest = spec["image"].rsplit("@", 1)
+        repo = ref.rsplit(":", 1)[0]
+        reported = metadata.get("RepoDigests")
+        if not isinstance(reported, list) or not all(isinstance(item, str) for item in reported):
+            raise ImageMismatch("이미지 다이제스트를 확인할 수 없습니다.")
+        if f"{repo}@{digest}" not in reported:
+            raise ImageMismatch("로컬 이미지의 저장소 다이제스트가 등록된 명세와 일치하지 않습니다.")
     if metadata.get("Os") != "linux" or metadata.get("Architecture") != "amd64":
         raise ImageMismatch("이미지가 linux/amd64가 아닙니다.")
     variant = metadata.get("Variant")
@@ -118,6 +123,22 @@ def assess_image(spec, policy, metadata):
             "variant": variant or None, "size_bytes": size, "exposed_ports": sorted(ports),
             "declared_volume_count": len(volumes), "image_healthcheck_declared": bool(config.get("Healthcheck")),
             "cpu_instruction_compatibility": "unknown", "cuda_sm70_compatibility": "unknown"}
+
+
+def list_local_image_ids(*, command=None):
+    """List bounded immutable IDs without exposing tags or image metadata."""
+    from platform_cpu_runtime import RuntimeRefused, docker_command
+    try:
+        output = (command or docker_command)(("image", "ls", "--all", "--no-trunc", "--format={{.ID}}"), timeout=2, max_output=262144)
+    except RuntimeRefused as exc:
+        raise ImageUnavailable("image list unavailable") from exc
+    if not isinstance(output, str):
+        raise ImageUnavailable("invalid image list")
+    identifiers = output.splitlines()
+    if any(not IMAGE_ID.fullmatch(item) for item in identifiers):
+        raise ImageUnavailable("invalid image list")
+    unique = sorted(set(identifiers))
+    return {"ids": unique[:100], "truncated": len(unique) > 100}
 
 
 def deployment_plan(spec, policy, inspection):

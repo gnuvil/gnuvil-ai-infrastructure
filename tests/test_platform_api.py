@@ -37,6 +37,22 @@ class PlatformApiTests(unittest.TestCase):
         self.assertTrue(dispatcher.dispatch(req("platform-list", {}))["ok"])
         self.assertTrue(path.exists())
 
+    def test_local_image_listing_requires_member_and_policy(self):
+        from copy import deepcopy
+        calls = []
+        def list_images():
+            calls.append(True)
+            return {"ids": ["sha256:" + "f" * 64], "truncated": False}
+        dispatcher = Dispatcher(Path(self.temp.name) / 'images.db', POLICY, SECRET, image_lister=list_images)
+        self.assertEqual(dispatcher.dispatch(req('platform-local-images', {}, groups='outsiders'))['code'], 'forbidden')
+        self.assertEqual(calls, [])
+        self.assertEqual(dispatcher.dispatch(req('platform-local-images', {}))['ids'], ['sha256:' + 'f' * 64])
+        policy = deepcopy(POLICY)
+        policy['images']['allow_local'] = False
+        disabled = Dispatcher(Path(self.temp.name) / 'disabled-images.db', policy, SECRET, image_lister=list_images)
+        self.assertFalse(disabled.dispatch(req('platform-local-images', {}))['ok'])
+        self.assertEqual(len(calls), 1)
+
     def test_cpu_worker_is_disabled_by_default_and_missing_identity_fails_closed(self):
         from copy import deepcopy
         from unittest.mock import patch
@@ -94,6 +110,9 @@ class PlatformApiTests(unittest.TestCase):
                     with client.makefile("rb") as stream:
                         return json.loads(stream.readline())
             self.assertEqual(send(req("platform-list", {}, token="forged"))["code"], "forbidden")
+            dispatcher.image_lister = lambda: {"ids": ["sha256:" + "f" * 64], "truncated": False}
+            self.assertEqual(send(req("platform-local-images", {}))["ids"], ["sha256:" + "f" * 64])
+            self.assertEqual(send(req("platform-local-images", {}, groups="outsiders"))["code"], "forbidden")
             self.assertTrue(send(req("platform-register", {"spec": SPEC}))["ok"])
             result = send(req("platform-decide", {"id": SPEC["id"], "approved": True}))
             self.assertEqual(result["code"], "forbidden")

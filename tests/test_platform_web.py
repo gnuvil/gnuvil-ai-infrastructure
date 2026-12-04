@@ -36,6 +36,24 @@ class PlatformWebTests(unittest.TestCase):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
 
+    def test_local_image_selection_and_registration(self):
+        image = 'sha256:' + 'f' * 64
+        self.dispatcher.image_lister = lambda: {'ids': [image], 'truncated': False}
+        page = self.client.get('/platform/new', headers=self.headers)
+        self.assertIn('load-local-images', page.text)
+        listing = self.client.get('/platform/local-images', headers=self.headers)
+        self.assertEqual(listing.json()['ids'], [image])
+        self.assertEqual(listing.headers['cache-control'], 'no-store')
+        self.assertEqual(self.client.get('/platform/local-images', headers={**self.headers, 'X-Authentik-Groups': 'other'}).status_code, 403)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'name': SPEC['name'], 'image': image, 'mode': 'job', 'gpu': 'no', 'port': ''}
+        review = self.client.post('/platform/review', headers=headers, data=data)
+        self.assertEqual(review.status_code, 200)
+        self.assertIn(image, review.text)
+        submitted = self.client.post('/platform/register', headers=headers, data={**data, 'id': 'local-job'})
+        self.assertEqual(submitted.status_code, 200)
+        self.assertIn('승인 대기', submitted.text)
+
     def test_member_registration_and_admin_approval(self):
         self.assertEqual(self.client.get("/platform", headers=self.headers).status_code, 200)
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],

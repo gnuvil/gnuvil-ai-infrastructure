@@ -5,6 +5,7 @@ roles:
   admin_group: gnuvil-admins
 images:
   registries: [docker.io, ghcr.io]
+  allow_local: true
 resources:
   default_cpus: 1
   max_cpus: 4

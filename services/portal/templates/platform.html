@@ -20,7 +20,7 @@
       <p>실행 전 남은 조건:</p><ul>{% for blocker in execution_preview.blockers %}<li>{{ blocker }}</li>{% endfor %}</ul>
     </section>{% endif %}
     {% if inspection %}<section class="platform-panel" aria-labelledby="inspection-title"><h2 id="inspection-title">로컬 이미지 검사 결과</h2>
-      <p>로컬 Docker가 보고한 저장소 다이제스트와 <code>linux/amd64</code>를 확인했습니다. 실제 코드 실행, 이미지 보안성이나 하드웨어 호환성은 확인하지 않았습니다.</p>
+      <p>로컬 Docker가 보고한 이미지 ID 또는 저장소 다이제스트와 <code>linux/amd64</code>를 확인했습니다. 실제 코드 실행, 이미지 보안성이나 하드웨어 호환성은 확인하지 않았습니다.</p>
       <dl class="platform-summary"><div><dt>이미지</dt><dd class="break">{{ inspection.inspection.image }}</dd></div>
         <div><dt>이미지 ID</dt><dd class="break">{{ inspection.inspection.image_id }}</dd></div>
         <div><dt>크기</dt><dd>{{ (inspection.inspection.size_bytes / 1048576)|round(1) }} MiB</dd></div>
@@ -46,7 +46,8 @@
         <div class="platform-fields">
           <label>서비스 이름 <input name="name" value="{{ values.get('name', '') }}" required maxlength="100" placeholder="예: 동아리 일정 도우미"></label>
           <label>설명 <input name="description" value="{{ values.get('description', '') }}" maxlength="500" placeholder="어떤 서비스인지 간단하게 적어 주세요"></label>
-          <label class="wide">Docker 이미지 주소 <span class="help"><details><summary aria-label="Docker 이미지 주소 도움말">i</summary><span>실행할 프로그램을 담은 이미지 주소입니다. 허용된 레지스트리의 고정 태그와 SHA-256 다이제스트를 함께 입력하세요. 예: ghcr.io/gnuvil/example:1.0@sha256:다이제스트</span></details></span><input name="image" value="{{ values.get('image', '') }}" required maxlength="512" placeholder="ghcr.io/gnuvil/example:1.0@sha256:…"></label>
+          <label class="wide">Docker 이미지 주소 또는 ID <span class="help"><details><summary aria-label="Docker 이미지 주소 도움말">i</summary><span>허용된 레지스트리의 고정 태그와 SHA-256 다이제스트를 함께 입력하세요.{% if policy.images.allow_local %} 또는 서버에 이미 준비된 전체 sha256 이미지 ID를 입력하세요.{% endif %}</span></details></span><input name="image" value="{{ values.get('image', '') }}" required maxlength="512" placeholder="ghcr.io/gnuvil/example:1.0@sha256:…"></label>
+          {% if policy.images.allow_local %}<div class="wide"><div class="platform-actions"><button class="secondary" type="button" id="load-local-images">로컬 이미지 ID 불러오기</button></div><p id="local-images-status" role="status">목록은 ID만 표시합니다. 이미지의 안전성과 호환성은 별도로 확인해야 합니다.</p><label id="local-images-label" hidden>로컬 이미지 ID 선택 <select id="local-images-select"></select></label></div>{% endif %}
           <label>실행 방식 <select name="mode"><option value="service" {{ 'selected' if values.get('mode') == 'service' else '' }}>웹 / 대화형 서비스</option><option value="job" {{ 'selected' if values.get('mode') == 'job' else '' }}>일회성 작업</option></select></label>
           <label>GPU 사용 <span class="help"><details><summary aria-label="GPU 사용 도움말">i</summary><span>AI 추론이나 학습에 GPU가 필요한 경우 선택합니다. 일반 웹 서비스라면 사용하지 않아도 됩니다.</span></details></span><select name="gpu"><option value="no" {{ 'selected' if values.get('gpu') == 'no' else '' }}>사용 안 함</option><option value="yes" {{ 'selected' if values.get('gpu') == 'yes' else '' }}>사용</option></select></label>
           <label data-service-only>컨테이너 내부 포트 <span class="help"><details><summary aria-label="컨테이너 내부 포트 도움말">i</summary><span>프로그램이 컨테이너 안에서 받는 포트입니다. 예: Gradio 7860, Streamlit 8501. 일회성 작업에는 필요하지 않습니다.</span></details></span><input name="port" value="{{ values.get('port', '') }}" type="number" min="1" max="65535" placeholder="웹 서비스에 필요"></label>
@@ -92,7 +93,7 @@
           {% elif not cpu_available %}<p>CPU 작업 실행기가 설정되지 않았습니다.</p>{% endif %}
         {% endif %}
         {% if service.status == 'approved' %}<details class="service-review"><summary>이미지 변경 요청</summary><p>새 고정 태그와 다이제스트를 입력하세요. 관리자가 승인하기 전에는 현재 승인 이미지가 바뀌지 않습니다.</p>
-          <form action="/platform/update-image" method="post" class="platform-form"><input type="hidden" name="id" value="{{ service.id }}"><div class="platform-fields"><label>새 이미지 주소 <input name="image" maxlength="512" required placeholder="ghcr.io/gnuvil/example:2.0@sha256:…"></label></div><div class="platform-actions"><button type="submit">이미지 변경 요청</button></div></form>
+          <form action="/platform/update-image" method="post" class="platform-form"><input type="hidden" name="id" value="{{ service.id }}"><div class="platform-fields"><label>새 이미지 주소{% if policy.images.allow_local %} 또는 전체 로컬 ID{% endif %} <input name="image" maxlength="512" required placeholder="ghcr.io/gnuvil/example:2.0@sha256:…"></label></div><div class="platform-actions"><button type="submit">이미지 변경 요청</button></div></form>
         </details>{% endif %}
         {% if service.status == 'approved' %}<details class="service-review"><summary>서비스 설정 변경 요청</summary><p>변경 사항은 운영진 승인 후 새 작업에 적용됩니다. 환경변수에는 비밀번호나 토큰을 입력하지 마세요.</p>
           <form action="/platform/update-settings" method="post" class="platform-form"><input type="hidden" name="id" value="{{ service.id }}"><div class="platform-fields">
