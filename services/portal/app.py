@@ -163,6 +163,11 @@ def render(request, template, data, *, message=None):
             pass
         services.append({**definition, **state, "id": key, "uptime": uptime,
                          "needs_confirm": "gpu_service" in definition and (active_gpu is None or any(other != definition["gpu_service"] for other in active_gpu))})
+    categories = {}
+    for service in services:
+        categories.setdefault(service["category"], []).append(service)
+    category_order = {"이미지 생성": 0, "언어 모델": 1, "시스템 진단": 2}
+    category_groups = sorted(categories.items(), key=lambda item: (category_order.get(item[0], 3), item[0]))
     metrics = data["metrics"]
     gpu = metrics.get("gpu") or {}
     usage = {
@@ -171,7 +176,7 @@ def render(request, template, data, *, message=None):
         "ram": usage_percent(metrics.get("ram_used_mib"), metrics.get("ram_total_mib")),
     }
     response = templates.TemplateResponse(request=request, name=template, context={
-        "settings": SETTINGS, "services": services, "data": data, "states": STATES, "csrf": csrf, "message": message,
+        "settings": SETTINGS, "services": services, "category_groups": category_groups, "data": data, "states": STATES, "csrf": csrf, "message": message,
         "collected_time": collected_time, "usage": usage, "identity": trusted_identity(request.headers),
     })
     if EMBED_ORIGINS:

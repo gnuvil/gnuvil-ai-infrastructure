@@ -797,6 +797,8 @@ class WebTests(unittest.TestCase):
         self.assertIn('id="model-dialog"', response.text)
         self.assertIn('id="gpu-activity-title"', response.text)
         self.assertIn('id="gpu-history-card"', response.text)
+        self.assertLess(response.text.index('<span>이미지 생성</span>'), response.text.index('<span>언어 모델</span>'))
+        self.assertLess(response.text.index('<span>언어 모델</span>'), response.text.index('<span>시스템 진단</span>'))
 
     def test_unconfigured_or_wrong_proxy_token_rejected(self):
         with patch.object(web, "PROXY_TOKEN", ""):
@@ -856,6 +858,9 @@ class WebTests(unittest.TestCase):
         self.assertIn("홍길동", response.text)
         self.assertIn("김민수", response.text)
         self.assertIn("사용자 미확인", response.text)
+        card = response.text.split('<div class="gpu-work-card">', 1)[1].split("</section>", 1)[0]
+        self.assertIn('class="gpu-work-summary"', card)
+        self.assertIn('class="service-activity"', card)
 
     def test_llama_backend_busy_is_not_presented_as_idle(self):
         self.data["active_gpu"] = ["llamacpp"]

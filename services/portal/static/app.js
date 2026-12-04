@@ -181,7 +181,7 @@
       document.getElementById('history-start').textContent = `${dateFormat.format(data.start * 1000)} KST`;
       document.getElementById('history-end').textContent = `${dateFormat.format(data.end * 1000)} KST`;
       const recorded = data.values.filter(value => value !== null);
-      historyStatus.textContent = recorded.length ? `기록된 구간의 최고 사용률 ${Math.max(...recorded)}%` : '선택한 기간에 수집된 기록이 없습니다.';
+      historyStatus.textContent = recorded.length ? `선택 기간 최고 ${Math.max(...recorded)}%` : '선택 기간 기록 없음';
     } catch (_) {
       if (request !== historyRequest) return;
       historyData = null;
