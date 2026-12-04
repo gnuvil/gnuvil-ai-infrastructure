@@ -21,6 +21,7 @@ services:
       PORTAL_CONFIG: /etc/gnuvil-ai/portal.yaml
       PORTAL_SOCKET: /run/gnuvil-ai/controller.sock
       PORTAL_PROXY_TOKEN: ${PORTAL_PROXY_TOKEN:-}
+      PLATFORM_IDENTITY_TOKEN: ${PLATFORM_IDENTITY_TOKEN:-}
     volumes:
       - type: bind
         source: ../../configs/portal.yaml

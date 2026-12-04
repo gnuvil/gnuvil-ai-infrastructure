@@ -17,6 +17,7 @@ import threading
 import time
 
 from service_config import load_yaml, portal_spec, validate_portal
+from platform_api import Dispatcher
 from service_runtime import ControlRefused, container_state, idle_for
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +64,9 @@ def system_metrics(previous_cpu=None):
 
 class Controller:
     def __init__(self, *, start_sampler=True):
+        self.platform = Dispatcher(
+            os.environ.get("PLATFORM_STATE_PATH", "/srv/ai-data/state/platform/platform.sqlite3"),
+            load_yaml(ROOT / "configs/platform-policy.yaml"), os.environ.get("PLATFORM_IDENTITY_TOKEN", ""))
         self.policy = gpu.read_policy()
         self.compose = gpu.compose_config()
         gpu.validate_compose(self.policy, self.compose)
@@ -260,6 +264,8 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
+            elif isinstance(request, dict) and request.get("action") in {"platform-list", "platform-register", "platform-decide"}:
+                result = self.server.controller.platform.dispatch(request)
             elif isinstance(request, dict) and set(request) == {"action", "service", "confirm"}:
                 result = self.server.controller.submit(request["service"], request["action"], request["confirm"])
             else:

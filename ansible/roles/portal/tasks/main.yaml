@@ -54,6 +54,39 @@
     mode: "0600"
     force: false
 
+- name: Inspect the existing platform state parent
+  ansible.builtin.stat:
+    path: "{{ ai_data_root }}/state"
+    follow: false
+  register: platform_state_parent
+
+- name: Require the existing persistent state directory
+  ansible.builtin.assert:
+    that:
+      - platform_state_parent.stat.isdir | default(false)
+      - not (platform_state_parent.stat.islnk | default(false))
+    fail_msg: "Prepare and verify the persistent data mount and state directory first."
+
+- name: Create the private platform state directory
+  ansible.builtin.file:
+    path: "{{ ai_data_root }}/state/platform"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+    follow: false
+
+- name: Create a disabled-by-default platform identity environment
+  ansible.builtin.copy:
+    dest: /etc/gnuvil-ai/platform.env
+    content: |
+      # Must match the token overwritten by the authenticated upstream proxy.
+      PLATFORM_IDENTITY_TOKEN=
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+
 - name: Configure optional LAN access
   ansible.builtin.include_tasks: lan.yaml
   when: portal_lan_enabled | bool

@@ -19,6 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.datastructures import MutableHeaders
 
 from service_config import load_yaml, validate_portal
+from platform_ui import configure as configure_platform
 
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("PORTAL_CONFIG", BASE.parent.parent / "configs/portal.yaml"))
@@ -118,6 +119,13 @@ class SecurityMiddleware:
 
 
 app.add_middleware(SecurityMiddleware)
+
+
+async def platform_controller_request(payload):
+    return await controller_request(payload)
+
+
+configure_platform(app, platform_controller_request, BASE, SETTINGS["public_origin"])
 
 
 def usage_percent(used, total=100):

@@ -1,0 +1,140 @@
+"""Registration UI; actual deployment is intentionally not exposed here."""
+
+import os
+from pathlib import Path
+import secrets
+from urllib.parse import parse_qs
+
+from fastapi import Request
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+
+from platform_auth import authenticate
+from platform_state import validate_policy, validate_spec
+from service_config import load_yaml
+
+POLICY_PATH = Path(__file__).parent / "platform-policy.yaml"
+if not POLICY_PATH.exists():
+    POLICY_PATH = Path(__file__).resolve().parent.parent / "configs/platform-policy.yaml"
+POLICY = validate_policy(load_yaml(POLICY_PATH))
+SECRET = os.environ.get("PLATFORM_IDENTITY_TOKEN", "")
+COOKIE = "gnuvil_csrf"
+
+
+def configure(app, controller_request, base, origin):
+    templates = Jinja2Templates(directory=base / "templates")
+
+    def identity(request):
+        header_names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
+        values = {key: request.headers.getlist(name) for key, name in header_names.items()}
+        if any(len(value) != 1 for value in values.values()):
+            raise PermissionError("Missing or duplicate identity header")
+        assertion = {key: value[0] for key, value in values.items()}
+        authenticate(assertion, SECRET, POLICY)
+        return assertion
+
+    async def call(request, action, data):
+        assertion = identity(request)
+        return await controller_request({"action": action, "identity": assertion, "data": data})
+
+    async def page(request, *, message="", review=None, values=None, status=200):
+        try:
+            result = await call(request, "platform-list", {})
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            return HTMLResponse("등록 정보를 불러올 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return HTMLResponse(result.get("message", "등록 정보를 불러올 수 없습니다."), status_code=403 if result.get("code") == "forbidden" else 503)
+        csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
+        response = templates.TemplateResponse(request=request, name="platform.html", context={
+            "services": result["services"], "role": result["role"], "message": message,
+            "review": review, "csrf": csrf, "policy": POLICY, "values": values or {},
+        }, status_code=status)
+        response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"), samesite="strict", path="/")
+        return response
+
+    async def form(request):
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > 4096:
+                raise ValueError("입력값이 너무 큽니다.")
+        if request.headers.get("content-type", "").split(";")[0] != "application/x-www-form-urlencoded":
+            raise ValueError("입력 형식이 올바르지 않습니다.")
+        parsed = parse_qs(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True, max_num_fields=32)
+        if any(len(values) != 1 for values in parsed.values()):
+            raise ValueError("중복 입력은 허용되지 않습니다.")
+        return {key: values[0] for key, values in parsed.items()}
+
+    def spec_from_form(values):
+        allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids"}
+        if set(values) - allowed:
+            raise ValueError("지원하지 않는 설정입니다.")
+        def number(value, label):
+            try:
+                return int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{label}: 숫자를 입력하세요.") from exc
+        mode = values.get("mode")
+        if values.get("gpu") not in {"yes", "no"}:
+            raise ValueError("GPU 사용 여부를 선택하세요.")
+        spec = {"id": values.get("id") or "service-" + secrets.token_hex(6),
+                "name": values.get("name"), "description": values.get("description", ""),
+                "image": values.get("image"), "mode": mode, "gpu": values["gpu"] == "yes",
+                "port": number(values["port"], "포트") if mode == "service" and values.get("port") else None}
+        for field in ("cpus", "memory_mib", "pids"):
+            if values.get(field):
+                spec[field] = number(values[field], field)
+        return validate_spec(spec, POLICY)
+
+    @app.get("/platform", response_class=HTMLResponse)
+    async def platform_page(request: Request):
+        return await page(request)
+
+    @app.post("/platform/review", response_class=HTMLResponse)
+    async def platform_review(request: Request):
+        values = {}
+        try:
+            identity(request)
+            values = await form(request)
+            spec = spec_from_form(values)
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError) as exc:
+            return await page(request, message=str(exc), values=values, status=400)
+        return await page(request, review=spec)
+
+    @app.post("/platform/register", response_class=HTMLResponse)
+    async def platform_register(request: Request):
+        try:
+            identity(request)
+            spec = spec_from_form(await form(request))
+            result = await call(request, "platform-register", {"spec": spec})
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="입력값을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("등록 요청 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "등록 요청을 처리할 수 없습니다."), status=400)
+        return await page(request, message="등록 요청을 보냈습니다. 관리자가 승인할 때까지 기다려 주세요.")
+
+    @app.post("/platform/decision", response_class=HTMLResponse)
+    async def platform_decision(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"id", "decision"} or fields["decision"] not in {"approve", "reject"}:
+                raise ValueError("Invalid decision")
+            result = await call(request, "platform-decide", {"id": fields["id"], "approved": fields["decision"] == "approve"})
+        except PermissionError:
+            return HTMLResponse("관리자 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="승인 요청을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("승인 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="승인 상태를 변경했습니다.")
