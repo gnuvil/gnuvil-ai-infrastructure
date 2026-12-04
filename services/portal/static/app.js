@@ -40,8 +40,24 @@
   const range = document.getElementById('history-range');
   const graph = document.getElementById('history-graph');
   const historyStatus = document.getElementById('history-status');
+  const hover = document.getElementById('history-hover');
   const dateFormat = new Intl.DateTimeFormat('ko-KR', {timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+  const detailFormat = new Intl.DateTimeFormat('ko-KR', {timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
+  const hoverHint = '그래프에 마우스를 올리면 시간과 사용률을 볼 수 있습니다.';
+  let historyData = null;
   let historyRequest = 0;
+  graph.addEventListener('pointermove', event => {
+    if (!historyData) return;
+    const bounds = graph.getBoundingClientRect();
+    const index = Math.max(0, Math.min(historyData.values.length - 1,
+      Math.floor((event.clientX - bounds.left) / bounds.width * historyData.values.length)));
+    const interval = (historyData.end - historyData.start) / historyData.values.length;
+    const start = historyData.start + index * interval;
+    const end = start + interval;
+    const value = historyData.values[index];
+    hover.textContent = `${detailFormat.format(start * 1000)} ~ ${detailFormat.format(end * 1000)} KST · ${value === null ? '기록 없음' : `최고 사용률 ${value}%`}`;
+  });
+  graph.addEventListener('pointerleave', () => { hover.textContent = hoverHint; });
   async function updateHistory() {
     const request = ++historyRequest;
     try {
@@ -49,6 +65,8 @@
       if (!response.ok) throw new Error('history unavailable');
       const data = await response.json();
       if (request !== historyRequest) return;
+      historyData = data;
+      hover.textContent = hoverHint;
       graph.replaceChildren();
       const svgNS = 'http://www.w3.org/2000/svg';
       const width = 720 / data.values.length;
@@ -82,6 +100,8 @@
       historyStatus.textContent = recorded.length ? `기록된 구간의 최고 사용률 ${Math.max(...recorded)}%` : '선택한 기간에 수집된 기록이 없습니다.';
     } catch (_) {
       if (request !== historyRequest) return;
+      historyData = null;
+      hover.textContent = hoverHint;
       graph.replaceChildren();
       document.getElementById('history-start').textContent = '';
       document.getElementById('history-end').textContent = '';
