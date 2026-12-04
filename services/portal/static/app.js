@@ -52,15 +52,30 @@
       graph.replaceChildren();
       const svgNS = 'http://www.w3.org/2000/svg';
       const width = 720 / data.values.length;
+      let pathData = '';
+      let connected = false;
       for (const [index, value] of data.values.entries()) {
-        if (value === null) continue;
-        const bar = document.createElementNS(svgNS, 'rect');
-        bar.setAttribute('x', index * width);
-        bar.setAttribute('y', 160 - Math.max(1, value * 1.6));
-        bar.setAttribute('width', Math.max(0.5, width));
-        bar.setAttribute('height', Math.max(1, value * 1.6));
-        graph.append(bar);
+        if (value === null) { connected = false; continue; }
+        const x = (index + 0.5) * width;
+        const y = 158 - value * 1.56;
+        pathData += `${connected ? 'L' : 'M'}${x} ${y} `;
+        if ((index === 0 || data.values[index - 1] === null) &&
+            (index === data.values.length - 1 || data.values[index + 1] === null)) {
+          const point = document.createElementNS(svgNS, 'circle');
+          point.setAttribute('cx', x);
+          point.setAttribute('cy', y);
+          point.setAttribute('r', 2);
+          graph.append(point);
+        }
+        connected = true;
       }
+      const line = document.createElementNS(svgNS, 'path');
+      line.setAttribute('d', pathData);
+      line.setAttribute('fill', 'none');
+      line.setAttribute('stroke', 'currentColor');
+      line.setAttribute('stroke-width', '2');
+      line.setAttribute('vector-effect', 'non-scaling-stroke');
+      graph.append(line);
       document.getElementById('history-start').textContent = `${dateFormat.format(data.start * 1000)} KST`;
       document.getElementById('history-end').textContent = `${dateFormat.format(data.end * 1000)} KST`;
       const recorded = data.values.filter(value => value !== null);
