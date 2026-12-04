@@ -15,6 +15,10 @@ class RecoveryUnavailable(Exception):
     """The observed state does not permit recovery."""
 
 
+class RetryUnavailable(Exception):
+    """The blocked request cannot safely be retried as-is."""
+
+
 class CpuJobs:
     def __init__(self, store):
         self.store = store
@@ -61,7 +65,10 @@ class CpuJobs:
         with closing(self.store.connect()) as db:
             query = """SELECT id, owner_uid, service_id, status, created_at, started_at, ended_at, exit_code, reason,
                        (SELECT actor_uid FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_by,
-                       (SELECT recorded_at FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_at FROM cpu_runs"""
+                       (SELECT recorded_at FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_at,
+                       (SELECT count(*) FROM cpu_retry_events WHERE run_id=cpu_runs.id) AS retry_count,
+                       (SELECT requested_at FROM cpu_retry_events WHERE run_id=cpu_runs.id ORDER BY id DESC LIMIT 1) AS last_retry_at,
+                       (SELECT actor_uid FROM cpu_retry_events WHERE run_id=cpu_runs.id ORDER BY id DESC LIMIT 1) AS last_retry_by FROM cpu_runs"""
             if actor_role == "admin":
                 rows = db.execute(query + " ORDER BY id DESC LIMIT 100").fetchall()
             else:
@@ -70,6 +77,7 @@ class CpuJobs:
         if actor_role != "admin":
             for item in result:
                 item.pop("recovered_by", None)
+                item.pop("last_retry_by", None)
         return result
 
     def search_history(self, principal, filters):
@@ -95,13 +103,18 @@ class CpuJobs:
         if end: clauses.append("substr(created_at,1,10)<=?"); params.append(end)
         query = """SELECT id, owner_uid, service_id, status, created_at, started_at, ended_at, exit_code, reason,
                    (SELECT actor_uid FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_by,
-                   (SELECT recorded_at FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_at FROM cpu_runs"""
+                   (SELECT recorded_at FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_at,
+                   (SELECT count(*) FROM cpu_retry_events WHERE run_id=cpu_runs.id) AS retry_count,
+                   (SELECT requested_at FROM cpu_retry_events WHERE run_id=cpu_runs.id ORDER BY id DESC LIMIT 1) AS last_retry_at,
+                   (SELECT actor_uid FROM cpu_retry_events WHERE run_id=cpu_runs.id ORDER BY id DESC LIMIT 1) AS last_retry_by FROM cpu_runs"""
         if clauses: query += " WHERE " + " AND ".join(clauses)
         with closing(self.store.connect()) as db:
             rows = db.execute(query + " ORDER BY id DESC LIMIT 21 OFFSET ?", (*params, (page - 1) * 20)).fetchall()
         items = [dict(row) for row in rows[:20]]
         if actor_role != "admin":
-            for item in items: item.pop("recovered_by", None)
+            for item in items:
+                item.pop("recovered_by", None)
+                item.pop("last_retry_by", None)
         return {"items": items, "page": page, "has_next": len(rows) > 20}
 
     def owned_run(self, principal, run_id):
@@ -124,6 +137,32 @@ class CpuJobs:
                 raise ValueError("실행 전 작업만 취소할 수 있습니다.")
             db.execute("UPDATE cpu_runs SET status='cancelled', ended_at=?, reason='cancelled' WHERE id=?",
                        (timestamp(utcnow()), run_id))
+
+    def retry(self, principal, run_id):
+        """Requeue a pre-start block; the worker rechecks identity and host state."""
+        actor_role = role(principal, self.store.policy)
+        if type(run_id) is not int or run_id < 1:
+            raise ValueError("작업 번호를 확인하세요.")
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM cpu_runs WHERE id=?", (run_id,)).fetchone()
+            if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("작업을 관리할 권한이 없습니다.")
+            if row["status"] != "blocked" or row["container_id"] is not None or row["started_at"] is not None or not row["reason"]:
+                raise RetryUnavailable("시작 전에 차단된 작업만 재시도할 수 있습니다.")
+            service = db.execute("SELECT status, spec, deleted_at FROM services WHERE id=?", (row["service_id"],)).fetchone()
+            revision = db.execute("""SELECT status, spec, cpu_verified_by, cpu_verified_at, cpu_verified_note
+                                     FROM service_revisions WHERE id=? AND service_id=?""", (row["revision_id"], row["service_id"])).fetchone()
+            spec = validate_spec(json.loads(row["spec"]), self.store.policy)
+            if (not service or service["deleted_at"] is not None or service["status"] != "approved"
+                    or not revision or revision["status"] != "approved"
+                    or not all(revision[field] for field in ("cpu_verified_by", "cpu_verified_at", "cpu_verified_note"))
+                    or json.loads(service["spec"]) != spec or json.loads(revision["spec"]) != spec
+                    or spec["gpu"] or spec["mode"] != "job" or row["memory_mib"] != spec["memory_mib"]
+                    or spec["memory_mib"] > self.store.policy["cpu_jobs"]["max_total_memory_mib"]):
+                raise RetryUnavailable("현재 승인 설정이 달라졌습니다. 새 작업을 요청하세요.")
+            db.execute("INSERT INTO cpu_retry_events(run_id, actor_uid, requested_at, previous_reason) VALUES (?, ?, ?, ?)",
+                       (run_id, principal.uid, timestamp(utcnow()), row["reason"]))
+            db.execute("UPDATE cpu_runs SET status='queued', reason='retry_requested' WHERE id=? AND status='blocked'", (run_id,))
 
     def reserve_next(self):
         """Atomically reserve FIFO capacity; never start an obsolete service spec."""

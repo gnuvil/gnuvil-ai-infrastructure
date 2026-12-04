@@ -166,7 +166,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -249,6 +249,16 @@ class Store:
                 db.execute("""CREATE UNIQUE INDEX one_pending_service_deletion ON service_deletion_requests(service_id)
                               WHERE status='pending'""")
                 db.execute("PRAGMA user_version=6")
+                version = 6
+            if version == 6:
+                db.execute("""CREATE TABLE cpu_retry_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id INTEGER NOT NULL REFERENCES cpu_runs(id),
+                    actor_uid TEXT NOT NULL, requested_at TEXT NOT NULL,
+                    previous_reason TEXT NOT NULL
+                )""")
+                db.execute("CREATE INDEX cpu_retry_events_run ON cpu_retry_events(run_id, id)")
+                db.execute("PRAGMA user_version=7")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)

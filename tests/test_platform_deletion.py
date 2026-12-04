@@ -93,12 +93,13 @@ class DeletionTests(unittest.TestCase):
     def test_v5_migration_keeps_services_and_runs(self):
         run = self.jobs.submit(MEMBER, JOB['id'], 'request-token-0000001')
         with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_retry_events')
             db.execute('DROP TABLE service_deletion_requests')
             db.execute('ALTER TABLE services DROP COLUMN deleted_at')
             db.execute('PRAGMA user_version=5')
         store = Store(self.path, POLICY)
         with store.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 6)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 7)
             self.assertIsNone(db.execute('SELECT deleted_at FROM services').fetchone()[0])
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'queued')
 

@@ -87,5 +87,19 @@ class CpuWebTests(unittest.TestCase):
         self.assertIn('운영진 admin', response.text)
         self.assertIn('종료 코드 0', response.text)
 
+    def test_retry_is_owner_only_and_requeues_blocked_job(self):
+        self.client.post('/platform/cpu-attest', headers=self.admin, data={'revision': '1', 'evidence': 'Ivy Bridge AVX compatibility checked'})
+        self.client.post('/platform/cpu-submit', headers=self.member, data={'id': 'cpu-job', 'request_key': 'test-request-0000001'})
+        jobs = CpuJobs(self.dispatcher._store)
+        jobs.reserve_next()
+        jobs.block_before_start(1, 'preflight_failed')
+        self.assertIn('실행 재시도', self.client.get('/platform/jobs', headers=self.member).text)
+        other = {**self.member, 'X-Authentik-Uid': 'other'}
+        self.assertEqual(self.client.post('/platform/cpu-retry', headers=other, data={'run_id':'1'}).status_code, 403)
+        response = self.client.post('/platform/cpu-retry', headers=self.member, data={'run_id':'1'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('재시도 요청됨', response.text)
+        self.assertIn('재시도 1회', response.text)
+
 
 if __name__ == '__main__': unittest.main()

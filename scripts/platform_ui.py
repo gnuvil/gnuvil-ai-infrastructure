@@ -62,7 +62,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return HTMLResponse(result.get("message", "등록 정보를 불러올 수 없습니다."), status_code=403 if result.get("code") == "forbidden" else 503)
         if section is None:
             section = {"/platform/review": "new", "/platform/inspect-image": "detail", "/platform/preview-cpu": "detail",
-                       "/platform/cpu-submit": "jobs", "/platform/cpu-cancel": "jobs", "/platform/cpu-recover": "jobs", "/platform/cpu-logs": "jobs",
+                       "/platform/cpu-submit": "jobs", "/platform/cpu-cancel": "jobs", "/platform/cpu-retry": "jobs", "/platform/cpu-recover": "jobs", "/platform/cpu-logs": "jobs",
                        "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin",
                        "/platform/delete-decide": "admin"}.get(request.url.path, "my")
         if section == "admin" and result["role"] != "admin":
@@ -325,6 +325,24 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if not result.get("ok"):
             return await page(request, message=result.get("message", "복구할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, message="종료된 컨테이너를 확인하고 CPU 작업 이력을 복구했습니다.")
+
+    @app.post("/platform/cpu-retry", response_class=HTMLResponse)
+    async def platform_cpu_retry(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"run_id"}:
+                raise ValueError("Invalid job")
+            result = await call(request, "platform-cpu-retry", {"run_id": int(fields["run_id"])})
+        except PermissionError:
+            return HTMLResponse("작업 관리 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="작업 번호를 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("재시도 요청 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "작업을 재시도할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="작업을 다시 대기열에 넣었습니다. 실행 직전에 회원 권한과 자원을 다시 확인합니다.")
 
     @app.post("/platform/cpu-logs", response_class=HTMLResponse)
     async def platform_cpu_logs(request: Request):

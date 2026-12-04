@@ -6,7 +6,7 @@ import sqlite3
 
 from platform_auth import authenticate
 from platform_compose import PreviewUnavailable, preview_cpu_job
-from platform_cpu_jobs import CpuJobs, RecoveryUnavailable
+from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
 from platform_state import DeletionBlocked, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local
 
@@ -94,6 +94,11 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
         if type(data["run_id"]) is not int or data["run_id"] < 1:
             raise ValueError("작업 번호를 확인하세요.")
         CpuJobs(store).cancel(principal, data["run_id"])
+        return {"ok": True}
+    if action == "platform-cpu-retry" and set(data) == {"run_id"}:
+        if not cpu_enabled or cpu_runtime is None:
+            raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")
+        CpuJobs(store).retry(principal, data["run_id"])
         return {"ok": True}
     if action == "platform-cpu-recover" and set(data) == {"run_id"}:
         if role(principal, store.policy) != "admin":
@@ -251,6 +256,8 @@ class Dispatcher:
         except PreviewUnavailable as error:
             return {"ok": False, "code": "preview_unavailable", "message": str(error)}
         except DeletionBlocked as error:
+            return {"ok": False, "code": "blocked", "message": str(error)}
+        except RetryUnavailable as error:
             return {"ok": False, "code": "blocked", "message": str(error)}
         except ImageMismatch as error:
             return {"ok": False, "code": "image_mismatch", "message": str(error)}

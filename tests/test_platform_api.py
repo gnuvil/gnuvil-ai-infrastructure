@@ -145,6 +145,12 @@ class PlatformApiTests(unittest.TestCase):
             query = {"service": "cpu-job", "status": "completed", "from": "", "to": "", "page": 1}
             self.assertEqual(send(req("platform-cpu-history", query))["items"][0]["id"], run_id)
             self.assertEqual(send(req("platform-cpu-history", query, uid="other"))["items"], [])
+            second = send(req("platform-cpu-submit", {"id": "cpu-job", "request_key": "socket-test-request-2"}))["run_id"]
+            jobs.reserve_next()
+            jobs.block_before_start(second, 'preflight_failed')
+            self.assertEqual(send(req("platform-cpu-retry", {"run_id": second}, uid="other"))["code"], "forbidden")
+            self.assertTrue(send(req("platform-cpu-retry", {"run_id": second}))["ok"])
+            self.assertTrue(send(req("platform-cpu-cancel", {"run_id": second}))["ok"])
             deletion = send(req("platform-delete-request", {"id": "cpu-job", "reason": "끝난 실험"}))
             self.assertTrue(deletion["ok"])
             args = {"request_id": deletion["request_id"], "approved": True}

@@ -9,7 +9,7 @@ import unittest
 
 from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
 from test_platform_compose import JOB
-from platform_cpu_jobs import CpuJobs, CpuScheduler, RecoveryUnavailable
+from platform_cpu_jobs import CpuJobs, CpuScheduler, RecoveryUnavailable, RetryUnavailable
 from platform_state import Store
 
 KEY1 = "first-request-0001"
@@ -290,6 +290,7 @@ class CpuJobTests(unittest.TestCase):
     def test_migration_v3_blocks_preexisting_unattested_queue(self):
         run_id = self.jobs.submit(MEMBER, JOB['id'], KEY1)
         with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_retry_events')
             db.execute('DROP TABLE service_deletion_requests')
             db.execute('ALTER TABLE services DROP COLUMN deleted_at')
             db.execute('DROP TABLE cpu_recovery_events')
@@ -304,6 +305,7 @@ class CpuJobTests(unittest.TestCase):
 
     def test_migrate_v2_preserves_existing_service_data(self):
         with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_retry_events')
             db.execute('DROP TABLE service_deletion_requests')
             db.execute('ALTER TABLE services DROP COLUMN deleted_at')
             db.execute('DROP TABLE cpu_recovery_events')
@@ -313,7 +315,7 @@ class CpuJobTests(unittest.TestCase):
             db.execute('PRAGMA user_version=2')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 6)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 7)
             self.assertEqual(db.execute('SELECT status FROM services WHERE id=?', (JOB['id'],)).fetchone()[0], 'approved')
             self.assertEqual(db.execute('SELECT count(*) FROM service_revisions').fetchone()[0], 1)
 
@@ -322,13 +324,14 @@ class CpuJobTests(unittest.TestCase):
         self.scheduler.tick(self.now)
         self.scheduler.recover_after_restart()
         with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_retry_events')
             db.execute('DROP TABLE service_deletion_requests')
             db.execute('ALTER TABLE services DROP COLUMN deleted_at')
             db.execute('DROP TABLE cpu_recovery_events')
             db.execute('PRAGMA user_version=4')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 6)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 7)
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run_id,)).fetchone()[0], 'recovery_required')
             self.assertEqual(db.execute('SELECT count(*) FROM cpu_recovery_events').fetchone()[0], 0)
 
@@ -401,6 +404,56 @@ class CpuJobTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.jobs.recover_exited(ADMIN, first, self.runtime)
         self.assertEqual(self.row(first)['status'], 'recovery_required')
+
+
+    def test_retry_blocked_job_rechecks_membership_and_records_audit(self):
+        run = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.runtime.member = False
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(run)['status'], 'blocked')
+        with self.assertRaises(PermissionError): self.jobs.retry(OTHER, run)
+        self.jobs.retry(MEMBER, run)
+        self.assertEqual((self.row(run)['status'], self.row(run)['reason']), ('queued', 'retry_requested'))
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(run)['status'], 'blocked')
+        self.runtime.member = True
+        self.jobs.retry(MEMBER, run)
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(run)['status'], 'running')
+        with self.store.connect() as db:
+            rows = db.execute('SELECT actor_uid, previous_reason FROM cpu_retry_events ORDER BY id').fetchall()
+            self.assertEqual([tuple(row) for row in rows], [(MEMBER.uid, 'identity_unverified'), (MEMBER.uid, 'identity_unverified')])
+        self.assertEqual(self.jobs.history(MEMBER)[0]['retry_count'], 2)
+        self.assertNotIn('last_retry_by', self.jobs.history(MEMBER)[0])
+        self.assertEqual(self.jobs.history(ADMIN)[0]['last_retry_by'], MEMBER.uid)
+        with self.assertRaises(RetryUnavailable): self.jobs.retry(MEMBER, run)
+
+    def test_retry_rejects_changed_approval_or_evidence_of_started_container(self):
+        run = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.jobs.reserve_next()
+        self.jobs.block_before_start(run, 'preflight_failed')
+        image = 'ghcr.io/gnuvil/example:2.0@sha256:' + 'b' * 64
+        revision = self.store.request_image_update(MEMBER, JOB['id'], image)
+        self.store.decide_image_update(ADMIN, revision, True)
+        with self.assertRaises(RetryUnavailable): self.jobs.retry(MEMBER, run)
+        self.assertEqual(self.row(run)['status'], 'blocked')
+        with self.store.transaction() as db:
+            db.execute('UPDATE cpu_runs SET container_id=? WHERE id=?', (CONTAINER, run))
+        with self.assertRaises(RetryUnavailable): self.jobs.retry(MEMBER, run)
+        with self.store.connect() as db: self.assertEqual(db.execute('SELECT count(*) FROM cpu_retry_events').fetchone()[0], 0)
+
+    def test_migrate_v6_preserves_blocked_work(self):
+        run = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.jobs.reserve_next()
+        self.jobs.block_before_start(run, 'preflight_failed')
+        with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_retry_events')
+            db.execute('PRAGMA user_version=6')
+        store = Store(self.path, POLICY)
+        with store.connect() as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 7)
+            self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'blocked')
+        CpuJobs(store).retry(MEMBER, run)
 
 
 if __name__ == '__main__':
