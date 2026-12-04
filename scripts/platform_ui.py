@@ -63,7 +63,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if section is None:
             section = {"/platform/review": "new", "/platform/inspect-image": "detail", "/platform/preview-cpu": "detail",
                        "/platform/cpu-submit": "jobs", "/platform/cpu-cancel": "jobs", "/platform/cpu-recover": "jobs", "/platform/cpu-logs": "jobs",
-                       "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin"}.get(request.url.path, "my")
+                       "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin",
+                       "/platform/delete-decide": "admin"}.get(request.url.path, "my")
         if section == "admin" and result["role"] != "admin":
             return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
         filters = {"service": "", "status": "", "from": "", "to": "", "page": 1}
@@ -95,6 +96,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
             "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
             "viewer_uid": nav_state(request)["uid"],
+            "deletion_history": result.get("deletion_history", []),
             "job_filters": filters, "job_history": history_result,
             "job_prev": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
             "job_next": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] + 1}) if history_result and history_result["has_next"] else None,
@@ -215,6 +217,60 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if not result.get("ok"):
             return await page(request, message=result.get("message", "검증을 기록할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, message="관리자의 CPU 호환성 검증 근거를 기록했습니다.")
+
+    @app.post("/platform/delete-request", response_class=HTMLResponse)
+    async def platform_delete_request(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"id", "reason"}:
+                raise ValueError("Invalid request")
+            result = await call(request, "platform-delete-request", fields)
+        except PermissionError:
+            return HTMLResponse("서비스 관리 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="삭제 요청을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("삭제 요청 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "삭제 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="삭제 요청을 접수했습니다. 운영진 검토 전에는 서비스가 유지됩니다.")
+
+    @app.post("/platform/delete-cancel", response_class=HTMLResponse)
+    async def platform_delete_cancel(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"request_id"}:
+                raise ValueError("Invalid request")
+            result = await call(request, "platform-delete-cancel", {"request_id": int(fields["request_id"])})
+        except PermissionError:
+            return HTMLResponse("삭제 요청 관리 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="삭제 요청을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("취소 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "요청을 취소할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="삭제 요청을 취소했습니다.")
+
+    @app.post("/platform/delete-decide", response_class=HTMLResponse)
+    async def platform_delete_decide(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"request_id", "decision"} or fields["decision"] not in {"approve", "reject"}:
+                raise ValueError("Invalid decision")
+            result = await call(request, "platform-delete-decide", {"request_id": int(fields["request_id"]), "approved": fields["decision"] == "approve"})
+        except PermissionError:
+            return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="삭제 승인 요청을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("삭제 승인 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "삭제 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, message="삭제 요청의 처리 결과를 기록했습니다. 데이터와 컨테이너는 자동 삭제하지 않습니다.")
 
     @app.post("/platform/cpu-submit", response_class=HTMLResponse)
     async def platform_cpu_submit(request: Request):

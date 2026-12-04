@@ -23,6 +23,7 @@
     form.addEventListener('submit', async event => {
       event.preventDefault();
       const submitter = event.submitter;
+      if (submitter?.dataset.confirm && !window.confirm(submitter.dataset.confirm)) return;
       const body = new URLSearchParams(new FormData(form));
       if (submitter && submitter.name) body.append(submitter.name, submitter.value);
       for (const button of form.querySelectorAll('button')) button.disabled = true;

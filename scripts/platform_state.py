@@ -152,6 +152,10 @@ def timestamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
 
 
+class DeletionBlocked(Exception):
+    """The service still has work that needs an explicit safe resolution."""
+
+
 class Store:
     """SQLite transactions protect registration and queue state across processes."""
 
@@ -162,7 +166,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -231,6 +235,20 @@ class Store:
                     exit_code INTEGER NOT NULL
                 )""")
                 db.execute("PRAGMA user_version=5")
+                version = 5
+            if version == 5:
+                db.execute("ALTER TABLE services ADD COLUMN deleted_at TEXT")
+                db.execute("""CREATE TABLE service_deletion_requests (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    service_id TEXT NOT NULL REFERENCES services(id),
+                    requested_by TEXT NOT NULL, requested_at TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','cancelled')),
+                    decided_by TEXT, decided_at TEXT
+                )""")
+                db.execute("""CREATE UNIQUE INDEX one_pending_service_deletion ON service_deletion_requests(service_id)
+                              WHERE status='pending'""")
+                db.execute("PRAGMA user_version=6")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -271,13 +289,13 @@ class Store:
             raise ValueError("승인 여부를 확인하세요.")
         with self.transaction() as db:
             if approved:
-                row = db.execute("SELECT spec FROM services WHERE id=? AND status='pending'", (service_id,)).fetchone()
+                row = db.execute("SELECT spec FROM services WHERE id=? AND status='pending' AND deleted_at IS NULL", (service_id,)).fetchone()
                 if not row:
                     raise ValueError("승인 대기 중인 서비스가 아닙니다.")
                 spec = validate_spec(json.loads(row["spec"]), self.policy)
                 if spec["id"] != service_id:
                     raise ValueError("서비스 명세가 일치하지 않습니다.")
-            updated = db.execute("UPDATE services SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending'",
+            updated = db.execute("UPDATE services SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending' AND deleted_at IS NULL",
                                  ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, service_id))
             if updated.rowcount != 1:
                 raise ValueError("승인 대기 중인 서비스가 아닙니다.")
@@ -292,7 +310,7 @@ class Store:
             service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
             if not service or (service["owner_uid"] != principal.uid and actor_role != "admin"):
                 raise PermissionError("서비스를 관리할 권한이 없습니다.")
-            if service["status"] != "approved":
+            if service["deleted_at"] is not None or service["status"] != "approved":
                 raise ValueError("승인된 서비스만 이미지를 변경할 수 있습니다.")
             old = json.loads(service["spec"])
             if image == old["image"]:
@@ -311,9 +329,9 @@ class Store:
         if type(revision_id) is not int or revision_id < 1 or type(approved) is not bool:
             raise ValueError("요청을 확인하세요.")
         with self.transaction() as db:
-            row = db.execute("""SELECT r.*, s.status AS service_status FROM service_revisions r
+            row = db.execute("""SELECT r.*, s.status AS service_status, s.deleted_at AS service_deleted_at FROM service_revisions r
                                 JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision_id,)).fetchone()
-            if not row or row["status"] != "pending" or row["service_status"] != "approved":
+            if not row or row["status"] != "pending" or row["service_status"] != "approved" or row["service_deleted_at"] is not None:
                 raise ValueError("검토 대기 중인 이미지 변경이 아닙니다.")
             if approved:
                 spec = validate_spec(json.loads(row["spec"]), self.policy)
@@ -330,15 +348,72 @@ class Store:
                 or not 10 <= len(evidence.strip()) <= 500 or any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
             raise ValueError("호환성 확인 근거를 10~500자로 입력하세요.")
         with self.transaction() as db:
-            row = db.execute("""SELECT r.spec, r.status, s.spec AS current_spec, s.status AS service_status
+            row = db.execute("""SELECT r.spec, r.status, s.spec AS current_spec, s.status AS service_status, s.deleted_at AS service_deleted_at
                                 FROM service_revisions r JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision_id,)).fetchone()
-            if not row or row["status"] != "approved" or row["service_status"] != "approved":
+            if not row or row["status"] != "approved" or row["service_status"] != "approved" or row["service_deleted_at"] is not None:
                 raise ValueError("승인된 현재 버전이 아닙니다.")
             spec = validate_spec(json.loads(row["spec"]), self.policy)
             if spec != json.loads(row["current_spec"]) or spec["gpu"] or spec["mode"] != "job":
                 raise ValueError("현재 승인된 CPU 작업만 검증할 수 있습니다.")
             db.execute("UPDATE service_revisions SET cpu_verified_by=?, cpu_verified_at=?, cpu_verified_note=? WHERE id=?",
                        (principal.uid, timestamp(utcnow()), evidence.strip(), revision_id))
+
+    def request_service_deletion(self, principal, service_id, reason):
+        actor = role(principal, self.policy)
+        if (not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id)
+                or not isinstance(reason, str) or len(reason) > 300
+                or any(ord(c) < 32 or ord(c) == 127 for c in reason)):
+            raise ValueError("삭제 요청을 확인하세요.")
+        with self.transaction() as db:
+            service = db.execute("SELECT owner_uid, deleted_at FROM services WHERE id=?", (service_id,)).fetchone()
+            if not service or (service["owner_uid"] != principal.uid and actor != "admin"):
+                raise PermissionError("서비스를 관리할 권한이 없습니다.")
+            if service["deleted_at"] is not None:
+                raise ValueError("이미 삭제된 서비스입니다.")
+            if db.execute("SELECT 1 FROM service_deletion_requests WHERE service_id=? AND status='pending'", (service_id,)).fetchone():
+                raise ValueError("이미 검토 중인 삭제 요청이 있습니다.")
+            return db.execute("""INSERT INTO service_deletion_requests(service_id, requested_by, requested_at, reason, status)
+                                 VALUES (?, ?, ?, ?, 'pending')""",
+                              (service_id, principal.uid, timestamp(utcnow()), reason.strip())).lastrowid
+
+    def cancel_service_deletion(self, principal, request_id):
+        actor = role(principal, self.policy)
+        if type(request_id) is not int or request_id < 1:
+            raise ValueError("삭제 요청 번호를 확인하세요.")
+        with self.transaction() as db:
+            row = db.execute("""SELECT d.status, s.owner_uid FROM service_deletion_requests d
+                                JOIN services s ON s.id=d.service_id WHERE d.id=?""", (request_id,)).fetchone()
+            if not row or (row["owner_uid"] != principal.uid and actor != "admin"):
+                raise PermissionError("삭제 요청을 관리할 권한이 없습니다.")
+            if row["status"] != "pending":
+                raise ValueError("검토 중인 삭제 요청만 취소할 수 있습니다.")
+            db.execute("UPDATE service_deletion_requests SET status='cancelled', decided_by=?, decided_at=? WHERE id=?",
+                       (principal.uid, timestamp(utcnow()), request_id))
+
+    def decide_service_deletion(self, principal, request_id, approved):
+        if role(principal, self.policy) != "admin":
+            raise PermissionError("관리자 승인이 필요합니다.")
+        if type(request_id) is not int or request_id < 1 or type(approved) is not bool:
+            raise ValueError("삭제 승인을 확인하세요.")
+        with self.transaction() as db:
+            row = db.execute("""SELECT d.service_id, d.status, s.deleted_at FROM service_deletion_requests d
+                                JOIN services s ON s.id=d.service_id WHERE d.id=?""", (request_id,)).fetchone()
+            if not row or row["status"] != "pending" or row["deleted_at"] is not None:
+                raise ValueError("검토 중인 삭제 요청이 아닙니다.")
+            now = timestamp(utcnow())
+            if approved:
+                service_id = row["service_id"]
+                cpu_active = db.execute("""SELECT 1 FROM cpu_runs WHERE service_id=?
+                    AND status IN ('queued','blocked','starting','running','recovery_required') LIMIT 1""", (service_id,)).fetchone()
+                gpu_active = db.execute("""SELECT 1 FROM leases WHERE service_id=?
+                    AND status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required') LIMIT 1""", (service_id,)).fetchone()
+                if cpu_active or gpu_active:
+                    raise DeletionBlocked("대기·실행·복구 중인 작업이나 사용권이 있어 삭제할 수 없습니다. 먼저 안전하게 처리해 주세요.")
+                db.execute("UPDATE services SET deleted_at=? WHERE id=? AND deleted_at IS NULL", (now, service_id))
+                db.execute("""UPDATE service_revisions SET status='rejected', decided_at=?, decided_by=?
+                              WHERE service_id=? AND status='pending'""", (now, principal.uid, service_id))
+            db.execute("UPDATE service_deletion_requests SET status=?, decided_by=?, decided_at=? WHERE id=?",
+                       ('approved' if approved else 'rejected', principal.uid, now, request_id))
 
     def request_lease(self, principal, service_id, gpu_group, minutes, purpose=""):
         role(principal, self.policy)
@@ -351,7 +426,7 @@ class Store:
             raise ValueError("작업 목적은 500자 이하여야 합니다.")
         with self.transaction() as db:
             service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
-            if not service or service["status"] != "approved" or not json.loads(service["spec"])["gpu"]:
+            if not service or service["deleted_at"] is not None or service["status"] != "approved" or not json.loads(service["spec"])["gpu"]:
                 raise ValueError("승인된 GPU 서비스가 아닙니다.")
             if service["owner_uid"] != principal.uid and role(principal, self.policy) != "admin":
                 raise PermissionError("서비스 소유자 또는 관리자만 요청할 수 있습니다.")

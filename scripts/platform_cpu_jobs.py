@@ -33,7 +33,7 @@ class CpuJobs:
             service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
             if not service or (service["owner_uid"] != principal.uid and actor_role != "admin"):
                 raise PermissionError("서비스를 사용할 권한이 없습니다.")
-            if service["status"] != "approved":
+            if service["deleted_at"] is not None or service["status"] != "approved":
                 raise ValueError("승인된 서비스가 아닙니다.")
             spec = validate_spec(json.loads(service["spec"]), self.store.policy)
             if spec["gpu"] or spec["mode"] != "job":
@@ -137,13 +137,13 @@ class CpuJobs:
             row = db.execute("SELECT * FROM cpu_runs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
             if not row:
                 return None
-            service = db.execute("SELECT status, spec FROM services WHERE id=?", (row["service_id"],)).fetchone()
+            service = db.execute("SELECT status, spec, deleted_at FROM services WHERE id=?", (row["service_id"],)).fetchone()
             try:
                 spec = validate_spec(json.loads(row["spec"]), self.store.policy)
             except (TypeError, ValueError):
                 db.execute("UPDATE cpu_runs SET status='blocked', reason='policy_changed' WHERE id=?", (row["id"],))
                 return None
-            if (not service or service["status"] != "approved" or json.loads(service["spec"]) != spec
+            if (not service or service["deleted_at"] is not None or service["status"] != "approved" or json.loads(service["spec"]) != spec
                     or spec["gpu"] or spec["mode"] != "job" or row["memory_mib"] != spec["memory_mib"]):
                 db.execute("UPDATE cpu_runs SET status='blocked', reason='approval_changed' WHERE id=?", (row["id"],))
                 return None
@@ -170,20 +170,20 @@ class CpuJobs:
     def still_current(self, run_id):
         with closing(self.store.connect()) as db:
             row = db.execute("""SELECT r.status AS run_status, r.spec AS run_spec,
-                                       s.status AS service_status, s.spec AS service_spec
+                                       s.status AS service_status, s.spec AS service_spec, s.deleted_at
                                 FROM cpu_runs r JOIN services s ON s.id=r.service_id WHERE r.id=?""", (run_id,)).fetchone()
-        return bool(row and row["run_status"] == "starting" and row["service_status"] == "approved"
+        return bool(row and row["run_status"] == "starting" and row["deleted_at"] is None and row["service_status"] == "approved"
                     and json.loads(row["run_spec"]) == json.loads(row["service_spec"]))
 
     def launch_with_guard(self, run, start, now=None):
         """Hold the DB write fence across the bounded create/start operation."""
         with self.store.transaction() as db:
             row = db.execute("""SELECT r.status AS run_status, r.spec AS run_spec,
-                                       s.status AS service_status, s.spec AS service_spec,
+                                       s.status AS service_status, s.spec AS service_spec, s.deleted_at,
                                        v.status AS revision_status, v.cpu_verified_by, v.cpu_verified_at, v.cpu_verified_note
                                 FROM cpu_runs r JOIN services s ON s.id=r.service_id
                                 JOIN service_revisions v ON v.id=r.revision_id AND v.service_id=r.service_id WHERE r.id=?""", (run["id"],)).fetchone()
-            if (not row or row["run_status"] != "starting" or row["service_status"] != "approved"
+            if (not row or row["run_status"] != "starting" or row["deleted_at"] is not None or row["service_status"] != "approved"
                     or row["revision_status"] != "approved" or not all(row[field] for field in ("cpu_verified_by", "cpu_verified_at", "cpu_verified_note"))
                     or json.loads(row["run_spec"]) != run["spec"] or json.loads(row["service_spec"]) != run["spec"]):
                 if row and row["run_status"] == "starting":

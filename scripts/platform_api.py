@@ -7,7 +7,7 @@ import sqlite3
 from platform_auth import authenticate
 from platform_compose import PreviewUnavailable, preview_cpu_job
 from platform_cpu_jobs import CpuJobs, RecoveryUnavailable
-from platform_state import role, validate_spec
+from platform_state import DeletionBlocked, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local
 
 
@@ -22,7 +22,7 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
         # Approved service descriptions are visible to members; private specs,
         # environment variables, images, revisions and job details are not.
         with closing(store.connect()) as db:
-            rows = db.execute("SELECT id, owner_uid, spec FROM services WHERE status='approved' ORDER BY id LIMIT 501").fetchall()
+            rows = db.execute("SELECT id, owner_uid, spec FROM services WHERE status='approved' AND deleted_at IS NULL ORDER BY id LIMIT 501").fetchall()
         items = []
         for row in rows[:500]:
             spec = json.loads(row["spec"])
@@ -38,17 +38,19 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
         truncated = False
         with closing(store.connect()) as db:
             if actor == "admin":
-                rows = db.execute("SELECT * FROM services ORDER BY created_at DESC, id LIMIT 501").fetchall()
+                rows = db.execute("SELECT * FROM services WHERE deleted_at IS NULL ORDER BY created_at DESC, id LIMIT 501").fetchall()
             else:
-                rows = db.execute("SELECT * FROM services WHERE owner_uid=? ORDER BY created_at DESC, id LIMIT 501", (principal.uid,)).fetchall()
+                rows = db.execute("SELECT * FROM services WHERE owner_uid=? AND deleted_at IS NULL ORDER BY created_at DESC, id LIMIT 501", (principal.uid,)).fetchall()
             for row in rows:
                 revisions = db.execute("""SELECT id, spec, status, requested_by, created_at, decided_at, decided_by, cpu_verified_by, cpu_verified_at, cpu_verified_note
                                           FROM service_revisions WHERE service_id=? ORDER BY id DESC LIMIT 5""", (row["id"],)).fetchall()
                 current = db.execute("""SELECT id, cpu_verified_at, cpu_verified_by, cpu_verified_note FROM service_revisions
                                         WHERE service_id=? AND status='approved' AND spec=? ORDER BY id DESC LIMIT 1""", (row["id"], row["spec"])).fetchone()
+                deletion = db.execute("""SELECT id, reason, requested_by, requested_at FROM service_deletion_requests
+                                          WHERE service_id=? AND status='pending'""", (row["id"],)).fetchone()
                 item = {"id": row["id"], "owner_uid": row["owner_uid"], "status": row["status"],
                         "created_at": row["created_at"], "spec": json.loads(row["spec"]),
-                        "current_revision": dict(current) if current else None, "revisions": [
+                        "current_revision": dict(current) if current else None, "pending_deletion": dict(deletion) if deletion else None, "revisions": [
                     {"id": rev["id"], "image": json.loads(rev["spec"])["image"], "status": rev["status"],
                      "requested_by": rev["requested_by"], "created_at": rev["created_at"],
                      "decided_at": rev["decided_at"], "decided_by": rev["decided_by"],
@@ -59,8 +61,18 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
                     truncated = True
                     break
                 services = candidate
-        return {"ok": True, "role": actor, "services": services, "truncated": truncated,
+            deletion_history = [dict(item) for item in db.execute("""SELECT id, service_id, requested_by, requested_at, reason, status, decided_by, decided_at
+                                      FROM service_deletion_requests ORDER BY id DESC LIMIT 40""")] if actor == "admin" else []
+        return {"ok": True, "role": actor, "services": services, "truncated": truncated, "deletion_history": deletion_history,
                 "cpu_runs": CpuJobs(store).history(principal), "cpu_available": cpu_enabled and cpu_runtime is not None}
+    if action == "platform-delete-request" and set(data) == {"id", "reason"}:
+        return {"ok": True, "request_id": store.request_service_deletion(principal, data["id"], data["reason"])}
+    if action == "platform-delete-cancel" and set(data) == {"request_id"}:
+        store.cancel_service_deletion(principal, data["request_id"])
+        return {"ok": True}
+    if action == "platform-delete-decide" and set(data) == {"request_id", "approved"}:
+        store.decide_service_deletion(principal, data["request_id"], data["approved"])
+        return {"ok": True}
     if action == "platform-cpu-attest" and set(data) == {"revision", "evidence"}:
         store.attest_cpu_compatibility(principal, data["revision"], data["evidence"])
         return {"ok": True}
@@ -107,12 +119,12 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
             raise ValueError("올바른 이미지 이력을 선택하세요.")
         with closing(store.connect()) as db:
             row = db.execute("""SELECT r.spec AS revision_spec, r.status AS revision_status, s.id, s.spec AS service_spec,
-                                s.status AS service_status, s.owner_uid FROM service_revisions r
+                                s.status AS service_status, s.owner_uid, s.deleted_at FROM service_revisions r
                                 JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision,)).fetchone()
         if not row or (row["owner_uid"] != principal.uid and role(principal, store.policy) != "admin"):
             raise PermissionError("서비스를 확인할 권한이 없습니다.")
         spec = validate_spec(json.loads(row["revision_spec"]), store.policy)
-        if (row["revision_status"] != "approved" or row["service_status"] != "approved"
+        if (row["deleted_at"] is not None or row["revision_status"] != "approved" or row["service_status"] != "approved"
                 or spec != json.loads(row["service_spec"])):
             raise PreviewUnavailable("현재 승인된 이미지 버전만 미리볼 수 있습니다.")
         if spec["gpu"] or spec["mode"] != "job":
@@ -120,8 +132,8 @@ def handle(store, request, secret, *, inspector=inspect_local, cpu_runtime=None,
         preview = preview_cpu_job(spec, store.policy, inspector(spec["image"]))
         # The current approval may have changed during the Docker metadata read.
         with closing(store.connect()) as db:
-            current = db.execute("SELECT status, spec FROM services WHERE id=?", (row["id"],)).fetchone()
-        if not current or current["status"] != "approved" or json.loads(current["spec"]) != spec:
+            current = db.execute("SELECT status, spec, deleted_at FROM services WHERE id=?", (row["id"],)).fetchone()
+        if not current or current["deleted_at"] is not None or current["status"] != "approved" or json.loads(current["spec"]) != spec:
             raise PreviewUnavailable("검사 중 승인된 설정이 변경되었습니다. 다시 시도하세요.")
         return {"ok": True, "revision": revision, "preview": preview}
     if action == "platform-inspect-image" and set(data) == {"revision"}:
@@ -227,6 +239,8 @@ class Dispatcher:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except PreviewUnavailable as error:
             return {"ok": False, "code": "preview_unavailable", "message": str(error)}
+        except DeletionBlocked as error:
+            return {"ok": False, "code": "blocked", "message": str(error)}
         except ImageMismatch as error:
             return {"ok": False, "code": "image_mismatch", "message": str(error)}
         except ImageUnavailable:

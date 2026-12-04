@@ -141,6 +141,12 @@ class PlatformApiTests(unittest.TestCase):
             query = {"service": "cpu-job", "status": "completed", "from": "", "to": "", "page": 1}
             self.assertEqual(send(req("platform-cpu-history", query))["items"][0]["id"], run_id)
             self.assertEqual(send(req("platform-cpu-history", query, uid="other"))["items"], [])
+            deletion = send(req("platform-delete-request", {"id": "cpu-job", "reason": "끝난 실험"}))
+            self.assertTrue(deletion["ok"])
+            args = {"request_id": deletion["request_id"], "approved": True}
+            self.assertEqual(send(req("platform-delete-decide", args))["code"], "forbidden")
+            self.assertTrue(send(req("platform-delete-decide", args, **admin))["ok"])
+            self.assertNotIn("cpu-job", [entry["id"] for entry in send(req("platform-catalog", {}))["services"]])
         finally:
             server.shutdown()
             thread.join(timeout=5)

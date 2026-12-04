@@ -125,6 +125,30 @@ class PlatformWebTests(unittest.TestCase):
         headers = list(self.headers.items()) + [("X-Authentik-Groups", "gnuvil-admins")]
         self.assertEqual(self.client.get("/platform", headers=headers).status_code, 403)
 
+    def test_owner_requests_deletion_admin_approves_and_history_remains(self):
+        self.client.get('/platform', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'gpu': 'no', 'port': '7860'}
+        self.client.post('/platform/register', headers=headers, data=data)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        request = {'id': 'member-app', 'reason': '<script>reason</script>'}
+        self.assertEqual(self.client.post('/platform/delete-request', headers=other, data=request).status_code, 403)
+        response = self.client.post('/platform/delete-request', headers=headers, data=request)
+        self.assertIn('삭제 요청 검토 중', response.text)
+        self.assertIn('&lt;script&gt;reason&lt;/script&gt;', response.text)
+        self.assertNotIn('<script>reason</script>', response.text)
+        decision = {'request_id': '1', 'decision': 'approve'}
+        self.assertEqual(self.client.post('/platform/delete-decide', headers=headers, data=decision).status_code, 403)
+        self.assertIn('삭제 승인', self.client.get('/platform/admin', headers=admin).text)
+        response = self.client.post('/platform/delete-decide', headers=admin, data=decision)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('서비스 삭제 처리 이력', response.text)
+        self.assertNotIn('테스트 서비스', self.client.get('/platform', headers=headers).text)
+        self.assertNotIn('테스트 서비스', self.client.get('/services', headers=other).text)
+        self.assertEqual(self.client.get('/services/member/member-app', headers=other).status_code, 404)
+
     def test_pages_and_admin_navigation_require_exact_role(self):
         member = self.client.get('/platform', headers=self.headers)
         self.assertIn('href="/platform/new"', member.text)
