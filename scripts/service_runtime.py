@@ -33,10 +33,12 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
-def probe(spec, action="state", *, min_idle_seconds=None):
+def probe(spec, action="state", *, min_idle_seconds=None, hold=False):
     if not (spec.get("probe_url") or spec.get("probe_socket")):
         raise ControlRefused("작업 상태와 안전한 종료 방법이 등록되지 않았습니다. 운영자에게 문의하세요.")
-    request_body = {} if min_idle_seconds is None else {"min_idle_seconds": min_idle_seconds}
+    if type(hold) is not bool or (hold and (action != "drain" or min_idle_seconds is not None)):
+        raise ValueError("held drain requires a drain request without an idle threshold")
+    request_body = {"hold": True} if hold else ({} if min_idle_seconds is None else {"min_idle_seconds": min_idle_seconds})
     body = None if action == "state" else json.dumps(request_body).encode()
     method = "GET" if action == "state" else "POST"
     headers = {"Content-Type": "application/json"}
@@ -92,6 +94,27 @@ def drain_services(specs, *, min_idle_seconds=None):
         if min_idle_seconds is not None and not isinstance(error, ControlRefused):
             raise ControlRefused("유휴 상태를 다시 확인할 수 없어 자동 종료하지 않았습니다.") from error
         raise
+
+
+def hold_drain_services(specs):
+    """Close admission even while busy; never reopen it after an error.
+
+    Returns True only if every service confirms that admission is blocked and
+    no work remains. Returns False while any confirmed-drained service is busy.
+    Unavailable or incompatible adapters raise ControlRefused.
+    """
+    if not specs:
+        raise ControlRefused("종료할 서비스를 확인할 수 없습니다.")
+    busy = False
+    for spec in specs:
+        try:
+            state = probe(spec, "drain", hold=True)
+        except Exception as error:
+            raise ControlRefused("신규 작업 차단을 확인할 수 없습니다. 운영자 확인이 필요합니다.") from error
+        if not state["ready"] or not state["drained"]:
+            raise ControlRefused("신규 작업 차단을 확인할 수 없습니다. 운영자 확인이 필요합니다.")
+        busy = busy or state["busy"]
+    return not busy
 
 
 def http_ready(spec):

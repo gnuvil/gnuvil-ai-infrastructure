@@ -96,6 +96,32 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
         self.assertEqual(await self.drain(), {"ready": True, "busy": False, "drained": True})
 
+    async def test_held_drain_blocks_new_requests_while_stream_finishes(self):
+        active = await self.public.post("/v1/chat/completions", json={"model": "model / 1", "stream": True})
+        self.assertEqual(await active.content.readline(), b"data: first\n")
+        async with self.control.post("/drain", json={"hold": True}) as response:
+            self.assertEqual(await response.json(), {"ready": True, "busy": True, "drained": True})
+        async with self.public.get("/v1/models") as response:
+            self.assertEqual(response.status, 503)
+        self.stream_end.set()
+        await active.read()
+        async with asyncio.timeout(1):
+            while self.lifecycle.active:
+                await asyncio.sleep(0.01)
+        async with self.control.get("/state") as response:
+            self.assertEqual(await response.json(), {"ready": True, "busy": False, "drained": True})
+        async with self.public.get("/v1/models") as response:
+            self.assertEqual(response.status, 503)
+        async with self.control.post("/resume", json={}) as response:
+            self.assertFalse((await response.json())["drained"])
+
+    async def test_held_drain_stays_closed_if_backend_status_unknown(self):
+        self.models[0]["status"]["value"] = "unknown"
+        async with self.control.post("/drain", json={"hold": True}) as response:
+            self.assertEqual(await response.json(), {"ready": False, "busy": True, "drained": True})
+        async with self.public.get("/v1/models") as response:
+            self.assertEqual(response.status, 503)
+
     async def test_drain_blocks_new_requests_during_check_and_until_resume(self):
         self.metrics_end.clear()
         drain = asyncio.create_task(self.drain())
