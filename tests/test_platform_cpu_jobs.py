@@ -1,0 +1,258 @@
+"""CPU job admission, persistence and simulated runtime behavior."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
+import unittest
+
+from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
+from test_platform_compose import JOB
+from platform_cpu_jobs import CpuJobs, CpuScheduler
+from platform_state import Store
+
+KEY1 = "first-request-0001"
+KEY2 = "second-request-002"
+CONTAINER = "0" * 63 + "1"
+
+
+class FakeRuntime:
+    def __init__(self):
+        self.member = True
+        self.ready = True
+        self.result = {"id": CONTAINER, "state": "running"}
+        self.calls = []
+
+    def exclusive(self):
+        return nullcontext()
+
+    def is_current_member(self, uid):
+        self.calls.append(("identity", uid))
+        return self.member
+
+    def preflight(self, run):
+        self.calls.append(("preflight", run["id"]))
+        return self.ready
+
+    def start(self, run):
+        self.calls.append(("start", run["id"]))
+        identity = f"{run['id']:064x}"
+        self.result = {"id": identity, "state": "running"}
+        return identity
+
+    def observe(self, run):
+        self.calls.append(("observe", run["id"]))
+        return self.result
+
+
+class CpuJobTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'state.db'
+        self.store = Store(self.path, POLICY)
+        self.store.register(MEMBER, JOB)
+        self.store.decide(ADMIN, JOB['id'], True)
+        self.jobs = CpuJobs(self.store)
+        self.runtime = FakeRuntime()
+        self.scheduler = CpuScheduler(self.jobs, self.runtime)
+        self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def row(self, run_id):
+        with self.store.connect() as db:
+            return db.execute('SELECT * FROM cpu_runs WHERE id=?', (run_id,)).fetchone()
+
+    def test_idempotent_submission_and_permissions(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.assertEqual(self.jobs.submit(MEMBER, JOB['id'], KEY1), first)
+        with self.assertRaises(PermissionError):
+            self.jobs.submit(OTHER, JOB['id'], KEY2)
+        with self.assertRaises(PermissionError):
+            self.jobs.cancel(OTHER, first)
+        with self.assertRaises(ValueError):
+            self.jobs.submit(MEMBER, JOB['id'], 'short')
+        self.jobs.cancel(MEMBER, first)
+        self.assertEqual(self.row(first)['status'], 'cancelled')
+
+    def test_concurrent_duplicate_and_queue_limit(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ids = list(pool.map(lambda _: self.jobs.submit(MEMBER, JOB['id'], KEY1), range(2)))
+        self.assertEqual(ids[0], ids[1])
+        self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        with self.assertRaises(ValueError):
+            self.jobs.submit(MEMBER, JOB['id'], 'third-request-0003')
+
+    def test_concurrent_reservations_do_not_exceed_limit(self):
+        self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reservations = list(pool.map(lambda _: self.jobs.reserve_next(), range(2)))
+        self.assertEqual(sum(item is not None for item in reservations), 1)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM cpu_runs WHERE status='starting'").fetchone()[0], 1)
+
+    def test_cpu_recovery_blocks_other_jobs_even_if_policy_allows_more(self):
+        policy = deepcopy(POLICY)
+        policy['cpu_jobs']['max_active'] = 2
+        store = Store(Path(self.tmp.name) / 'uncertain.db', policy)
+        store.register(MEMBER, JOB)
+        store.decide(ADMIN, JOB['id'], True)
+        jobs = CpuJobs(store)
+        first, second = jobs.submit(MEMBER, JOB['id'], KEY1), jobs.submit(MEMBER, JOB['id'], KEY2)
+        jobs.reserve_next()
+        jobs.require_recovery(first, 'start_uncertain')
+        self.assertIsNone(jobs.reserve_next())
+        with store.connect() as db:
+            self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (second,)).fetchone()[0], 'queued')
+
+    def test_scheduler_fifo_records_exit_and_independent_of_gpu(self):
+        # A running GPU lease does not prevent an independent CPU reservation.
+        self.store.register(OTHER, {**SPEC, 'id': 'gpu-app'})
+        self.store.decide(ADMIN, 'gpu-app', True)
+        lease = self.store.request_lease(OTHER, 'gpu-app', 'gpu-app', 60)
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='ready' WHERE id=?", (lease,))
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(first)['status'], 'running')
+        self.assertEqual(self.row(second)['status'], 'queued')
+        self.runtime.result = {'id': CONTAINER, 'state': 'exited', 'exit_code': 0}
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual((self.row(first)['status'], self.row(first)['exit_code']), ('completed', 0))
+        self.assertEqual(self.row(second)['status'], 'running')
+
+    def test_nonzero_exit_and_wrong_container(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.scheduler.tick(self.now)
+        self.runtime.result = {'id': CONTAINER, 'state': 'exited', 'exit_code': 42}
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual((self.row(first)['status'], self.row(first)['exit_code']), ('failed', 42))
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        self.scheduler.tick(self.now)
+        self.runtime.result = {'id': 'b' * 64, 'state': 'exited', 'exit_code': 0}
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual(self.row(second)['status'], 'recovery_required')
+
+    def test_container_id_cannot_be_reused_by_a_later_run(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.scheduler.tick(self.now)
+        self.runtime.result = {'id': CONTAINER, 'state': 'exited', 'exit_code': 0}
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual(self.row(first)['status'], 'completed')
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        self.runtime.start = lambda run: CONTAINER
+        self.scheduler.tick(self.now + timedelta(seconds=2))
+        self.assertEqual(self.row(second)['status'], 'recovery_required')
+
+    def test_missing_identity_or_preflight_blocks_before_start(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.runtime.member = None
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(first)['reason'], 'identity_unverified')
+        self.assertFalse(any(call[0] == 'start' for call in self.runtime.calls))
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        self.runtime.member, self.runtime.ready = True, False
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(second)['reason'], 'preflight_failed')
+        self.assertFalse(any(call[0] == 'start' for call in self.runtime.calls))
+
+    def test_start_error_restart_or_timeout_requires_manual_recovery(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        self.scheduler.tick(self.now)
+        self.scheduler.tick(self.now + timedelta(seconds=POLICY['cpu_jobs']['max_runtime_seconds']))
+        self.assertEqual(self.row(first)['reason'], 'deadline_exceeded')
+        self.assertEqual(self.row(second)['status'], 'queued')
+        self.assertEqual([c[0] for c in self.runtime.calls].count('start'), 1)
+        # Recovery-required workloads still reserve capacity across a restart.
+        self.scheduler.recover_after_restart()
+        self.scheduler.tick(self.now + timedelta(days=2))
+        self.assertEqual(self.row(second)['status'], 'queued')
+
+    def test_ambiguous_start_does_not_retry_or_advance(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        def start(_):
+            raise TimeoutError('start may have succeeded')
+        self.runtime.start = start
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(first)['reason'], 'start_uncertain')
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual(self.row(second)['status'], 'queued')
+
+    def test_status_failure_does_not_mark_work_complete(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.scheduler.tick(self.now)
+        def observe(_):
+            raise TimeoutError('status unavailable')
+        self.runtime.observe = observe
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual(self.row(first)['reason'], 'status_uncertain')
+        self.assertIsNone(self.row(first)['ended_at'])
+
+    def test_identity_lookup_failure_blocks_without_runtime_start(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        def identity(_):
+            raise OSError('identity unavailable')
+        self.runtime.is_current_member = identity
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(first)['reason'], 'identity_unverified')
+        self.assertFalse(any(call[0] == 'start' for call in self.runtime.calls))
+
+    def test_restart_blocks_running_work_without_replaying(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        self.scheduler.tick(self.now)
+        self.scheduler.recover_after_restart()
+        self.assertEqual(self.row(first)['reason'], 'controller_restarted')
+        self.scheduler.tick(self.now)
+        self.assertEqual([c[0] for c in self.runtime.calls].count('start'), 1)
+
+    def test_changed_approval_before_and_during_preflight_blocks(self):
+        first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
+        image = 'ghcr.io/gnuvil/example:2.0@sha256:' + 'b' * 64
+        revision = self.store.request_image_update(MEMBER, JOB['id'], image)
+        self.store.decide_image_update(ADMIN, revision, True)
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(first)['reason'], 'approval_changed')
+        second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
+        image2 = 'ghcr.io/gnuvil/example:3.0@sha256:' + 'c' * 64
+        revision2 = self.store.request_image_update(MEMBER, JOB['id'], image2)
+        def preflight(run):
+            self.store.decide_image_update(ADMIN, revision2, True)
+            return True
+        self.runtime.preflight = preflight
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row(second)['reason'], 'approval_changed')
+        self.assertFalse(any(call[0] == 'start' for call in self.runtime.calls))
+
+    def test_budget_prevents_overcommit_even_if_multiple_allowed(self):
+        policy = deepcopy(POLICY)
+        policy['cpu_jobs']['max_active'] = 2
+        policy['cpu_jobs']['max_total_memory_mib'] = 1536
+        store = Store(Path(self.tmp.name) / 'budget.db', policy)
+        store.register(MEMBER, JOB)
+        store.decide(ADMIN, JOB['id'], True)
+        jobs = CpuJobs(store)
+        first, second = jobs.submit(MEMBER, JOB['id'], KEY1), jobs.submit(MEMBER, JOB['id'], KEY2)
+        scheduler = CpuScheduler(jobs, self.runtime)
+        scheduler.tick(self.now)
+        scheduler.tick(self.now + timedelta(seconds=1))
+        with store.connect() as db:
+            self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (first,)).fetchone()[0], 'running')
+            self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (second,)).fetchone()[0], 'queued')
+
+    def test_migrate_v2_preserves_existing_service_data(self):
+        with self.store.transaction() as db:
+            db.execute('DROP TABLE cpu_runs')
+            db.execute('PRAGMA user_version=2')
+        reopened = Store(self.path, POLICY)
+        with reopened.connect() as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
+            self.assertEqual(db.execute('SELECT status FROM services WHERE id=?', (JOB['id'],)).fetchone()[0], 'approved')
+            self.assertEqual(db.execute('SELECT count(*) FROM service_revisions').fetchone()[0], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

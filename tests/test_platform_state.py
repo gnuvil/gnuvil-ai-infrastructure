@@ -128,7 +128,7 @@ class PlatformStateTests(unittest.TestCase):
             stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
         self.assertEqual(len(stores), 4)
         with self.store.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_unknown_database_version_rejected(self):
         with self.store.connect() as db:

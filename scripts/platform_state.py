@@ -26,7 +26,7 @@ class Principal:
 
 def validate_policy(policy):
     """Reject malformed policy before it can weaken validation or queue limits."""
-    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview"}:
+    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview", "cpu_jobs"}:
         raise ValueError("잘못된 플랫폼 정책입니다.")
     roles, images, resources, leases = (policy[key] for key in ("roles", "images", "resources", "leases"))
     if (not isinstance(roles, dict) or set(roles) != {"member_group", "admin_group"}
@@ -53,6 +53,13 @@ def validate_policy(policy):
     bounded_int(execution["tmpfs_mib"], 1, 1024, "tmpfs_mib")
     bounded_int(execution["log_max_mib"], 1, 100, "log_max_mib")
     bounded_int(execution["log_max_files"], 1, 10, "log_max_files")
+    cpu_jobs = policy["cpu_jobs"]
+    if not isinstance(cpu_jobs, dict) or set(cpu_jobs) != {"max_active", "max_total_memory_mib", "max_queued_per_member", "max_runtime_seconds"}:
+        raise ValueError("잘못된 CPU 작업 정책입니다.")
+    bounded_int(cpu_jobs["max_active"], 1, 8, "max_active")
+    bounded_int(cpu_jobs["max_total_memory_mib"], 64, 1048576, "max_total_memory_mib")
+    bounded_int(cpu_jobs["max_queued_per_member"], 1, 100, "max_queued_per_member")
+    bounded_int(cpu_jobs["max_runtime_seconds"], 60, 604800, "max_runtime_seconds")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
     if not isinstance(leases, dict) or set(leases) != fields:
         raise ValueError("잘못된 사용권 정책입니다.")
@@ -149,7 +156,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -186,6 +193,22 @@ class Store:
                 db.execute("""INSERT INTO service_revisions(service_id, spec, status, requested_by, created_at, decided_at, decided_by)
                     SELECT id, spec, status, owner_uid, created_at, decided_at, decided_by FROM services""")
                 db.execute("PRAGMA user_version=2")
+                version = 2
+            if version == 2:
+                db.execute("""CREATE TABLE cpu_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_uid TEXT NOT NULL, request_key TEXT NOT NULL,
+                    service_id TEXT NOT NULL REFERENCES services(id),
+                    revision_id INTEGER NOT NULL REFERENCES service_revisions(id),
+                    spec TEXT NOT NULL, memory_mib INTEGER NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('queued','starting','running','completed','failed','cancelled','blocked','recovery_required')),
+                    created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+                    container_id TEXT, exit_code INTEGER, reason TEXT,
+                    UNIQUE(owner_uid, request_key)
+                )""")
+                db.execute("CREATE INDEX cpu_runs_status_id ON cpu_runs(status, id)")
+                db.execute("CREATE UNIQUE INDEX cpu_run_container_id ON cpu_runs(container_id) WHERE container_id IS NOT NULL")
+                db.execute("PRAGMA user_version=3")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)

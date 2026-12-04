@@ -1,0 +1,217 @@
+"""Durable CPU job reservations and a runtime-independent scheduler.
+
+No Docker runtime or portal endpoint is wired to this module. A future runtime
+must provide a cross-process exclusive lock and current Authentik checks.
+"""
+
+from contextlib import closing
+from datetime import datetime, timedelta
+import json
+import re
+
+from platform_state import role, timestamp, utcnow, validate_spec
+
+REQUEST_KEY = re.compile(r"[A-Za-z0-9_-]{16,64}\Z")
+CONTAINER_ID = re.compile(r"[a-f0-9]{64}\Z")
+
+
+class CpuJobs:
+    def __init__(self, store):
+        self.store = store
+
+    def submit(self, principal, service_id, request_key):
+        actor_role = role(principal, self.store.policy)
+        if not isinstance(request_key, str) or not REQUEST_KEY.fullmatch(request_key):
+            raise ValueError("올바른 요청 식별자가 필요합니다.")
+        with self.store.transaction() as db:
+            previous = db.execute("SELECT id, service_id FROM cpu_runs WHERE owner_uid=? AND request_key=?",
+                                  (principal.uid, request_key)).fetchone()
+            if previous:
+                if previous["service_id"] != service_id:
+                    raise ValueError("이미 다른 작업에 사용된 요청 식별자입니다.")
+                return previous["id"]
+            service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+            if not service or (service["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("서비스를 사용할 권한이 없습니다.")
+            if service["status"] != "approved":
+                raise ValueError("승인된 서비스가 아닙니다.")
+            spec = validate_spec(json.loads(service["spec"]), self.store.policy)
+            if spec["gpu"] or spec["mode"] != "job":
+                raise ValueError("CPU 일회성 작업만 요청할 수 있습니다.")
+            limits = self.store.policy["cpu_jobs"]
+            if spec["memory_mib"] > limits["max_total_memory_mib"]:
+                raise ValueError("작업의 메모리 요구량이 CPU 작업 한도를 넘습니다.")
+            queued = db.execute("SELECT count(*) FROM cpu_runs WHERE owner_uid=? AND status IN ('queued','blocked')", (principal.uid,)).fetchone()[0]
+            if queued >= limits["max_queued_per_member"]:
+                raise ValueError("대기 작업 수 제한에 도달했습니다.")
+            revisions = db.execute("SELECT id, spec FROM service_revisions WHERE service_id=? AND status='approved' ORDER BY id DESC", (service_id,)).fetchall()
+            revision = next((row for row in revisions if json.loads(row["spec"]) == spec), None)
+            if not revision:
+                raise ValueError("현재 승인된 버전을 확인할 수 없습니다.")
+            cursor = db.execute("""INSERT INTO cpu_runs(owner_uid, request_key, service_id, revision_id, spec,
+                                   memory_mib, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)""",
+                                (principal.uid, request_key, service_id, revision["id"],
+                                 json.dumps(spec, ensure_ascii=False, sort_keys=True), spec["memory_mib"], timestamp(utcnow())))
+            return cursor.lastrowid
+
+    def cancel(self, principal, run_id):
+        actor_role = role(principal, self.store.policy)
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM cpu_runs WHERE id=?", (run_id,)).fetchone()
+            if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("작업을 관리할 권한이 없습니다.")
+            if row["status"] not in {"queued", "blocked"}:
+                raise ValueError("실행 전 작업만 취소할 수 있습니다.")
+            db.execute("UPDATE cpu_runs SET status='cancelled', ended_at=?, reason='cancelled' WHERE id=?",
+                       (timestamp(utcnow()), run_id))
+
+    def reserve_next(self):
+        """Atomically reserve FIFO capacity; never start an obsolete service spec."""
+        limits = self.store.policy["cpu_jobs"]
+        with self.store.transaction() as db:
+            active = db.execute("""SELECT count(*), coalesce(sum(memory_mib), 0) FROM cpu_runs
+                                   WHERE status IN ('starting','running','recovery_required')""").fetchone()
+            if active[0] >= limits["max_active"] or db.execute(
+                    "SELECT 1 FROM cpu_runs WHERE status='recovery_required' LIMIT 1").fetchone():
+                return None
+            row = db.execute("SELECT * FROM cpu_runs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            if not row:
+                return None
+            service = db.execute("SELECT status, spec FROM services WHERE id=?", (row["service_id"],)).fetchone()
+            try:
+                spec = validate_spec(json.loads(row["spec"]), self.store.policy)
+            except (TypeError, ValueError):
+                db.execute("UPDATE cpu_runs SET status='blocked', reason='policy_changed' WHERE id=?", (row["id"],))
+                return None
+            if (not service or service["status"] != "approved" or json.loads(service["spec"]) != spec
+                    or spec["gpu"] or spec["mode"] != "job" or row["memory_mib"] != spec["memory_mib"]):
+                db.execute("UPDATE cpu_runs SET status='blocked', reason='approval_changed' WHERE id=?", (row["id"],))
+                return None
+            if spec["memory_mib"] > limits["max_total_memory_mib"]:
+                db.execute("UPDATE cpu_runs SET status='blocked', reason='memory_policy_changed' WHERE id=?", (row["id"],))
+                return None
+            if active[1] + spec["memory_mib"] > limits["max_total_memory_mib"]:
+                return None
+            db.execute("UPDATE cpu_runs SET status='starting' WHERE id=? AND status='queued'", (row["id"],))
+            return {"id": row["id"], "owner_uid": row["owner_uid"], "service_id": row["service_id"],
+                    "revision_id": row["revision_id"], "spec": spec}
+
+    def block_before_start(self, run_id, reason):
+        if reason not in {"identity_unverified", "preflight_failed", "approval_changed"}:
+            raise ValueError("invalid block reason")
+        with self.store.transaction() as db:
+            result = db.execute("UPDATE cpu_runs SET status='blocked', reason=? WHERE id=? AND status='starting'", (reason, run_id))
+            return result.rowcount == 1
+
+    def still_current(self, run_id):
+        with closing(self.store.connect()) as db:
+            row = db.execute("""SELECT r.status AS run_status, r.spec AS run_spec,
+                                       s.status AS service_status, s.spec AS service_spec
+                                FROM cpu_runs r JOIN services s ON s.id=r.service_id WHERE r.id=?""", (run_id,)).fetchone()
+        return bool(row and row["run_status"] == "starting" and row["service_status"] == "approved"
+                    and json.loads(row["run_spec"]) == json.loads(row["service_spec"]))
+
+    def mark_running(self, run_id, container_id, now=None):
+        if not isinstance(container_id, str) or not CONTAINER_ID.fullmatch(container_id):
+            raise ValueError("invalid container ID")
+        with self.store.transaction() as db:
+            result = db.execute("UPDATE cpu_runs SET status='running', container_id=?, started_at=? WHERE id=? AND status='starting'",
+                                (container_id, timestamp(now or utcnow()), run_id))
+            return result.rowcount == 1
+
+    def mark_exit(self, run_id, container_id, exit_code, now=None):
+        if (not isinstance(container_id, str) or not CONTAINER_ID.fullmatch(container_id)
+                or type(exit_code) is not int or not 0 <= exit_code <= 255):
+            raise ValueError("invalid container exit")
+        with self.store.transaction() as db:
+            result = db.execute("""UPDATE cpu_runs SET status=?, exit_code=?, ended_at=?, reason=?
+                                   WHERE id=? AND status='running' AND container_id=?""",
+                                ("completed" if exit_code == 0 else "failed", exit_code, timestamp(now or utcnow()),
+                                 "completed" if exit_code == 0 else "nonzero_exit", run_id, container_id))
+            return result.rowcount == 1
+
+    def require_recovery(self, run_id, reason):
+        if reason not in {"start_uncertain", "status_uncertain", "deadline_exceeded", "controller_restarted"}:
+            raise ValueError("invalid recovery reason")
+        with self.store.transaction() as db:
+            result = db.execute("""UPDATE cpu_runs SET status='recovery_required', reason=?
+                                   WHERE id=? AND status IN ('starting','running')""", (reason, run_id))
+            return result.rowcount == 1
+
+    def recover_after_restart(self):
+        with self.store.transaction() as db:
+            db.execute("""UPDATE cpu_runs SET status='recovery_required', reason='controller_restarted'
+                          WHERE status IN ('starting','running')""")
+
+    def active(self):
+        with closing(self.store.connect()) as db:
+            return [dict(row) for row in db.execute("SELECT * FROM cpu_runs WHERE status IN ('starting','running','recovery_required') ORDER BY id")]
+
+
+class CpuScheduler:
+    """State transitions against an injected runtime; no runtime is enabled here."""
+
+    def __init__(self, jobs, runtime):
+        self.jobs = jobs
+        self.runtime = runtime
+
+    def recover_after_restart(self):
+        with self.runtime.exclusive():
+            self.jobs.recover_after_restart()
+
+    def tick(self, now=None):
+        now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("scheduler time must be timezone-aware")
+        with self.runtime.exclusive():
+            for run in self.jobs.active():
+                if run["status"] == "starting":
+                    self.jobs.require_recovery(run["id"], "start_uncertain")
+                elif run["status"] == "running":
+                    self._observe(run, now)
+            run = self.jobs.reserve_next()
+            if not run:
+                return
+            try:
+                authorized = self.runtime.is_current_member(run["owner_uid"]) is True
+            except Exception:
+                authorized = False
+            if not authorized:
+                self.jobs.block_before_start(run["id"], "identity_unverified")
+                return
+            try:
+                # Preflight is read-only; it must not create or start a container.
+                ready = self.runtime.preflight(run) is True
+            except Exception:
+                ready = False
+            if not ready:
+                self.jobs.block_before_start(run["id"], "preflight_failed")
+                return
+            if not self.jobs.still_current(run["id"]):
+                self.jobs.block_before_start(run["id"], "approval_changed")
+                return
+            try:
+                container_id = self.runtime.start(run)
+                if not self.jobs.mark_running(run["id"], container_id, now):
+                    self.jobs.require_recovery(run["id"], "start_uncertain")
+            except Exception:
+                self.jobs.require_recovery(run["id"], "start_uncertain")
+
+    def _observe(self, run, now):
+        try:
+            result = self.runtime.observe(run)
+            if not isinstance(result, dict) or result.get("id") != run["container_id"]:
+                raise ValueError("unverified container")
+            if result.get("state") == "exited":
+                if not self.jobs.mark_exit(run["id"], result["id"], result.get("exit_code"), now):
+                    raise ValueError("unverified exit")
+            elif result.get("state") == "running":
+                started = datetime.fromisoformat(run["started_at"])
+                if started.tzinfo is None:
+                    raise ValueError("invalid start time")
+                if now >= started + timedelta(seconds=self.jobs.store.policy["cpu_jobs"]["max_runtime_seconds"]):
+                    self.jobs.require_recovery(run["id"], "deadline_exceeded")
+            else:
+                raise ValueError("unknown container state")
+        except Exception:
+            self.jobs.require_recovery(run["id"], "status_uncertain")
