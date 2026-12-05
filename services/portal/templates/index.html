@@ -1,16 +1,15 @@
 {% extends 'base.html' %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert %}
 {% set active_page = 'dashboard' %}
 {% block title %}대시보드{% endblock %}
 {% block page_name %}대시보드{% endblock %}
-{% block scripts %}<script src="/static/app.js" defer></script>{% endblock %}
 {% block content %}
-      <div class="page-heading"><div><h1>대시보드</h1><p>공유 컴퓨팅 자원과 플랫폼 상태를 확인하세요.</p></div><a class="nav-button" href="/services">서비스 보기</a></div>
-      {% set view = 'summary' %}{% include 'dashboard.html' %}
-      {% if nav_state(request).role %}
-      <section class="platform platform-panel" aria-labelledby="gpu-lease-heading">
-        <div class="section-heading"><h2 id="gpu-lease-heading">GPU 사용권과 대기열</h2><a href="/platform/queue">GPU 작업 큐 열기</a></div>
-        {% include 'gpu_queue_summary.html' %}
-      </section>
-      {% endif %}
-      <div class="section-links"><a href="/services">서비스 열기 →</a><a href="/platform/jobs">작업 이력 →</a></div>
+<div class="page-header"><div><h1>대시보드</h1><p>지금 GPU를 누가 쓰는지, 내 차례가 언제인지 먼저 확인하세요.</p></div><a class="btn btn-secondary" href="/services">{{ icon('grid') }}서비스 보기</a></div>
+{% if nav_state(request).role %}
+  {% include 'gpu_queue_summary.html' %}
+{% else %}
+  {% call alert('info') %}플랫폼 인증이 확인되면 GPU 사용권과 대기열이 여기에 표시됩니다.{% endcall %}
+{% endif %}
+<div class="section">{% set view = 'summary' %}{% include 'dashboard.html' %}</div>
 {% endblock %}

@@ -29,6 +29,70 @@ if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-
     MEMBER_DOMAIN = ""
 
 
+def humanize_minutes(value):
+    """90 -> 1시간 30분."""
+    if value is None:
+        return "확인 불가"
+    hours, minutes = divmod(max(0, int(value)), 60)
+    if hours and minutes:
+        return f"{hours}시간 {minutes}분"
+    return f"{hours}시간" if hours else f"{minutes}분"
+
+
+def humanize_mib(value, digits=0):
+    """1536 -> 1.5 GiB; smaller sizes stay in MiB."""
+    if value is None:
+        return "확인 불가"
+    if value >= 1024:
+        return f"{round(value / 1024, 1):g} GiB"
+    return f"{value:.{digits}f} MiB"
+
+
+def _instant(value):
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def lease_view(result, now=None):
+    """Presentation-only numbers for the lease card, its timeline and the header pill."""
+    view = {"minutes_remaining": None, "progress": None, "slots": [], "horizon": 0, "mine": [], "next": None}
+    if not result or not result.get("ok"):
+        return view
+    now = now or datetime.now(timezone.utc)
+    active, waiting = result.get("active"), result.get("waiting") or []
+    view["next"] = waiting[0] if waiting else None
+    view["mine"] = [(position, lease) for position, lease in enumerate(waiting, 1) if lease.get("own")]
+    blocks = []
+    if active:
+        expires, started = _instant(active.get("expires_at")), _instant(active.get("started_at"))
+        if result.get("available") and active.get("status") == "ready" and expires:
+            view["minutes_remaining"] = max(0, ceil((expires - now).total_seconds() / 60))
+            if started and expires > started:
+                view["progress"] = min(100, max(0, round((now - started) / (expires - started) * 100)))
+        length = view["minutes_remaining"] if view["minutes_remaining"] is not None else active.get("requested_minutes", 0)
+        blocks.append(("mine" if active.get("own") else "active", max(1, length), f"{active.get('service_name')} · 사용 중"))
+    for position, lease in enumerate(waiting, 1):
+        kind = "mine" if lease.get("own") else ("wait" if position % 2 else "wait alt")
+        blocks.append((kind, max(1, lease.get("requested_minutes", 0)),
+                       f"{position}번째 · {lease.get('service_name')} · {humanize_minutes(lease.get('requested_minutes'))}"))
+    # Show at least two hours so a short reservation does not look like a full day.
+    booked = sum(length for _, length, _ in blocks)
+    view["horizon"] = horizon = max(120, booked)
+    if booked < horizon:
+        blocks.append(("free", horizon - booked, "예약 없음"))
+    offset = 0
+    for kind, length, title in blocks:
+        x = round(offset * 1000 / horizon, 2)
+        width = min(max(round(length * 1000 / horizon, 2), 4), 1000 - x)
+        if width > 0:
+            view["slots"].append({"kind": kind, "x": x, "width": round(width, 2), "title": title})
+        offset += length
+    return view
+
+
 def nav_state(request):
     """Show privileged navigation only for a verified proxy assertion."""
     names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
@@ -45,6 +109,9 @@ def nav_state(request):
 def configure(app, controller_request, base, origin, embed_origins=(), display_name=lambda request: None):
     templates = Jinja2Templates(directory=base / "templates")
     templates.env.globals["nav_state"] = nav_state
+    templates.env.globals["viewer_name"] = display_name
+    templates.env.filters["minutes"] = humanize_minutes
+    templates.env.filters["mib"] = humanize_mib
 
     def identity(request):
         header_names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
@@ -97,6 +164,11 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             if not discord.get("ok"):
                 return HTMLResponse("Discord 연결 상태를 불러올 수 없습니다.", status_code=503)
             preferences = preference_result["preferences"]
+        if section == "admin":
+            try:
+                discord = await call(request, "platform-discord-status", {})
+            except (OSError, TimeoutError, ValueError):
+                discord = None
         if section == "jobs":
             if request.method == "GET" or request.query_params:
                 params = request.query_params
@@ -123,6 +195,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                 pass
         response = templates.TemplateResponse(request=request, name="platform.html", context={
             "services": result["services"], "role": result["role"], "truncated": result.get("truncated", False), "message": message,
+            "message_tone": "warning" if status >= 400 else "success", "lease_view": lease_view(gpu_queue),
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection,
             "section": section,
             "requested_gpu_service": request.query_params.get("service", "") if section == "queue" else "",
@@ -258,13 +331,10 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
         except (OSError, TimeoutError, ValueError):
             result = {}
-        minutes = None
-        active = result.get("active")
-        if active and result.get("available") and active["status"] == "ready" and active.get("expires_at"):
-            expiry = datetime.fromisoformat(active["expires_at"])
-            minutes = max(0, ceil((expiry - datetime.now(timezone.utc)).total_seconds() / 60))
-        return templates.TemplateResponse(request=request, name="gpu_queue_summary.html",
-            context={"queue_summary": result, "minutes_remaining": minutes})
+        view = lease_view(result)
+        compact = request.query_params.get("compact") == "1"
+        return templates.TemplateResponse(request=request, name="gpu_pill.html" if compact else "gpu_queue_summary.html",
+            context={"queue_summary": result, "lease_view": view})
 
     @app.get("/platform/queue", response_class=HTMLResponse)
     async def platform_queue(request: Request):

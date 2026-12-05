@@ -1,15 +1,17 @@
 {% extends 'base.html' %}
 {% from 'gpu_queue_labels.html' import lease_status %}
+{% from 'ui/icons.html' import icon %}
 {% set active_page = 'services' %}
 {% block title %}{{ catalog.name }}{% endblock %}
+{% block crumbs %}<a href="/services">서비스</a>{{ icon('chevron-right') }}{% endblock %}
 {% block page_name %}서비스 상세{% endblock %}
 {% block content %}
 <div class="platform">
-  <div class="page-heading"><div><h1>{{ catalog.name }}</h1><p>{{ catalog.description }}</p></div><a href="/services">← 서비스 목록</a></div>
-  <section class="platform-panel">
-    <h2>서비스 정보</h2>
-    <dl class="platform-summary">
-      <div><dt>소유자</dt><dd>{{ catalog.owner_uid }}</dd></div>
+  <div class="page-header"><div><h1>{{ catalog.name }}</h1><p>{{ catalog.description }}</p></div><a class="btn btn-secondary" href="/services">{{ icon('arrow-left') }}서비스 목록</a></div>
+  <section class="card card-body">
+    <div class="card-header"><h2 class="card-title">{{ icon('info') }}서비스 정보</h2></div>
+    <dl class="dl">
+      <div><dt>소유자</dt><dd class="break">{% set viewer = nav_state(request) %}{{ '나' if catalog.owner_uid == viewer.uid else (catalog.owner_uid if viewer.role == 'admin' else '다른 회원') }}</dd></div>
       <div><dt>실행 방식</dt><dd>{{ '일회성 작업' if catalog.mode == 'job' else '웹 / 대화형 서비스' }}</dd></div>
       <div><dt>자원</dt><dd>GPU</dd></div>
       <div><dt>GPU 사용권</dt><dd>{{ lease_status(catalog.lease_status) if catalog.lease_status else '활성 사용권 없음' }}</dd></div>
@@ -17,10 +19,10 @@
       <div><dt>접속 상태</dt><dd>{{ {'ready':'접속 가능' if catalog.url else '회원 서비스 도메인 설정 필요','lease_required':'접속 가능한 GPU 사용권 필요','unverified':'실행 상태 확인 불가','unavailable':'실행기가 비활성화되어 있거나 서비스가 연결되지 않음'}[catalog.access] }}</dd></div>
       {% endif %}
     </dl>
-    <div class="platform-actions">
-      {% if catalog.url %}<a class="nav-button" href="{{ catalog.url }}" rel="noopener noreferrer">서비스 열기</a>{% endif %}
-      {% if catalog.can_request_gpu %}<a class="nav-button" href="/platform/queue?service={{ catalog.id }}#gpu-request">GPU 사용권 요청</a>{% endif %}
-      {% if catalog.can_manage %}<a href="/platform">내 서비스 관리</a>{% endif %}
+    <div class="form-actions">
+      {% if catalog.url %}<a class="btn btn-primary" href="{{ catalog.url }}" rel="noopener noreferrer">{{ icon('external') }}서비스 열기</a>{% endif %}
+      {% if catalog.can_request_gpu %}<a class="btn btn-primary" href="/platform/queue?service={{ catalog.id }}#gpu-request">{{ icon('plus') }}GPU 사용권 요청</a>{% endif %}
+      {% if catalog.can_manage %}<a class="btn btn-secondary" href="/platform">내 서비스 관리</a>{% endif %}
     </div>
   </section>
 </div>

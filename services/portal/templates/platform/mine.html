@@ -1,0 +1,18 @@
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert, empty %}
+{% set visible_services = services|selectattr('owner_uid', 'equalto', viewer_uid)|list %}
+<section class="card card-body" aria-labelledby="mine-title">
+  <div class="card-header"><h2 id="mine-title" class="card-title">{{ icon('package') }}내 등록 요청</h2></div>
+  {% if truncated %}{% call alert('warning') %}표시할 수 있는 요청 수를 초과해 일부만 보여 줍니다. 운영자에게 문의하세요.{% endcall %}{% endif %}
+  {% if visible_services %}
+    <div class="list">{% for service in visible_services %}{% include 'platform/service_item.html' %}{% endfor %}</div>
+  {% else %}
+    {% call empty('package', '아직 등록 요청이 없습니다.', 'GPU가 필요한 Docker 컨테이너를 등록하면 승인 후 대기열에 예약할 수 있습니다.') %}<a class="btn btn-primary" href="/platform/new">{{ icon('plus') }}서비스 등록</a>{% endcall %}
+  {% endif %}
+</section>
+{% if image_downloads.downloads %}
+<section class="card card-body" aria-labelledby="downloads-title">
+  <div class="card-header"><h2 id="downloads-title" class="card-title">{{ icon('download') }}이미지 다운로드 이력</h2></div>
+  {% include 'platform/downloads.html' %}
+</section>
+{% endif %}

@@ -1,0 +1,75 @@
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert, help %}
+<ol class="steps" aria-label="등록 단계">
+  <li{% if not review %} aria-current="step"{% else %} class="is-done"{% endif %}>설정 입력</li>
+  <li{% if review %} aria-current="step"{% endif %}>내용 확인</li>
+  <li>운영진 승인</li>
+</ol>
+{% if review %}
+<section class="card card-body" aria-labelledby="review-title" data-reveal tabindex="-1">
+  <div class="card-header"><div><h2 id="review-title" class="card-title">{{ icon('check-circle') }}신청 내용을 확인해 주세요</h2><p class="card-desc">이 설정으로 관리자에게 승인 요청을 보냅니다.</p></div></div>
+  <dl class="dl">
+    <div><dt>서비스</dt><dd>{{ review.name }} <small class="muted">{{ review.id }}</small></dd></div>
+    <div><dt>이미지</dt><dd class="break">{{ review.image }}</dd></div>
+    <div><dt>실행 방식</dt><dd>{{ '웹 / 대화형 서비스' if review.mode == 'service' else '일회성 작업' }}</dd></div>
+    <div><dt>자원 제한</dt><dd>CPU {{ review.cpus }}개 · RAM {{ '%g'|format((review.memory_mib / 1024)|round(2)) }} GiB · 프로세스 {{ review.pids }}개</dd></div>
+    <div><dt>영구 저장소</dt><dd>운영진이 전용 저장소를 연결하면 <code>/data</code> 사용</dd></div>
+    {% if review.mode == 'service' %}
+    <div><dt>컨테이너 내부 포트</dt><dd>{{ review.port }}</dd></div>
+    <div><dt>예정 접속 주소</dt><dd class="break">{% if member_domain %}https://member-{{ review.id }}.{{ member_domain }}{% else %}회원 서비스 도메인 설정 필요{% endif %}</dd></div>
+    <div><dt>접근 범위</dt><dd>Authentik 인증 및 활성 GPU 사용권 소유자</dd></div>
+    {% endif %}
+    <div><dt>승인</dt><dd>관리자 승인 필요</dd></div>
+  </dl>
+  {% if review.mode == 'service' %}<p class="small muted">웹 접속은 승인 후 운영진이 실행 기능과 게이트웨이를 연결하고 서비스가 준비되면 가능합니다.</p>{% endif %}
+  {% call alert('warning') %}이미지 주소만으로 Ivy Bridge CPU나 V100 GPU 호환성을 확인할 수 없습니다.{% endcall %}
+  <form action="/platform/register" method="post" class="platform-form">
+    {% for key in ['id', 'name', 'description', 'image', 'mode', 'port', 'cpus', 'memory_mib', 'pids'] %}<input type="hidden" name="{{ key }}" value="{{ review[key] if review[key] is not none else '' }}">{% endfor %}
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{ icon('send') }}관리자에게 신청</button><button type="submit" class="btn btn-secondary" formaction="/platform/review" name="edit" value="yes">{{ icon('pencil') }}입력 수정</button></div>
+  </form>
+</section>
+{% else %}
+<section class="card card-body" aria-labelledby="register-title">
+  <div class="card-header"><div><h2 id="register-title" class="card-title">{{ icon('package') }}GPU 서비스 등록</h2><p class="card-desc">필수 항목만 입력해도 됩니다. 등록한 서비스는 GPU 사용권을 받은 시간에만 실행됩니다.</p></div></div>
+  <form action="/platform/review" method="post" class="platform-form">
+    {% if values.get('id') %}<input type="hidden" name="id" value="{{ values['id'] }}">{% endif %}
+    <div class="form-grid">
+      <label class="field"><span class="label">서비스 이름</span><input class="input" name="name" value="{{ values.get('name', '') }}" required maxlength="100" placeholder="예: 동아리 일정 도우미"></label>
+      <label class="field"><span class="label">설명</span><input class="input" name="description" value="{{ values.get('description', '') }}" maxlength="500" placeholder="어떤 서비스인지 간단하게 적어 주세요"></label>
+      <div class="field span-2">
+        <span class="label"><label for="register-image">Docker 이미지 주소 또는 ID</label>
+          {% call help('Docker 이미지 주소 도움말') %}허용된 레지스트리의 고정 태그와 SHA-256 다이제스트를 함께 입력하세요.{% if policy.images.allow_local %} 또는 서버에 이미 준비된 전체 sha256 이미지 ID를 입력하세요.{% endif %}{% endcall %}</span>
+        <input class="input" id="register-image" name="image" value="{{ values.get('image', '') }}" required maxlength="512" placeholder="ghcr.io/gnuvil/example:1.0@sha256:…">
+      </div>
+      {% if policy.images.allow_local %}
+      <div class="span-2 stack-sm">
+        <div class="row"><button class="btn btn-secondary btn-sm" type="button" id="load-local-images">{{ icon('download', 'icon-sm') }}로컬 이미지 ID 불러오기</button><button class="btn btn-secondary btn-sm" type="button" id="inspect-registration-image">{{ icon('search', 'icon-sm') }}로컬 이미지 정보 확인</button></div>
+        <p id="local-images-status" class="hint" role="status">목록은 ID만 표시합니다. 이미지의 안전성과 호환성은 별도로 확인해야 합니다.</p>
+        <label class="field" id="local-images-label" hidden><span class="label">로컬 이미지 ID 선택</span><select class="select" id="local-images-select"></select></label>
+        <p id="registration-image-status" class="hint" role="status"></p>
+        <label class="field" id="registration-image-ports" hidden><span class="label">이미지가 선언한 TCP 포트</span><select class="select"></select></label>
+      </div>
+      {% endif %}
+      <label class="field"><span class="label">실행 방식</span><select class="select" name="mode"><option value="service" {{ 'selected' if values.get('mode') == 'service' else '' }}>웹 / 대화형 서비스</option><option value="job" {{ 'selected' if values.get('mode') == 'job' else '' }}>일회성 작업</option></select></label>
+      <div class="field" data-service-only>
+        <span class="label"><label for="register-port">컨테이너 내부 포트</label>
+          {% call help('컨테이너 내부 포트 도움말') %}프로그램이 컨테이너 안에서 받는 포트입니다. 예: Gradio 7860, Streamlit 8501. 일회성 작업에는 필요하지 않습니다.{% endcall %}</span>
+        <input class="input" id="register-port" name="port" value="{{ values.get('port', '') }}" type="number" min="1" max="65535" placeholder="웹 서비스에 필요">
+      </div>
+    </div>
+    <details class="disclosure section" data-key="register-advanced"><summary>{{ icon('settings') }}고급 설정 (선택)</summary>
+      <div class="disclosure-body stack-sm">
+        <p class="hint">잘 모르겠다면 비워 두세요. 정책의 안전한 기본값이 적용됩니다. 환경변수와 저장소는 승인 뒤에 설정합니다.</p>
+        <div class="form-grid">
+          <label class="field"><span class="label">CPU 제한</span><input class="input" name="cpus" value="{{ values.get('cpus', '') }}" type="number" min="1" max="{{ policy.resources.max_cpus }}" placeholder="기본 {{ policy.resources.default_cpus }}개"></label>
+          <div class="field"><span class="label"><label for="register-memory">메모리 제한 (MiB)</label>
+              {% call help('메모리 제한 도움말') %}시스템 RAM의 최대 용량이며 GPU VRAM과 다릅니다. 1 GiB는 1024 MiB입니다. 잘 모르면 기본값을 사용하세요.{% endcall %}</span>
+            <input class="input" id="register-memory" name="memory_mib" value="{{ values.get('memory_mib', '') }}" type="number" min="64" max="{{ policy.resources.max_memory_mib }}" placeholder="기본 {{ policy.resources.default_memory_mib }} ({{ policy.resources.default_memory_mib|mib }})"></div>
+          <label class="field"><span class="label">프로세스 수 제한</span><input class="input" name="pids" value="{{ values.get('pids', '') }}" type="number" min="1" max="{{ policy.resources.max_pids }}" placeholder="기본 {{ policy.resources.default_pids }}개"></label>
+        </div>
+      </div>
+    </details>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">설정 확인하기{{ icon('arrow-right') }}</button></div>
+  </form>
+</section>
+{% endif %}

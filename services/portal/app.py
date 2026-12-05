@@ -19,7 +19,7 @@ from starlette.datastructures import MutableHeaders
 
 from service_config import load_yaml, validate_portal
 import platform_ui
-from platform_ui import configure as configure_platform, nav_state
+from platform_ui import configure as configure_platform, humanize_mib, humanize_minutes, nav_state
 from identity import extract_identity, read_identity_token
 
 BASE = Path(__file__).resolve().parent
@@ -42,6 +42,9 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*SETTINGS["allowed_host
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
 templates.env.globals["nav_state"] = nav_state
+templates.env.globals["viewer_name"] = lambda request: (trusted_identity(request.headers) or {}).get("name")
+templates.env.filters["minutes"] = humanize_minutes
+templates.env.filters["mib"] = humanize_mib
 
 
 def trusted_identity(headers):
@@ -117,8 +120,11 @@ class SecurityMiddleware:
 
         async def secure_send(message):
             if message["type"] == "http.response.start":
+                # Versioned font files hold no member data; everything else stays uncached.
+                font = (not denied and message["status"] == 200
+                        and request.url.path.startswith("/static/fonts/"))
                 MutableHeaders(scope=message).update({
-                    "Cache-Control": "no-store",
+                    "Cache-Control": "private, max-age=31536000, immutable" if font else "no-store",
                     "X-Content-Type-Options": "nosniff",
                     "Referrer-Policy": "no-referrer" if request.url.path == "/platform/discord/callback" else "same-origin",
                     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
@@ -148,7 +154,7 @@ def usage_percent(used, total=100):
     return None
 
 
-def render(request, template, data, *, message=None, catalog=None):
+def render(request, template, data, *, message=None, catalog=None, queue=None):
     csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
     collected_at = data.get("collected_at")
     collected_time = None
@@ -189,7 +195,7 @@ def render(request, template, data, *, message=None, catalog=None):
         "collected_time": collected_time, "usage": usage, "identity": trusted_identity(request.headers),
         "view": request.query_params.get("view", "all") if request.query_params.get("view", "all") in {"summary", "services", "all"} else "all",
         "focus_service": (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) if (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) in SETTINGS["services"] else None,
-        "catalog": catalog,
+        "catalog": catalog, "queue": queue,
     })
     if EMBED_ORIGINS:
         response.set_cookie(COOKIE, csrf, httponly=True, secure=True, samesite="none", path="/")
@@ -225,16 +231,33 @@ async def member_catalog(request, service_id=None):
         return {"ok": False}
 
 
+async def viewer_queue(request):
+    """The viewer's view of the lease queue, so cards can offer access only to the holder.
+
+    Display only: the gateway and Controller enforce access. Unknown means no access link.
+    """
+    if not nav_state(request)["role"]:
+        return None
+    assertion = {"uid": request.headers["x-authentik-uid"], "groups": request.headers["x-authentik-groups"],
+                 "token": request.headers["x-platform-identity-token"]}
+    try:
+        result = await controller_request({"action": "platform-gpu-queue", "identity": assertion, "data": {}})
+    except (OSError, TimeoutError, ValueError):
+        return None
+    return result if result.get("ok") else None
+
+
 @app.get("/services", response_class=HTMLResponse)
 async def service_list(request: Request):
-    return render(request, "services.html", await snapshot(), catalog=await member_catalog(request))
+    return render(request, "services.html", await snapshot(), catalog=await member_catalog(request),
+                  queue=await viewer_queue(request))
 
 
 @app.get("/services/{service}", response_class=HTMLResponse)
 async def service_detail(request: Request, service: str):
     if service not in SETTINGS["services"]:
         return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
-    return render(request, "service_detail.html", await snapshot())
+    return render(request, "service_detail.html", await snapshot(), queue=await viewer_queue(request))
 
 
 @app.get("/services/member/{service_id}", response_class=HTMLResponse)
@@ -254,7 +277,8 @@ async def member_service_detail(request: Request, service_id: str):
 
 @app.get("/status", response_class=HTMLResponse)
 async def status(request: Request):
-    return render(request, "dashboard.html", await snapshot())
+    queue = None if request.query_params.get("view") == "summary" else await viewer_queue(request)
+    return render(request, "dashboard.html", await snapshot(), queue=queue)
 
 
 @app.get("/gpu-history")

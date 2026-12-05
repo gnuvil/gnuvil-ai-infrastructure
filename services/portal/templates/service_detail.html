@@ -1,9 +1,10 @@
 {% extends 'base.html' %}
+{% from 'ui/icons.html' import icon %}
 {% set active_page = 'services' %}
 {% block title %}서비스 상세{% endblock %}
+{% block crumbs %}<a href="/services">서비스</a>{{ icon('chevron-right') }}{% endblock %}
 {% block page_name %}서비스 상세{% endblock %}
-{% block scripts %}<script src="/static/app.js" defer></script>{% endblock %}
 {% block content %}
-<div class="page-heading"><div><h1>서비스 상세</h1><p>현재 상태와 안전한 제어 가능 여부를 확인합니다.</p></div><a href="/services">← 서비스 목록</a></div>
+<div class="page-header"><div><h1>서비스 상세</h1><p>현재 상태를 확인하고 GPU 사용권을 신청합니다.</p></div><a class="btn btn-secondary" href="/services">{{ icon('arrow-left') }}서비스 목록</a></div>
 {% set view = 'services' %}{% include 'dashboard.html' %}
 {% endblock %}
