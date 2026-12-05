@@ -37,6 +37,31 @@ class OutboxTests(ButtonTests):
         with self.store.connect() as db:
             self.assertIsNotNone(db.execute('SELECT delivered_at FROM discord_outbox').fetchone()[0])
 
+    def test_expiry_reminders_are_sent_once_with_controls(self):
+        self.prepare()
+        self.assertTrue(self.outbox.deliver_one(self.now))
+        for elapsed, remaining in ((30, 30), (50, 10), (59, 1)):
+            with self.subTest(remaining=remaining):
+                now = self.now + timedelta(minutes=elapsed)
+                self.assertTrue(self.outbox.deliver_one(now))
+                self.assertIn(f"{remaining}분 이내", self.client.send_dm.call_args.args[1])
+                self.assertEqual(len(self.client.send_dm.call_args.kwargs["buttons"]), 2)
+                self.assertFalse(self.outbox.deliver_one(now))
+
+    def test_reminder_retry_is_skipped_after_lease_extension(self):
+        self.prepare()
+        self.assertTrue(self.outbox.deliver_one(self.now))
+        self.client.send_dm.side_effect = DeliveryError()
+        warning_time = self.now + timedelta(minutes=30)
+        self.assertTrue(self.outbox.deliver_one(warning_time))
+        self.store.extend(self.store_principal(), self.lease, now=warning_time)
+        self.client.send_dm.reset_mock(side_effect=True)
+        self.assertTrue(self.outbox.deliver_one(warning_time + timedelta(seconds=31)))
+        self.client.send_dm.assert_not_called()
+        with self.store.connect() as db:
+            row = db.execute("SELECT last_error FROM discord_outbox WHERE event='expiring'").fetchone()
+            self.assertEqual(row["last_error"], "stale")
+
     def test_test_message_needs_link_but_not_optional_preferences(self):
         with self.store.transaction() as db:
             db.execute("INSERT INTO discord_outbox(owner_uid,category,object_id,event) VALUES (?, 'test', 0, 'test')", (self.store_principal().uid,))

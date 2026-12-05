@@ -180,7 +180,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -427,6 +427,15 @@ class Store:
                     requested_at TEXT NOT NULL, finished_at TEXT
                 )""")
                 db.execute("PRAGMA user_version=20")
+                version = 20
+            if version == 20:
+                db.execute("""CREATE TABLE IF NOT EXISTS discord_lease_reminders (
+                    lease_id INTEGER NOT NULL REFERENCES leases(id), expires_at TEXT NOT NULL,
+                    threshold INTEGER NOT NULL CHECK(threshold IN (30, 10, 1)),
+                    outbox_id INTEGER NOT NULL UNIQUE REFERENCES discord_outbox(id),
+                    PRIMARY KEY(lease_id, expires_at, threshold)
+                )""")
+                db.execute("PRAGMA user_version=21")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
