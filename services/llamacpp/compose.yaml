@@ -2,7 +2,7 @@
 services:
   llamacpp:
     platform: linux/amd64
-    image: gnuvil-ai/llamacpp:0a06981-cu129-ui2
+    image: gnuvil-ai/llamacpp:0a06981-cu129-ui3
     build:
       context: .
       args:
