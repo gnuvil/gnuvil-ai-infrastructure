@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 
 from discord_bot_client import DeliveryError
+from platform_discord import notice_text
 from platform_discord_control import ButtonRefused
 from platform_state import timestamp, utcnow
 
@@ -72,17 +73,7 @@ class Outbox:
                 db.execute("UPDATE discord_outbox SET delivered_at=?, last_error=? WHERE id=? AND delivered_at IS NULL",
                            (timestamp(now), "stale" if stale else "disabled", row["id"]))
             return True
-        names = {'queued': 'GPU 사용권 요청이 대기열에 등록되었습니다', 'starting': 'GPU 작업을 시작합니다',
-                 'blocked': 'GPU 작업이 차단되었습니다', 'recovery_required': 'GPU 작업 상태를 확인할 수 없어 운영진 확인이 필요합니다',
-                 'ready': 'GPU 사용권이 준비되었습니다', 'extended': 'GPU 사용권이 연장되었습니다', 'expired': 'GPU 사용권 시간이 만료되었습니다',
-                 'test': 'Gnuvil AI Lab 테스트 알림입니다', 'running': 'CPU 작업이 시작되었습니다', 'completed': '작업이 완료되었습니다', 'failed': '작업이 실패했습니다',
-                 'registration_approved': '서비스 등록이 승인되었습니다',
-                 'registration_rejected': '서비스 등록이 거부되었습니다',
-                 'revision_approved': '서비스 변경이 승인되었습니다',
-                 'revision_rejected': '서비스 변경이 거부되었습니다',
-                 'deletion_approved': '서비스 삭제 요청이 승인되었습니다',
-                 'deletion_rejected': '서비스 삭제 요청이 거부되었습니다'}
-        content = (f"GPU 사용권이 {row['threshold']}분 이내에 만료됩니다" if is_reminder else names[row["event"]])
+        content = notice_text(row["event"], row["threshold"])
         if row["category"] != "test":
             content += f" (번호 {row['object_id']})"
         buttons = []

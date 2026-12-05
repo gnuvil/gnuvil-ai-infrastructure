@@ -9,7 +9,7 @@ from platform_compose import PreviewUnavailable, preview_cpu_job, preview_cpu_we
 from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
 from platform_state import DeletionBlocked, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
-from platform_discord import DiscordLinks, DiscordUnavailable
+from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
 
@@ -91,15 +91,15 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         with closing(store.connect()) as db:
             test = db.execute("""SELECT created_at, delivered_at, last_error FROM discord_outbox
                                  WHERE owner_uid=? AND category='test' ORDER BY id DESC LIMIT 1""", (principal.uid,)).fetchone()
-        test_status = None
-        if test:
-            test_status = {"requested_at": test["created_at"],
-                           "status": "failed" if test["last_error"] == "delivery_abandoned" else
-                                     "cancelled" if test["last_error"] == "disabled" else
-                                     "sent" if test["delivered_at"] else
-                                     "retrying" if test["last_error"] else "pending"}
+            notices = db.execute("""SELECT o.event, o.object_id, o.created_at, o.delivered_at, o.last_error, r.threshold
+                                    FROM discord_outbox o LEFT JOIN discord_lease_reminders r ON r.outbox_id=o.id
+                                    WHERE o.owner_uid=? AND o.category IN ('cpu','lease','service')
+                                    ORDER BY o.id DESC LIMIT 10""", (principal.uid,)).fetchall()
+        test_status = {"requested_at": test["created_at"], "status": delivery_status(test)} if test else None
+        notifications = [{"title": notice_text(item["event"], item["threshold"]), "object_id": item["object_id"],
+                          "requested_at": item["created_at"], "status": delivery_status(item)} for item in notices]
         return {"ok": True, "configured": discord_oauth is not None, "link": DiscordLinks(store, discord_oauth).status(principal),
-                "test_notification": test_status}
+                "test_notification": test_status, "notifications": notifications}
     if action == "platform-discord-begin" and data == {}:
         return {"ok": True, **DiscordLinks(store, discord_oauth).begin(principal)}
     if action == "platform-discord-finish" and set(data) == {"state", "browser", "code", "issuer"}:

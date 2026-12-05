@@ -106,6 +106,27 @@ class PlatformWebTests(unittest.TestCase):
         other = self.client.get("/platform/settings", headers={**self.headers, "X-Authentik-Uid": "other"})
         self.assertNotIn("최근 테스트 알림", other.text)
 
+    def test_discord_notification_history_is_private_and_bounded(self):
+        store = self.dispatcher._get_store()
+        with store.transaction() as db:
+            db.executemany("""INSERT INTO discord_outbox(owner_uid,category,object_id,event,delivered_at,last_error)
+                              VALUES ('member','lease',?,'ready',?,?)""",
+                           [(number, None, None) for number in range(1000, 1011)] +
+                           [(1011, "2026-01-01T00:00:00Z", "delivery_abandoned")])
+        member = self.client.get("/platform/settings", headers=self.headers)
+        self.assertIn("최근 Discord 알림", member.text)
+        self.assertEqual(member.text.count("GPU 사용권이 준비되었습니다"), 10)
+        self.assertIn("번호 1011", member.text)
+        self.assertIn("발송 실패", member.text)
+        self.assertIn("발송 대기", member.text)
+        self.assertNotIn("delivery_abandoned", member.text)
+        self.assertNotIn("번호 1001", member.text)
+
+        admin = self.client.get("/platform/settings", headers={
+            **self.headers, "X-Authentik-Uid": "operator", "X-Authentik-Groups": "gnuvil-admins",
+        })
+        self.assertNotIn("번호 1011", admin.text)
+
     def test_discord_link_through_bound_browser_and_unlink(self):
         from urllib.parse import parse_qs, urlsplit
         from test_platform_discord import FakeOAuth

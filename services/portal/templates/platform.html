@@ -56,9 +56,20 @@
         <label><input type="checkbox" name="service_events" value="yes" {{ 'checked' if notification_preferences.service_events else '' }}> 서비스 등록·변경·삭제 검토 결과</label>
         <div class="platform-actions"><button type="submit">설정 저장</button></div>
       </form>
-      {% if discord.test_notification %}<p>최근 테스트 알림 · {{ {'failed':'발송 실패','cancelled':'취소됨','sent':'전송됨','retrying':'재시도 대기','pending':'발송 대기'}[discord.test_notification.status] }} · <time data-local-time datetime="{{ discord.test_notification.requested_at }}">{{ discord.test_notification.requested_at }}</time></p>{% endif %}
+      {% set delivery_labels = {'failed':'발송 실패','cancelled':'취소됨','sent':'전송됨','retrying':'재시도 대기','pending':'발송 대기'} %}
+      {% if discord.test_notification %}<p>최근 테스트 알림 · {{ delivery_labels[discord.test_notification.status] }} · <time data-local-time datetime="{{ discord.test_notification.requested_at }}">{{ discord.test_notification.requested_at }}</time></p>{% endif %}
       {% if discord.link %}<form action="/platform/notification-test" method="post" class="platform-actions"><input type="hidden" name="request" value="1"><button class="secondary" type="submit">테스트 알림 요청</button></form>{% endif %}
-    </section>{% endif %}
+    </section>
+    <section class="platform-panel">
+      <h2>최근 Discord 알림</h2>
+      {% for item in discord.notifications %}
+      <article class="platform-service">
+        <div><strong>{{ item.title }}</strong> <small>번호 {{ item.object_id }}</small></div>
+        <p>{{ delivery_labels[item.status] }} · <time data-local-time datetime="{{ item.requested_at }}">{{ item.requested_at }}</time></p>
+      </article>
+      {% else %}<p>표시할 작업·사용권·서비스 알림이 없습니다.</p>{% endfor %}
+    </section>
+    {% endif %}
     {% if logs %}<section class="platform-panel" aria-labelledby="logs-title"><h2 id="logs-title">CPU 작업 #{{ logs.run_id }} 로그</h2><p>최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p><pre class="compose-preview"><code>{{ logs.logs }}</code></pre></section>{% endif %}
     {% if gpu_logs %}<section class="platform-panel" aria-labelledby="gpu-logs-title"><h2 id="gpu-logs-title">GPU 작업 #{{ gpu_logs.lease_id }} 로그</h2><p>최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p><pre class="compose-preview"><code>{{ gpu_logs.logs }}</code></pre></section>{% endif %}
     {% if execution_preview %}<section class="platform-panel" aria-labelledby="preview-title"><h2 id="preview-title">{{ 'CPU 웹 서비스' if execution_preview.kind == 'web' else 'CPU 작업' }} 실행 구성 미리보기</h2>

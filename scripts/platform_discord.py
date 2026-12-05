@@ -1,4 +1,4 @@
-"""Discord OAuth account linking. No bot, token persistence, or user control."""
+"""Discord account linking and notification status labels."""
 from contextlib import closing
 from datetime import timedelta
 import base64
@@ -16,6 +16,44 @@ from platform_state import role, timestamp, utcnow
 TOKEN = re.compile(r"[A-Za-z0-9_-]{40,128}\Z")
 SNOWFLAKE = re.compile(r"[1-9][0-9]{5,24}\Z")
 CODE = re.compile(r"[A-Za-z0-9_-]{1,512}\Z")
+
+
+NOTICE_TEXT = {
+    "queued": "GPU 사용권 요청이 대기열에 등록되었습니다",
+    "starting": "GPU 작업을 시작합니다",
+    "blocked": "GPU 작업이 차단되었습니다",
+    "recovery_required": "GPU 작업 상태를 확인할 수 없어 운영진 확인이 필요합니다",
+    "ready": "GPU 사용권이 준비되었습니다",
+    "extended": "GPU 사용권이 연장되었습니다",
+    "expired": "GPU 사용권 시간이 만료되었습니다",
+    "test": "Gnuvil AI Lab 테스트 알림입니다",
+    "running": "CPU 작업이 시작되었습니다",
+    "completed": "작업이 완료되었습니다",
+    "failed": "작업이 실패했습니다",
+    "registration_approved": "서비스 등록이 승인되었습니다",
+    "registration_rejected": "서비스 등록이 거부되었습니다",
+    "revision_approved": "서비스 변경이 승인되었습니다",
+    "revision_rejected": "서비스 변경이 거부되었습니다",
+    "deletion_approved": "서비스 삭제 요청이 승인되었습니다",
+    "deletion_rejected": "서비스 삭제 요청이 거부되었습니다",
+}
+
+
+def notice_text(event, threshold=None):
+    if event == "expiring" and threshold in (30, 10, 1):
+        return f"GPU 사용권이 {threshold}분 이내에 만료됩니다"
+    return NOTICE_TEXT.get(event, "GPU 사용권 만료 예정" if event == "expiring" else "Discord 알림")
+
+
+def delivery_status(row):
+    error = row["last_error"]
+    if error == "delivery_abandoned":
+        return "failed"
+    if error in {"disabled", "stale"}:
+        return "cancelled"
+    if row["delivered_at"]:
+        return "sent"
+    return "retrying" if error else "pending"
 
 
 def digest(value):
