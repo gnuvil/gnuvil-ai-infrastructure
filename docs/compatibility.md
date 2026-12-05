@@ -42,8 +42,8 @@ llama.cpp 라우터는 같은 고정 커밋에 저장소의 `router-safety.py`�
 
 ## llama.cpp 업데이트 후보 (2026-12-05)
 
-작업 시점 upstream master `0a069810e605f3d5486bfea489164dba46647614`를 새 이미지 `gnuvil-ai/llamacpp:0a06981-cu129-ui2`에 고정한다. CUDA 12.9.1 다이제스트, SM70, AVX/F16C 활성화, AVX2·AVX-512·FMA·BMI2 비활성화를 유지한다. 라우터 안전 패치를 스케줄러·모니터로 분리된 새 구조에 맞춰 재작성했다. 패치 대상 문자열은 해당 upstream 소스와 대조했으나 실제 프로세스·동시성 검증은 필요하다.
+작업 시점 upstream master `0a069810e605f3d5486bfea489164dba46647614`를 새 이미지 `gnuvil-ai/llamacpp:0a06981-cu129-ui3`에 고정한다. CUDA 12.9.1 다이제스트, SM70, AVX/F16C 활성화, AVX2·AVX-512·FMA·BMI2 비활성화를 유지한다. 라우터 안전 패치를 스케줄러·모니터로 분리된 새 구조에 맞춰 재작성했다. 패치 대상 문자열은 해당 upstream 소스와 대조했으나 실제 프로세스·동시성 검증은 필요하다.
 
-Web UI는 같은 커밋과 npm 잠금 파일로 직접 빌드한다. 빌드 전용 Node 24.23.0 bookworm-slim amd64 다이제스트 `sha256:8e12e31d005d7c14673383bdc64449a483168ec397230792c493fce5c28013e8`를 고정한다. 생성된 UI 에셋의 체크섬을 후속 단계에서 확인한다. 이는 공급자의 사전 빌드 에셋에 대한 독립적 서명 검증이 아니라 빌드 결과의 전달 검증이다. Ivy Bridge에서 Node 및 npm 네이티브 의존성의 실제 호환성은 확인해야 한다.
+Web UI 직접 빌드(`ui2`)는 대상 VM에서 SIGILL(132)로 실패했다. 고정 소스의 Vite 8.3.6은 Rolldown 1.2.18을 사용하며, BMI2/AVX2 미지원 CPU에서 알려진 SIGILL과 일치한다(정확한 실패 명령어는 디스어셈블리로 확인하지 않았다). `ui3`는 공식 `b13004` 릴리스의 정적 UI 아카이브를 SHA-256 `9220957100e08cf232b522584c19c02dd552574ed1cad8c6cff1b0526cb4822b`로 검증하여 임베드한다. 릴리스 커밋 `a105b19`와 `0a06981` 사이에는 `src/models/qwen4exp.cpp`만 변경되었다. Node/npm을 VM에서 실행하지 않으며 새 이미지의 실제 빌드 및 UI 동작은 아직 확인하지 않았다.
 
 Qwen4 Lazy Loading, 동적 Expert Cache 및 128K 프리셋은 후보 설정이다. 최신 이미지 CUDA 빌드, 실제 VRAM/RAM 사용량, 기존 모델과 Qwen4 추론, 인증 브라우저 UI, MTP·Vision, GPU 서비스 전환은 미검증이다. 이전 이미지와 설정을 보존한다.
