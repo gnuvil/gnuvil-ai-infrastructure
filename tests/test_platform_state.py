@@ -43,6 +43,9 @@ class PlatformStateTests(unittest.TestCase):
     def test_notification_preferences_survive_reopen_and_v8_migration(self):
         self.approved()
         with self.store.transaction() as db:
+            db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
+            db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
+            db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute("DROP TABLE notification_preferences")
             db.execute("DROP TABLE discord_oauth_states")
             db.execute("DROP TABLE discord_links")
@@ -50,6 +53,9 @@ class PlatformStateTests(unittest.TestCase):
             db.execute("DROP TABLE gpu_compatibility_checks")
             db.execute("DROP TABLE gpu_lease_recovery_events")
             db.execute("DROP TABLE gpu_lease_workloads")
+            db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
+            db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
+            db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute("PRAGMA user_version=8")
         store = Store(self.store.path, POLICY)
         initial = store.notification_preferences(MEMBER)
@@ -190,7 +196,7 @@ class PlatformStateTests(unittest.TestCase):
             stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
         self.assertEqual(len(stores), 4)
         with self.store.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 14)
 
     def test_unknown_database_version_rejected(self):
         with self.store.connect() as db:

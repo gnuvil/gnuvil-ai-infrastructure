@@ -180,7 +180,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -341,6 +341,33 @@ class Store:
                     container_id TEXT NOT NULL, exit_code INTEGER NOT NULL
                 )""")
                 db.execute("PRAGMA user_version=13")
+                version = 13
+            if version == 13:
+                db.execute("""CREATE TABLE discord_outbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, owner_uid TEXT NOT NULL,
+                    category TEXT NOT NULL, object_id INTEGER NOT NULL, event TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    attempts INTEGER NOT NULL DEFAULT 0, next_attempt TEXT,
+                    delivered_at TEXT, last_error TEXT
+                )""")
+                db.execute("""CREATE TRIGGER discord_lease_event AFTER UPDATE OF status ON leases
+                    WHEN OLD.status != NEW.status AND NEW.status IN ('ready','completed','failed','draining')
+                    BEGIN
+                        INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+                        SELECT NEW.owner_uid, 'lease', NEW.id, CASE WHEN NEW.status='draining' AND NEW.reason='lease expired' THEN 'expired' ELSE NEW.status END
+                        WHERE (NEW.status != 'draining' OR NEW.reason='lease expired')
+                          AND EXISTS (SELECT 1 FROM notification_preferences p JOIN discord_links d ON d.owner_uid=p.owner_uid
+                                      WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1);
+                    END""")
+                db.execute("""CREATE TRIGGER discord_cpu_event AFTER UPDATE OF status ON cpu_runs
+                    WHEN OLD.status != NEW.status AND NEW.status IN ('running','completed','failed')
+                    BEGIN
+                        INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+                        SELECT NEW.owner_uid, 'cpu', NEW.id, NEW.status
+                        WHERE EXISTS (SELECT 1 FROM notification_preferences p JOIN discord_links d ON d.owner_uid=p.owner_uid
+                                      WHERE p.owner_uid=NEW.owner_uid AND p.job_events=1);
+                    END""")
+                db.execute("PRAGMA user_version=14")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)

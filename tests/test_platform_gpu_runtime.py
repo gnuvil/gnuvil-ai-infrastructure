@@ -210,8 +210,14 @@ class GpuRuntimeTests(unittest.TestCase):
     def test_v12_migration_does_not_invent_workload_identity(self):
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='starting' WHERE id=?", (self.lease,))
+            db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
+            db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
+            db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE gpu_lease_recovery_events')
             db.execute('DROP TABLE gpu_lease_workloads')
+            db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
+            db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
+            db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('PRAGMA user_version=12')
         reopened = Store(self.store.path, POLICY)
         scheduler = Scheduler(reopened, self.runtime)
