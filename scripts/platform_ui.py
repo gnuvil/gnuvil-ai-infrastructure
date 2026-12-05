@@ -234,6 +234,19 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return JSONResponse({"ok": False, "message": "이미지 정보를 불러올 수 없습니다."}, status_code=503, headers=headers)
         return JSONResponse(result, status_code=200 if result.get("ok") else 400, headers=headers)
 
+    @app.get("/platform/storage/{service_id}", response_class=HTMLResponse)
+    async def platform_storage_status(request: Request, service_id: str):
+        try:
+            result = await call(request, "platform-storage-status", {"id": service_id})
+        except PermissionError:
+            return HTMLResponse("서비스 저장소를 조회할 권한이 없습니다.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            result = {}
+        if not result.get("ok"):
+            return HTMLResponse("서비스 저장소를 불러올 수 없습니다.", status_code=403 if result.get("code") == "forbidden" else 503)
+        return templates.TemplateResponse(request=request, name="member_storage.html",
+            context={"storage": result, "back_url": "/platform/admin" if nav_state(request)["role"] == "admin" else "/platform"})
+
     @app.get("/platform/jobs", response_class=HTMLResponse)
     async def platform_jobs(request: Request):
         return await page(request, section="jobs")

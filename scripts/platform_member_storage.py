@@ -22,6 +22,21 @@ class MemberStorage:
                 "bind": {"create_host_path": False, "propagation": "rprivate"}}
 
     def source(self, service_id):
+        volume = self._verified_volume(service_id)
+        return volume[0] if volume else None
+
+    def usage(self, service_id):
+        volume = self._verified_volume(service_id)
+        if volume is None:
+            return None
+        _, fs = volume
+        if not 0 <= fs.f_bavail <= fs.f_bfree <= fs.f_blocks:
+            raise RuntimeRefused("storage usage not verified")
+        return {"limit_mib": self.limits[service_id], "capacity_bytes": fs.f_blocks * fs.f_frsize,
+                "used_bytes": (fs.f_blocks - fs.f_bfree) * fs.f_frsize,
+                "available_bytes": fs.f_bavail * fs.f_frsize}
+
+    def _verified_volume(self, service_id):
         if service_id not in self.limits:
             return None
         mount = self.root / service_id
@@ -52,7 +67,7 @@ class MemberStorage:
         capacity = fs.f_blocks * fs.f_frsize
         if not 0 < capacity <= self.limits[service_id] * 1048576:
             raise RuntimeRefused("storage exceeds approved capacity")
-        return str(data)
+        return str(data), fs
 
     @staticmethod
     def isolate_for_validation(obj, source):
@@ -84,7 +99,10 @@ def configured_member_storage(policy):
     from platform_identity_lookup import read_api_token
     from service_config import UniqueKeyLoader
 
-    limits = yaml.load(read_api_token(Path("/etc/gnuvil-ai/member-storage.yaml")), Loader=UniqueKeyLoader)
+    try:
+        limits = yaml.load(read_api_token(Path("/etc/gnuvil-ai/member-storage.yaml")), Loader=UniqueKeyLoader)
+    except yaml.YAMLError as exc:
+        raise ValueError("invalid member storage policy") from exc
     data_root = Path(os.environ.get("GNUVIL_DATA_ROOT", "/srv/ai-data"))
     execution = policy["execution_preview"]
     return MemberStorage(data_root / "member-services", limits, execution["uid"], execution["gid"])

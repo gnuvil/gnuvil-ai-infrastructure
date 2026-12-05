@@ -36,6 +36,27 @@ class PlatformWebTests(unittest.TestCase):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
 
+    def test_storage_status_checks_service_ownership_before_access(self):
+        from test_platform_state import ADMIN, MEMBER, SPEC
+        store = self.dispatcher._get_store()
+        store.register(MEMBER, SPEC)
+        store.decide(ADMIN, SPEC["id"], True)
+        path = f"/platform/storage/{SPEC['id']}"
+        with patch("platform_member_storage.configured_member_storage") as configure:
+            other = {**self.headers, "X-Authentik-Uid": "other"}
+            self.assertEqual(self.client.get(path, headers=other).status_code, 403)
+            configure.assert_not_called()
+            configure.return_value.usage.return_value = {
+                "limit_mib": 128, "capacity_bytes": 128 * 1048576,
+                "used_bytes": 80 * 1048576, "available_bytes": 32 * 1048576,
+            }
+            owner = self.client.get(path, headers={**self.headers, "X-Authentik-Uid": MEMBER.uid})
+            self.assertEqual(owner.status_code, 200)
+            self.assertIn("영구 저장소", owner.text)
+            self.assertIn("32.0 MiB", owner.text)
+            self.assertNotIn("/srv/ai-data", owner.text)
+            configure.return_value.usage.assert_called_once_with(SPEC["id"])
+
     def test_gateway_requires_both_proxy_secret_and_member_assertion(self):
         from unittest.mock import Mock
         runtime = Mock()

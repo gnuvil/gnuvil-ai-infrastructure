@@ -23,9 +23,14 @@ class MemberStorageTests(unittest.TestCase):
         with patch.object(Path, "resolve", lambda path: path), \
              patch.object(Path, "lstat", lambda path: private if path == data else protected), \
              patch.object(Path, "read_text", return_value=line) as mounts, \
-             patch("platform_member_storage.os.statvfs", return_value=SimpleNamespace(f_blocks=128, f_frsize=1048576)) as fs:
+             patch("platform_member_storage.os.statvfs", return_value=SimpleNamespace(f_blocks=128, f_frsize=1048576, f_bfree=48, f_bavail=32)) as fs:
             self.assertIsNone(storage.source("another-app"))
             self.assertEqual(storage.source("member-app"), str(data))
+            self.assertEqual(storage.usage("member-app"), {
+                "limit_mib": 128, "capacity_bytes": 128 * 1048576,
+                "used_bytes": 80 * 1048576, "available_bytes": 32 * 1048576,
+            })
+            self.assertIsNone(storage.usage("another-app"))
             fs.return_value.f_blocks += 1
             with self.assertRaises(RuntimeRefused):
                 storage.source("member-app")

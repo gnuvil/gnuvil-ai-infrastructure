@@ -194,6 +194,7 @@
       <article class="platform-service"><div class="platform-service-detail">
         <strong>{{ service.spec.name }}</strong><p>{{ service.spec.description }}</p>
         <small>{{ service.id }} · {{ {'pending':'승인 대기','approved':'승인됨','rejected':'거부됨'}[service.status] }}{% if role == 'admin' %} · 소유자 {{ service.owner_uid }}{% endif %}</small>
+        {% if service.status == 'approved' %}<p><a href="/platform/storage/{{ service.id }}">영구 저장소 보기</a></p>{% endif %}
         <details class="service-review"><summary>승인 설정과 이미지 이력 보기</summary>
           <dl class="platform-summary"><div><dt>이미지</dt><dd class="break">{{ service.spec.image }}</dd></div>
             <div><dt>실행 방식</dt><dd>{{ '웹 / 대화형 서비스' if service.spec.mode == 'service' else '일회성 작업' }}</dd></div>

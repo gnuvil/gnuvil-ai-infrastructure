@@ -7,7 +7,7 @@ import sqlite3
 from platform_auth import authenticate
 from platform_compose import PreviewUnavailable, preview_cpu_job, preview_cpu_web
 from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
-from platform_state import DeletionBlocked, role, validate_spec
+from platform_state import DeletionBlocked, SERVICE_ID, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
@@ -129,6 +129,24 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-registration-image" and set(data) == {"image"}:
         inspection = inspect_registration_image(data["image"], store.policy, inspector)
         return {"ok": True, "inspection": inspection}
+    if action == "platform-storage-status" and set(data) == {"id"}:
+        service_id = data["id"]
+        if not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id):
+            raise PermissionError("서비스 저장소를 조회할 권한이 없습니다.")
+        with closing(store.connect()) as db:
+            row = db.execute("""SELECT owner_uid, spec FROM services
+                              WHERE id=? AND status='approved' AND deleted_at IS NULL""", (service_id,)).fetchone()
+        if not row or (row["owner_uid"] != principal.uid and role(principal, store.policy) != "admin"):
+            raise PermissionError("서비스 저장소를 조회할 권한이 없습니다.")
+        from platform_member_storage import RuntimeRefused, configured_member_storage
+
+        try:
+            storage = configured_member_storage(store.policy)
+            usage = storage.usage(service_id) if storage is not None else None
+            status = "ready" if usage is not None else "unassigned" if storage is not None else "disabled"
+        except (OSError, ValueError, RuntimeRefused):
+            status, usage = "unavailable", None
+        return {"ok": True, "name": json.loads(row["spec"])["name"], "status": status, "usage": usage}
     if action == "platform-catalog" and data == {}:
         # Approved service descriptions are visible to members; private specs,
         # environment variables, images, revisions and job details are not.
