@@ -23,6 +23,7 @@ if ClientSession is not None:
 class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.stream_end = asyncio.Event()
+        self.model_event_closed = asyncio.Event()
         self.metrics_check = asyncio.Event()
         self.metrics_end = asyncio.Event()
         self.metrics_end.set()
@@ -78,7 +79,15 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
         await response.write(b"data: status\n\n")
-        await self.stream_end.wait()
+        try:
+            # Detect the proxy closing the subscription without depending on
+            # aiohttp handler cancellation defaults.
+            while not self.stream_end.is_set():
+                if request.transport is None or request.transport.is_closing():
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            self.model_event_closed.set()
         return response
 
     async def stream(self, request):
@@ -171,3 +180,11 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.drain())["drained"])
         self.stream_end.set()
         response.close()
+
+    async def test_disconnected_passive_subscription_is_reaped(self):
+        response = await self.public.get("/models/sse")
+        self.assertEqual(await response.content.readline(), b"data: status\n")
+        response.close()
+        async with asyncio.timeout(4):
+            await self.model_event_closed.wait()
+        self.assertEqual(self.lifecycle.active, 0)

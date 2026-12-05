@@ -18,7 +18,7 @@
 
 ## 내장 웹 UI
 
-같은 upstream 커밋의 `ui/apps/chat`를 별도 Node.js 단계에서 npm 잠금 파일(`npm ci`)로 직접 빌드한다. Node 이미지의 amd64 다이제스트를 고정하고 생성된 UI 파일의 SHA-256 목록을 CUDA 빌드 단계에서 검증한다. b9180 또는 HF latest로 대체하지 않는다. Node와 npm 의존성은 런타임에 복사하지 않는다. UI는 `/`에서 제공된다. 새 upstream CORS 정책에 맞춰 LAN, SSH 터널 및 정식 서비스 origin을 명시한다. 추가 origin이 필요하면 `LLAMACPP_CORS_ORIGINS`에 정확한 목록을 지정한다. 모델 상태 SSE는 추론 작업으로 계산하지 않는다. 대화 기록은 브라우저에 남는다.
+같은 upstream 커밋의 `ui/apps/chat`를 별도 Node.js 단계에서 npm 잠금 파일(`npm ci`)로 직접 빌드한다. Node 이미지의 amd64 다이제스트를 고정하고 생성된 UI 파일의 SHA-256 목록을 CUDA 빌드 단계에서 검증한다. b9180 또는 HF latest로 대체하지 않는다. Node와 npm 의존성은 런타임에 복사하지 않는다. UI는 `/`에서 제공된다. 새 upstream CORS 정책에 맞춰 LAN, SSH 터널 및 정식 서비스 origin을 명시한다. 추가 origin이 필요하면 `LLAMACPP_CORS_ORIGINS`에 정확한 목록을 지정한다. 모델 상태 SSE는 추론 작업으로 계산하지 않으며, 클라이언트 연결이 끊기면 조용한 구독도 정리한다. 모델 언로드와 요청 접수는 라우터의 같은 mutex에서 상태를 재확인하며, 이전 프로세스의 요청 정리로 새 프로세스의 요청 수를 감소시키지 않는다. 대화 기록은 브라우저에 남는다.
 
 라우터는 기존 안전 정책에 따라 한 번에 하나의 모델만 로드한다. 다른 모델을 선택하기 전에 기존 요청을 마치고 모델을 언로드한다. UI와 API는 동일한 접근 권한을 사용한다.
 

@@ -137,7 +137,7 @@ class Lifecycle:
             return web.json_response({"error": {"message": "Use the Gnuvil model manager"}}, status=403)
         # Passive model status SSE is not inference and must not prevent a safe switch.
         if request.method == "GET" and request.path == "/models/sse":
-            return await self.relay(request)
+            return await self.relay(request, passive=True)
         self.active += 1
         marker = None
         if request.method == "POST" and request.path in INFERENCE_PATHS:
@@ -152,7 +152,7 @@ class Lifecycle:
                 self.requests.pop(marker, None)
             self.active -= 1
 
-    async def relay(self, request):
+    async def relay(self, request, *, passive=False):
         target = URL(self.router + request.rel_url.raw_path_qs, encoded=True)
         try:
             upstream = await self.session.request(
@@ -169,12 +169,27 @@ class Lifecycle:
                 await response.prepare(request)
             except ConnectionError:
                 connected = False
-            async for chunk in upstream.content.iter_any():
+            while True:
+                if passive:
+                    # Unlike generation, a passive subscription has no work to
+                    # finish. Reap disconnected clients even while SSE is silent.
+                    transport = request.transport
+                    if not connected or transport is None or transport.is_closing():
+                        break
+                    try:
+                        async with asyncio.timeout(1):
+                            chunk = await upstream.content.readany()
+                    except TimeoutError:
+                        continue
+                else:
+                    chunk = await upstream.content.readany()
+                if not chunk:
+                    break
                 if connected:
                     try:
                         await response.write(chunk)
                     except ConnectionError:
-                        # Keep reading the model output after a client disconnect.
+                        # Keep reading model output, but not passive subscriptions.
                         connected = False
             if connected:
                 with suppress(ConnectionError):
