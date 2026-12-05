@@ -9,11 +9,11 @@ import threading
 
 import yaml
 
-from platform_compose import preview_cpu_web
+from platform_compose import cpu_web_preflight_spec, preview_cpu_web
 from platform_cpu_jobs import CONTAINER_ID
 from platform_cpu_runtime import CpuDockerRuntime, LABEL as CPU_LABEL, RuntimeRefused
 from platform_member_storage import MemberStorage
-from platform_state import SERVICE_ID, role, timestamp, utcnow, validate_spec
+from platform_state import can_access_cpu_web, SERVICE_ID, role, timestamp, utcnow, validate_spec
 
 LABEL = "org.gnuvil.member-web"
 REVISION = LABEL + ".revision"
@@ -87,7 +87,7 @@ class WebRuntime(CpuDockerRuntime):
         if not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id):
             raise PermissionError("서비스 주소를 찾을 수 없습니다.")
         with closing(self.store.connect()) as db:
-            row = db.execute("""SELECT s.spec, r.id AS revision FROM services s JOIN service_revisions r ON r.id=(
+            row = db.execute("""SELECT s.spec, s.owner_uid, r.id AS revision FROM services s JOIN service_revisions r ON r.id=(
                 SELECT max(id) FROM service_revisions WHERE service_id=s.id AND status='approved' AND spec=s.spec)
                 WHERE s.id=? AND s.status='approved' AND s.deleted_at IS NULL AND r.cpu_verified_at IS NOT NULL""",
                 (service_id,)).fetchone()
@@ -96,6 +96,8 @@ class WebRuntime(CpuDockerRuntime):
         spec = validate_spec(json.loads(row["spec"]), self.policy)
         if spec["gpu"] or spec["mode"] != "service":
             raise PermissionError("서비스 주소를 찾을 수 없습니다.")
+        if not can_access_cpu_web(principal, self.policy, spec, row["owner_uid"]):
+            raise PermissionError("이 웹 서비스의 접근 범위에 포함되지 않습니다.")
         obj = self._container(spec)
         if not obj or obj["State"]["Status"] != "running" or obj["Config"]["Labels"].get(REVISION) != str(row["revision"]):
             raise PermissionError("승인된 서비스가 실행 중이 아닙니다.")
@@ -204,7 +206,7 @@ class WebRuntime(CpuDockerRuntime):
             raise
 
     def _start(self, spec, revision, *, replace=False):
-        job = {"spec": {**spec, "mode": "job", "port": None}}
+        job = {"spec": cpu_web_preflight_spec(spec)}
         if not self.preflight(job):
             raise RuntimeRefused("host resources unavailable")
         preview = preview_cpu_web(spec, self.policy, self.inspector(spec["image"]))

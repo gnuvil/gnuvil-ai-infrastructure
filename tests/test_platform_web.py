@@ -365,6 +365,19 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(self.client.post('/platform/gpu-cancel', headers=headers, data={'lease_id': '1'}).status_code, 200)
         self.assertIn('대기 중인 요청이 없습니다', self.client.get('/platform/queue', headers=self.headers).text)
 
+    def test_cpu_web_registration_reviews_restricted_access(self):
+        self.client.get("/platform/new", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        fields = {"id": "private-app", "name": "Private app", "image": SPEC["image"], "mode": "service",
+                  "gpu": "no", "port": "8000", "access_scope": "groups", "access_entries": "demo-group\nsecond-group"}
+        review = self.client.post("/platform/review", headers=headers, data=fields)
+        self.assertEqual(review.status_code, 200)
+        self.assertIn("지정 Authentik 그룹과 운영진", review.text)
+        self.assertIn("demo-group, second-group", review.text)
+        self.assertEqual(self.client.post("/platform/register", headers=headers, data=fields).status_code, 200)
+        invalid = self.client.post("/platform/review", headers=headers, data={**fields, "mode": "job"})
+        self.assertEqual(invalid.status_code, 400)
+
     def test_catalog_and_service_details_show_only_approved(self):
         self.client.get('/platform', headers=self.headers)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}

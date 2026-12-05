@@ -54,6 +54,17 @@
     mode.addEventListener('change', updateMode);
     updateMode();
   }
+  const webAccess = document.querySelector('[data-cpu-web-access]');
+  if (webAccess) {
+    const gpu = webAccess.form.elements.gpu;
+    const updateAccess = () => {
+      webAccess.hidden = mode.value !== 'service' || gpu.value !== 'no';
+      webAccess.disabled = webAccess.hidden;
+    };
+    mode.addEventListener('change', updateAccess);
+    gpu.addEventListener('change', updateAccess);
+    updateAccess();
+  }
   const inspectButton = document.querySelector('#inspect-registration-image');
   if (inspectButton) {
     const {image, port: portInput} = inspectButton.form.elements;

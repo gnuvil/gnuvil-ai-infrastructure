@@ -9,7 +9,7 @@ import yaml
 from test_platform_cpu_runtime import container, CONTAINER_ID
 from test_platform_image import metadata
 from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
-from platform_state import Store, validate_spec
+from platform_state import Principal, Store, validate_spec
 from platform_web_runtime import WebRuntime, LABEL, REVISION, RuntimeRefused, verify_member_web_stopped
 
 
@@ -81,10 +81,11 @@ class MemberWebRuntimeTests(unittest.TestCase):
                 runtime._start(spec, 1)
             self.assertEqual(sum(args[0] == "start" for args in calls), 1)
 
-            next_revision = store.request_spec_update(MEMBER, spec["id"], {"description": "updated"})
+            changes = {"description": "updated", "web_access": {"scope": "groups", "entries": ["demo-group"]}}
+            next_revision = store.request_spec_update(MEMBER, spec["id"], changes)
             store.decide_image_update(ADMIN, next_revision, True)
             store.attest_cpu_compatibility(ADMIN, next_revision, "Ivy Bridge compatibility verified")
-            next_spec = {**spec, "description": "updated"}
+            next_spec = {**spec, **changes}
             with self.assertRaises(ValueError):
                 runtime.submit(MEMBER, spec["id"], "replace", revision=1)
             obj["State"]["Status"] = "running"
@@ -94,6 +95,13 @@ class MemberWebRuntimeTests(unittest.TestCase):
             obj["State"]["Status"] = "exited"
             runtime._start(next_spec, next_revision, replace=True)
             self.assertEqual(runtime.query(MEMBER, spec["id"])["deployed_revision"], next_revision)
+            calls_before_access = len(calls)
+            with self.assertRaises(PermissionError):
+                runtime.route(OTHER, spec["id"])
+            self.assertEqual(len(calls), calls_before_access)
+            group_member = Principal(OTHER.uid, OTHER.groups | {"demo-group"})
+            self.assertEqual(runtime.route(group_member, spec["id"]), f"172.20.0.2:{spec['port']}")
+            self.assertEqual(runtime.route(ADMIN, spec["id"]), f"172.20.0.2:{spec['port']}")
             self.assertEqual(sum(args[:2] == ("container", "rm") for args in calls), 1)
 
     def test_archive_checks_live_container_identity(self):

@@ -176,8 +176,12 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             raise ValueError("중복 입력은 허용되지 않습니다.")
         return {key: values[0] for key, values in parsed.items()}
 
+    def web_access_from_form(fields):
+        return {"scope": fields["access_scope"],
+                "entries": [line.strip() for line in fields["access_entries"].splitlines() if line.strip()]}
+
     def spec_from_form(values):
-        allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids"}
+        allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids", "access_scope", "access_entries"}
         if set(values) - allowed:
             raise ValueError("지원하지 않는 설정입니다.")
         def number(value, label):
@@ -195,6 +199,12 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         for field in ("cpus", "memory_mib", "pids"):
             if values.get(field):
                 spec[field] = number(values[field], field)
+        if {"access_scope", "access_entries"} & values.keys():
+            if not {"access_scope", "access_entries"} <= values.keys():
+                raise ValueError("웹 서비스 접근 범위를 확인하세요.")
+            access = web_access_from_form(values)
+            if access != {"scope": "members", "entries": []}:
+                spec["web_access"] = access
         return validate_spec(spec, POLICY)
 
     @app.get("/platform", response_class=HTMLResponse)
@@ -869,7 +879,9 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         try:
             identity(request)
             fields = await form(request)
-            if set(fields) != {"id", "name", "description", "cpus", "memory_mib", "pids", "environment"}:
+            base_fields = {"id", "name", "description", "cpus", "memory_mib", "pids", "environment"}
+            access_fields = {"access_scope", "access_entries"}
+            if set(fields) not in (base_fields, base_fields | access_fields):
                 raise ValueError("Invalid settings")
             environment = {}
             for line in fields["environment"].splitlines():
@@ -883,6 +895,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             changes = {"name": fields["name"], "description": fields["description"],
                        "cpus": int(fields["cpus"]), "memory_mib": int(fields["memory_mib"]),
                        "pids": int(fields["pids"]), "environment": environment}
+            if access_fields <= fields.keys():
+                changes["web_access"] = web_access_from_form(fields)
             result = await call(request, "platform-update-settings", {"id": fields["id"], "changes": changes})
         except PermissionError:
             return HTMLResponse("서비스 관리 권한을 확인해 주세요.", status_code=403)

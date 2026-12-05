@@ -228,8 +228,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                 history = []
                 for rev in revisions:
                     revision_spec = json.loads(rev["spec"])
-                    changes = ({key: {"before": current_spec[key], "after": value}
-                                for key, value in revision_spec.items() if current_spec.get(key) != value}
+                    changes = ({key: {"before": current_spec.get(key), "after": revision_spec.get(key)}
+                                for key in sorted(current_spec.keys() | revision_spec.keys())
+                                if current_spec.get(key) != revision_spec.get(key)}
                                if rev["status"] == "pending" else {})
                     history.append({"id": rev["id"], "image": revision_spec["image"], "status": rev["status"], "changes": changes,
                                     "requested_by": rev["requested_by"], "created_at": rev["created_at"],

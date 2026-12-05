@@ -54,6 +54,12 @@ def preview_cpu_job(spec, policy, metadata):
                          "최대 실행 시간 초과 시 강제 종료하지 않고 운영자 확인을 기다립니다."]}
 
 
+def cpu_web_preflight_spec(spec):
+    job_spec = {**spec, "mode": "job", "port": None}
+    job_spec.pop("web_access", None)  # Enforced by the authenticated gateway.
+    return job_spec
+
+
 def preview_cpu_web(spec, policy, metadata):
     """Review a closed CPU web-service network; this is never a deployment."""
     policy = validate_policy(policy)
@@ -63,8 +69,7 @@ def preview_cpu_web(spec, policy, metadata):
     inspection = assess_image(spec, policy, metadata)
     if inspection["declared_volume_count"]:
         raise PreviewUnavailable("이미지가 선언한 볼륨은 별도 저장소 정책 검토가 필요합니다.")
-    job_spec = {**spec, "mode": "job", "port": None}
-    result = preview_cpu_job(job_spec, policy, metadata)
+    result = preview_cpu_job(cpu_web_preflight_spec(spec), policy, metadata)
     document = yaml.safe_load(result["compose"])
     service = document["services"][spec["id"]]
     service.pop("network_mode")

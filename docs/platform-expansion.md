@@ -142,6 +142,8 @@ Docker 저장 위치와 containerd 저장 위치의 여유 공간을 다운로�
 
 회원 앱은 포털 및 Authentik과 다른 등록 가능 도메인에 둔다. 지정한 도메인의 와일드카드 DNS·TLS와 NPM Proxy Host를 설정하면 새 서비스마다 별도의 NPM 호스트를 등록할 필요 없이 `https://member-<서비스 ID>.<회원 앱 도메인>`을 사용할 수 있다. 포털의 `PORTAL_MEMBER_DOMAIN`과 호스트 Nginx의 server_name을 같은 도메인으로 맞춘다.
 
+CPU 웹 서비스는 등록 또는 설정 변경 요청에서 회원 전체, 서비스 소유자와 운영진, 운영진 전용, 지정 Authentik 그룹과 운영진, 또는 소유자·지정 사용자·운영진으로 접근 범위를 정할 수 있다. 지정 그룹과 사용자는 플랫폼 회원 자격도 필요하다. 기존 CPU 웹 서비스의 기본 범위는 전체 회원이다. 접근 범위를 변경하면 운영진 승인 후 새 승인 버전을 배포해야 한다. GPU 웹 서비스 접속은 활성 사용권 소유자를 기준으로 확인한다.
+
 `services/member-gateway/nginx.conf.example`은 AI VM 호스트에서 실행하는 별도 Nginx 구성이다. `http_auth_request_module`이 포함된 nginx가 필요하다. NPM이 원격이면 AI VM의 내부 IP에 바인딩하고, 방화벽 및 Nginx allow 규칙에서 NPM 통신 주소만 허용한다. NPM에는 실제 요청 Host, 스트리밍과 WebSocket을 전달하도록 구성한다. 모든 회원 서비스 경로에 Authentik forward auth를 적용하고 `X-Authentik-Uid`, `X-Authentik-Groups`, `X-Platform-Identity-Token`을 클라이언트 입력과 관계없이 인증 결과와 신뢰 설정으로 덮어쓴다. TLS는 NPM에서 종료한다.
 
 포털 환경의 `PORTAL_MEMBER_ROUTE_TOKEN`에는 별도의 32자 이상 무작위 토큰을 설정한다. 호스트의 root 전용 Nginx include에는 같은 값의 `proxy_set_header X-Member-Route-Token …;`과 기존 포털의 `proxy_set_header X-Portal-Token …;`을 넣는다. 게이트웨이는 이 헤더와 Authentik 신원으로 로컬 포털에 조회한다. 컨트롤러는 현재 승인 버전·실행 상태·내부 네트워크가 확인된 대상만 반환한다. 앱에는 신원 헤더, 쿠키, Authorization을 전달하지 않고 `Set-Cookie`도 차단하므로 앱 자체의 쿠키 로그인은 이 구성에서 사용할 수 없다. WebSocket은 연결 시 승인되며 열린 연결의 권한 변경은 실시간으로 반영되지 않는다.

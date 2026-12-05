@@ -111,9 +111,38 @@ def bounded_int(value, lower, upper, name):
     return value
 
 
+def validate_web_access(access):
+    if not isinstance(access, dict) or set(access) != {"scope", "entries"}:
+        raise ValueError("웹 서비스 접근 범위를 확인하세요.")
+    scope, entries = access["scope"], access["entries"]
+    if not isinstance(scope, str) or scope not in {"members", "admins", "owner", "groups", "users"}:
+        raise ValueError("웹 서비스 접근 범위를 확인하세요.")
+    if not isinstance(entries, list) or len(entries) > 12:
+        raise ValueError("웹 서비스 접근 목록을 확인하세요.")
+    if bool(entries) != (scope in {"groups", "users"}):
+        raise ValueError("지정 그룹 또는 사용자의 접근 목록을 확인하세요.")
+    for value in entries:
+        if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value != value.strip()
+                or "|" in value or any(ord(char) < 32 or ord(char) == 127 for char in value)
+                or (scope == "users" and not re.fullmatch(r"[A-Za-z0-9._:@-]+", value))):
+            raise ValueError("Authentik 그룹 이름 또는 사용자 UID를 확인하세요.")
+    return {"scope": scope, "entries": sorted(set(entries))}
+
+
+def can_access_cpu_web(principal, policy, spec, owner_uid):
+    actor = role(principal, policy)
+    if actor == "admin":
+        return True
+    access = spec.get("web_access", {"scope": "members", "entries": []})
+    scope, entries = access["scope"], access["entries"]
+    return (scope == "members" or (scope in {"owner", "users"} and principal.uid == owner_uid)
+            or (scope == "groups" and not principal.groups.isdisjoint(entries))
+            or (scope == "users" and principal.uid in entries))
+
+
 def validate_spec(raw, policy):
     """Normalize an allowlisted registration request with server-side defaults."""
-    allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids", "environment"}
+    allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids", "environment", "web_access"}
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError("지원하지 않는 서비스 설정입니다.")
     sid = raw.get("id")
@@ -153,9 +182,16 @@ def validate_spec(raw, policy):
         if (not isinstance(key, str) or not ENV_NAME.fullmatch(key) or not isinstance(value, str)
                 or len(value) > 1024 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
             raise ValueError("환경변수의 이름 또는 값을 확인하세요.")
-    return {"id": sid, "name": name.strip(), "description": description, "image": image,
+    spec = {"id": sid, "name": name.strip(), "description": description, "image": image,
             "mode": mode, "gpu": raw["gpu"], "port": port, "cpus": cpus,
             "memory_mib": memory, "pids": pids, "environment": env}
+    if "web_access" in raw:
+        if mode != "service" or raw["gpu"]:
+            raise ValueError("접근 범위 설정은 CPU 웹 서비스에만 적용됩니다.")
+        access = validate_web_access(raw["web_access"])
+        if access["scope"] != "members":
+            spec["web_access"] = access
+    return spec
 
 
 def utcnow():
@@ -563,7 +599,7 @@ class Store:
 
     def request_spec_update(self, principal, service_id, changes):
         actor_role = role(principal, self.policy)
-        allowed = {"name", "description", "image", "cpus", "memory_mib", "pids", "environment"}
+        allowed = {"name", "description", "image", "cpus", "memory_mib", "pids", "environment", "web_access"}
         if not isinstance(changes, dict) or not changes or set(changes) - allowed:
             raise ValueError("변경할 수 없는 설정입니다.")
         with self.transaction() as db:
