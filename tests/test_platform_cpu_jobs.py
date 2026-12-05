@@ -190,6 +190,10 @@ class CpuJobTests(unittest.TestCase):
         self.assertFalse(any(call[0] == 'start' for call in self.runtime.calls))
 
     def test_start_error_restart_or_timeout_requires_manual_recovery(self):
+        self.store.set_notification_preferences(MEMBER, {"job_events": True, "lease_events": False, "service_events": False})
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO discord_links VALUES (?, ?, ?, ?)",
+                       (MEMBER.uid, "123456789012345678", "sample", self.now.isoformat()))
         first = self.jobs.submit(MEMBER, JOB['id'], KEY1)
         second = self.jobs.submit(MEMBER, JOB['id'], KEY2)
         self.scheduler.tick(self.now)
@@ -201,6 +205,10 @@ class CpuJobTests(unittest.TestCase):
         self.scheduler.recover_after_restart()
         self.scheduler.tick(self.now + timedelta(days=2))
         self.assertEqual(self.row(second)['status'], 'queued')
+        with self.store.connect() as db:
+            reminders = db.execute("""SELECT object_id FROM discord_outbox WHERE owner_uid=? AND category='cpu'
+                                   AND event='cpu_deadline_exceeded'""", (MEMBER.uid,)).fetchall()
+        self.assertEqual([item["object_id"] for item in reminders], [first])
 
     def test_ambiguous_start_does_not_retry_or_advance(self):
         first = self.jobs.submit(MEMBER, JOB['id'], KEY1)

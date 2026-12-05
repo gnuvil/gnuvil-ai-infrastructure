@@ -300,7 +300,14 @@ class CpuJobs:
         with self.store.transaction() as db:
             result = db.execute("""UPDATE cpu_runs SET status='recovery_required', reason=?
                                    WHERE id=? AND status IN ('starting','running')""", (reason, run_id))
-            return result.rowcount == 1
+            changed = result.rowcount == 1
+            if changed and reason == "deadline_exceeded":
+                db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+                    SELECT r.owner_uid, 'cpu', r.id, 'cpu_deadline_exceeded' FROM cpu_runs r
+                    JOIN notification_preferences p ON p.owner_uid=r.owner_uid AND p.job_events=1
+                    JOIN discord_links d ON d.owner_uid=r.owner_uid
+                    WHERE r.id=?""", (run_id,))
+            return changed
 
     def recover_after_restart(self):
         with self.store.transaction() as db:

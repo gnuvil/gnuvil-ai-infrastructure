@@ -205,6 +205,7 @@
         <div><dt>작업별 RAM</dt><dd>기본 {{ limits.default_memory_mib }} MiB · 상한 {{ limits.max_memory_mib }} MiB</dd></div>
         <div><dt>작업별 PID</dt><dd>기본 {{ limits.default_pids }}개 · 상한 {{ limits.max_pids }}개</dd></div>
         <div><dt>CPU 작업 대기열</dt><dd>동시 {{ cpu.max_active }}개 · 합산 RAM {{ cpu.max_total_memory_mib }} MiB · 회원당 대기 {{ cpu.max_queued_per_member }}개</dd></div>
+        <div><dt>CPU 최대 실행 시간</dt><dd>{{ cpu.max_runtime_seconds }}초</dd></div>
         <div><dt>GPU 사용권</dt><dd>기본 {{ leases.default_minutes }}분 · 회당 {{ leases.extension_minutes }}분씩 최대 {{ leases.max_extensions }}회 연장 · 회원당 대기 {{ leases.max_queued_per_member }}개</dd></div>
         <div><dt>최소 여유 공간</dt><dd>CPU 작업 시작 시 RAM {{ cpu.min_free_memory_mib }} MiB / 디스크 {{ cpu.min_free_disk_mib }} MiB · GPU 작업 시작 시 RAM {{ gpu.min_free_memory_mib }} MiB / 디스크 {{ gpu.min_free_disk_mib }} MiB</dd></div>
       </dl>
