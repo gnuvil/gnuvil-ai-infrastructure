@@ -13,13 +13,25 @@ from platform_discord import DiscordLinks, DiscordUnavailable
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
 
-def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if isinstance(action, str) and action.startswith("platform-image-download-"):
+        from platform_image_download import ImageDownloads
+        downloads = ImageDownloads(store)
+        if action == "platform-image-download-list" and set(data) == {"own"} and type(data["own"]) is bool:
+            return {"ok": True, "available": image_worker is not None, "downloads": downloads.history(principal, own=data["own"])}
+        if image_worker is None:
+            return {"ok": False, "message": "이미지 다운로드가 비활성화되어 있습니다."}
+        if action == "platform-image-download-request" and set(data) == {"revision"}:
+            return {"ok": True, "download_id": downloads.request(principal, data["revision"])}
+        if action == "platform-image-download-clear" and set(data) == {"id", "confirmed"} and data["confirmed"] is True:
+            image_worker.clear_uncertain(principal, data["id"])
+            return {"ok": True}
     if action == "platform-gpu-queue" and data == {}:
         return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled).snapshot(principal)}
     if action == "platform-gpu-request" and set(data) == {"id", "minutes"}:
@@ -250,6 +262,8 @@ class Dispatcher:
         self._lock = threading.Lock()
         self._cpu_thread = None
         self._cpu_stop = threading.Event()
+        self.image_worker = None
+        self._image_thread = None
         self._gpu_thread = None
         self._gpu_stop = threading.Event()
 
@@ -371,6 +385,42 @@ class Dispatcher:
         self._gpu_thread.start()
         return True
 
+    def start_image_worker(self):
+        import logging
+        import os
+        import threading
+        import time
+        from platform_identity_lookup import AuthentikMembership, read_api_token
+        from platform_image_download import ImageDownloadWorker
+        if os.environ.get("PLATFORM_IMAGE_DOWNLOADS") != "1":
+            return False
+        log = logging.getLogger("gnuvil.controller")
+        try:
+            membership = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
+            worker = ImageDownloadWorker(self._get_store(), membership)
+            worker.recover_after_restart()
+        except Exception as error:
+            log.error("Image worker unavailable: %s", type(error).__name__)
+            return False
+
+        self.image_worker = worker
+
+        def loop():
+            while True:
+                try:
+                    worker.tick()
+                except BlockingIOError:
+                    pass
+                except Exception as error:
+                    log.error("Image worker failed: %s", type(error).__name__)
+                    self.image_worker = None
+                    return
+                time.sleep(3)
+
+        self._image_thread = threading.Thread(target=loop, name="image-download-worker", daemon=True)
+        self._image_thread.start()
+        return True
+
     def dispatch(self, request):
         from platform_cpu_runtime import RuntimeRefused
         try:
@@ -379,7 +429,7 @@ class Dispatcher:
             authenticate(request["identity"], self.secret, self.policy)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
-                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime)
+                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime, image_worker=self.image_worker)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except PreviewUnavailable as error:

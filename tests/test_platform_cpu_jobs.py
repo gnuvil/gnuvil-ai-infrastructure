@@ -312,6 +312,7 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
             db.execute('DROP TABLE IF EXISTS discord_outbox')
+            db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('PRAGMA user_version=3')
         reopened = Store(self.path, POLICY)
         self.assertIsNone(CpuJobs(reopened).reserve_next())
@@ -340,10 +341,11 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
             db.execute('DROP TABLE IF EXISTS discord_outbox')
+            db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('PRAGMA user_version=2')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 14)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 15)
             self.assertEqual(db.execute('SELECT status FROM services WHERE id=?', (JOB['id'],)).fetchone()[0], 'approved')
             self.assertEqual(db.execute('SELECT count(*) FROM service_revisions').fetchone()[0], 1)
 
@@ -368,10 +370,11 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
             db.execute('DROP TABLE IF EXISTS discord_outbox')
+            db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('PRAGMA user_version=4')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 14)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 15)
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run_id,)).fetchone()[0], 'recovery_required')
             self.assertEqual(db.execute('SELECT count(*) FROM cpu_recovery_events').fetchone()[0], 0)
 
@@ -500,10 +503,11 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
             db.execute('DROP TABLE IF EXISTS discord_outbox')
+            db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('PRAGMA user_version=6')
         store = Store(self.path, POLICY)
         with store.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 14)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 15)
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'blocked')
         CpuJobs(store).retry(MEMBER, run)
 

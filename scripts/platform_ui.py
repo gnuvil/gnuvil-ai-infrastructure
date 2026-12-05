@@ -120,12 +120,18 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             if not gpu_history.get("ok"):
                 return HTMLResponse("GPU 작업 이력을 불러올 수 없습니다.", status_code=503)
         csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
+        image_downloads = {}
+        if section in {"my", "admin"}:
+            try:
+                image_downloads = await call(request, "platform-image-download-list", {"own": section == "my"})
+            except (OSError, TimeoutError, ValueError):
+                pass
         response = templates.TemplateResponse(request=request, name="platform.html", context={
             "services": result["services"], "role": result["role"], "truncated": result.get("truncated", False), "message": message,
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
             "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
             "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
-            "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
+            "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
             "deletion_history": result.get("deletion_history", []),
             "job_filters": filters, "job_history": history_result,
             "gpu_history": gpu_history,
@@ -582,6 +588,31 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if not result.get("ok"):
             return await page(request, message=result.get("message", "실행 구성을 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, preview=result["preview"])
+
+    @app.post("/platform/image-download/{operation}", response_class=HTMLResponse)
+    async def platform_image_download(request: Request, operation: str):
+        section = "admin" if operation == "clear" else "my"
+        try:
+            identity(request)
+            fields = await form(request)
+            if operation == "request" and set(fields) == {"revision"}:
+                payload = {"revision": int(fields["revision"])}
+            elif operation == "clear" and set(fields) == {"id", "confirmed"} and fields["confirmed"] == "yes":
+                payload = {"id": int(fields["id"]), "confirmed": True}
+            else:
+                raise ValueError("Invalid download request")
+            result = await call(request, "platform-image-download-" + operation, payload)
+        except PermissionError:
+            return HTMLResponse("이미지 관리 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, section=section, message="이미지 다운로드 요청을 확인해 주세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("이미지 다운로드 요청 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, section=section, message=result.get("message", "요청을 처리할 수 없습니다."),
+                              status=403 if result.get("code") == "forbidden" else 400)
+        target = "/platform/admin" if operation == "clear" else "/platform"
+        return RedirectResponse(target, status_code=303)
 
     @app.post("/platform/inspect-image", response_class=HTMLResponse)
     async def platform_inspect_image(request: Request):
