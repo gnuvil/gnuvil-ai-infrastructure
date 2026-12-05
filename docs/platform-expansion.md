@@ -168,6 +168,14 @@ GPU 작업 실행기가 활성화되면 대기열에서 ComfyUI와 Image AI Stud
 
 역할은 기존 Nginx 서비스가 있는 경우 이를 유지하고, 전용 `gnuvil-member-gateway.service`를 관리한다. 게이트웨이 설정은 변경 시 검사를 통과해야 저장되며 서비스를 시작하기 전에도 다시 검사한다. NPM Proxy Host, TLS와 방화벽 설정은 운영 환경에 맞게 별도로 연결한다.
 
+### NPM의 Discord 버튼 수신 경로
+
+Discord Bot 수신기를 사용할 때는 포털 Proxy Host의 Advanced 서버 설정에서 `services/portal/npm/discord-interactions.conf.example`을 설치한 경로로 include한다. 예제는 정확히 `/discord/interactions`의 POST 요청만 서명 검증을 수행하는 수신기로 전달한다. Authentik 예외는 이 위치에만 적용한다.
+
+NPM 컨테이너에서 읽는 `/data/nginx/custom/gnuvil-discord-interactions-upstream.conf`에 운영자가 고정 upstream을 지정한다. 예를 들어 Bot을 AI VM의 내부 주소에서 수신하도록 별도로 구성했다면 include에는 `proxy_pass http://192.168.50.14:8766;`을 둔다. 포트와 바인딩 주소는 Bot 설정과 일치해야 한다. VM 방화벽에서 이 포트로 들어오는 연결은 NPM 통신 주소만 허용한다. 요청 본문은 원본 그대로 전달하고 Portal 토큰, Authentik 헤더와 브라우저 쿠키는 전달하지 않는다.
+
+운영 검증은 운영자 권한으로 NPM 컨테이너의 `nginx -t`부터 진행한다. Discord 개발자 포털의 서명된 PING과 테스트 버튼 요청은 통과하고, 서명이 없는 POST와 다른 HTTP 메서드는 거부되는지 확인한다. Authentik 로그인과 포털 보호가 기존 경로에서 유지되는지도 확인한다. 이 검증은 운영 환경에서 아직 실행하지 않았다.
+
 ### NPM의 Discord 콜백 로그 보호
 
 포털 Proxy Host의 Advanced 서버 설정에서만 `services/portal/npm/discord-callback.conf.example`을 설치한 경로로 include한다. 기존 콜백 위치가 있으면 이 설정과 중복되지 않도록 통합한다. NPM의 포털용 접근 제한을 쓰는 경우 콜백 위치에도 같은 제한을 적용한다. [NPM Proxy Host 템플릿](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/develop/backend/templates/proxy_host.conf)
