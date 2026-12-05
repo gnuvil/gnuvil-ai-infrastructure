@@ -6,8 +6,9 @@ perform only graceful operations, and positively identify the managed workload.
 
 from contextlib import closing
 from datetime import datetime, timedelta
+import json
 
-from platform_state import timestamp, utcnow
+from platform_state import timestamp, utcnow, validate_spec
 
 ACTIVE = ("starting", "ready", "draining", "stopping", "blocked", "recovery_required")
 
@@ -36,6 +37,8 @@ class Scheduler:
     def tick(self, now=None):
         """Make at most one state transition while holding the shared GPU lock."""
         now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("scheduler time must be timezone-aware")
         with self.runtime.exclusive():
             with closing(self.store.connect()) as db:
                 active = db.execute("SELECT * FROM leases WHERE status IN ('starting','ready','draining','stopping','blocked','recovery_required')").fetchone()
@@ -43,6 +46,27 @@ class Scheduler:
                 self._active(active, now)
             else:
                 self._start_next()
+
+    def _current(self, db, lease_id):
+        row = db.execute("""SELECT l.*, b.revision_id, b.spec AS bound_spec,
+                                   s.status AS service_status, s.deleted_at, s.spec AS service_spec,
+                                   r.status AS revision_status, r.spec AS revision_spec
+                            FROM leases l JOIN gpu_lease_bindings b ON b.lease_id=l.id
+                            JOIN services s ON s.id=l.service_id
+                            JOIN service_revisions r ON r.id=b.revision_id AND r.service_id=l.service_id
+                            WHERE l.id=?""", (lease_id,)).fetchone()
+        try:
+            spec = validate_spec(json.loads(row["bound_spec"]), self.store.policy) if row else None
+            valid = (row and row["service_status"] == "approved" and row["deleted_at"] is None
+                     and row["revision_status"] == "approved" and spec["gpu"]
+                     and spec["id"] == row["service_id"] and row["gpu_group"] == row["service_id"]
+                     and json.loads(row["service_spec"]) == spec and json.loads(row["revision_spec"]) == spec)
+        except (TypeError, ValueError, KeyError):
+            return None
+        if not valid:
+            return None
+        return {"id": row["id"], "owner_uid": row["owner_uid"], "service_id": row["service_id"],
+                "revision_id": row["revision_id"], "spec": spec}
 
     def _start_next(self):
         # False and unknown both block; never assume missing telemetry means idle.
@@ -52,14 +76,38 @@ class Scheduler:
             row = db.execute("SELECT * FROM leases WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
             if not row:
                 return
+            lease = self._current(db, row["id"])
+            if not lease:
+                db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=? AND status='queued'",
+                           (timestamp(utcnow()), row["id"]))
+                return
             updated = db.execute("UPDATE leases SET status='starting' WHERE id=? AND status='queued'", (row["id"],))
             if updated.rowcount != 1:
                 return
         try:
-            # Must be an idempotent operation bound to this lease and approved spec.
-            self.runtime.start(row["service_id"], row["id"])
+            authorized = self.runtime.is_current_member(lease["owner_uid"]) is True
+            ready = authorized and self.runtime.preflight(lease) is True
         except Exception:
-            self._update(row["id"], "starting", "recovery_required", "start failed; inspect workload and GPU")
+            ready = False
+        if not ready:
+            self._update(lease["id"], "starting", "failed", "identity or preflight unverified", ended_at=timestamp(utcnow()))
+            return
+        # A committed starting state survives a crash; the write fence prevents
+        # approval changes while the bounded runtime launch is in progress.
+        with self.store.transaction() as db:
+            current = self._current(db, lease["id"])
+            state = db.execute("SELECT status FROM leases WHERE id=?", (lease["id"],)).fetchone()
+            if not state or state["status"] != "starting":
+                return
+            if current != lease:
+                db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=?",
+                           (timestamp(utcnow()), lease["id"]))
+                return
+            try:
+                self.runtime.start(lease)
+            except Exception:
+                db.execute("UPDATE leases SET status='recovery_required', reason='start failed; inspect workload and GPU' WHERE id=?",
+                           (lease["id"],))
 
     def _active(self, row, now):
         state, lease_id = row["status"], row["id"]
@@ -84,7 +132,7 @@ class Scheduler:
                 # A busy response must leave new submissions blocked across ticks.
                 result = self.runtime.drain(row["service_id"], lease_id)
                 if result == "idle":
-                    self._update(lease_id, state, "stopping")
+                    self._update(lease_id, state, "stopping", row["reason"])
                 elif result != "busy":
                     self._update(lease_id, state, "recovery_required", "drain could not be verified")
             elif state == "stopping":
@@ -92,7 +140,7 @@ class Scheduler:
                 if self.runtime.stop(row["service_id"], lease_id) is not True:
                     self._update(lease_id, state, "recovery_required", "graceful stop could not be verified")
                 elif self.runtime.gpu_idle() is True:
-                    self._update(lease_id, state, "completed", "lease expired", ended_at=timestamp(now))
+                    self._update(lease_id, state, "completed", row["reason"] or "lease ended", ended_at=timestamp(now))
                 else:
                     self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
         except Exception:

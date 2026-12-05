@@ -172,7 +172,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -265,6 +265,26 @@ class Store:
                 )""")
                 db.execute("CREATE INDEX cpu_retry_events_run ON cpu_retry_events(run_id, id)")
                 db.execute("PRAGMA user_version=7")
+                version = 7
+            if version == 7:
+                db.execute("""CREATE TABLE gpu_lease_bindings (
+                    lease_id INTEGER PRIMARY KEY REFERENCES leases(id),
+                    revision_id INTEGER NOT NULL REFERENCES service_revisions(id),
+                    spec TEXT NOT NULL
+                )""")
+                db.execute("""CREATE TABLE gpu_lease_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lease_id INTEGER NOT NULL REFERENCES leases(id),
+                    actor_uid TEXT NOT NULL, recorded_at TEXT NOT NULL,
+                    event TEXT NOT NULL CHECK(event IN ('release_requested'))
+                )""")
+                # Old requests have no trustworthy snapshot. Never infer one from
+                # a service that might have changed since it was requested.
+                db.execute("""UPDATE leases SET status='failed', reason='legacy_approval_unverified', ended_at=?
+                              WHERE status='queued'""", (timestamp(utcnow()),))
+                db.execute("""UPDATE leases SET status='recovery_required', reason='legacy_workload_unverified'
+                              WHERE status IN ('starting','ready','draining','stopping','blocked')""")
+                db.execute("PRAGMA user_version=8")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -458,8 +478,15 @@ class Store:
             count = db.execute("SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'", (principal.uid,)).fetchone()[0]
             if count >= settings["max_queued_per_member"]:
                 raise ValueError("대기 작업 수 제한에 도달했습니다.")
+            revision = db.execute("""SELECT id, spec FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?
+                                     ORDER BY id DESC LIMIT 1""", (service_id, service["spec"])).fetchone()
+            if not revision:
+                raise ValueError("현재 승인된 서비스 버전을 확인할 수 없습니다.")
+            validate_spec(json.loads(revision["spec"]), self.policy)
             cursor = db.execute("INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
                                 (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(utcnow())))
+            db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
+                       (cursor.lastrowid, revision["id"], revision["spec"]))
             return cursor.lastrowid
 
     def cancel(self, principal, lease_id):
@@ -488,3 +515,18 @@ class Store:
             expires += timedelta(minutes=self.policy["leases"]["extension_minutes"])
             db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (timestamp(expires), lease_id))
             return timestamp(expires)
+
+    def release(self, principal, lease_id):
+        """Request a graceful return; the scheduler must still verify drain and stop."""
+        actor_role = role(principal, self.policy)
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+            if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("사용권을 관리할 권한이 없습니다.")
+            if row["status"] != "ready":
+                raise ValueError("사용 중인 사용권만 반환할 수 있습니다.")
+            db.execute("UPDATE leases SET status='draining', reason='released early' WHERE id=? AND status='ready'", (lease_id,))
+            db.execute("INSERT INTO gpu_lease_events(lease_id, actor_uid, recorded_at, event) VALUES (?, ?, ?, 'release_requested')",
+                       (lease_id, principal.uid, timestamp(utcnow())))

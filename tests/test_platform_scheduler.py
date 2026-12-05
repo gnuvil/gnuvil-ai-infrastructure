@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 from unittest.mock import patch
 import tempfile
 import unittest
@@ -25,8 +26,14 @@ class Runtime:
     def gpu_idle(self):
         return self.idle
 
-    def start(self, service, lease):
-        self.calls.append(("start", service, lease))
+    def is_current_member(self, uid):
+        return True
+
+    def preflight(self, lease):
+        return True
+
+    def start(self, lease):
+        self.calls.append(("start", lease["service_id"], lease["id"]))
 
     def readiness(self, service, lease):
         return self.ready
@@ -145,6 +152,74 @@ class SchedulerTests(unittest.TestCase):
         self.tick(62)
         self.assertEqual(self.row(self.first)["status"], "recovery_required")
         self.assertNotIn("stop", [call[0] for call in self.runtime.calls])
+
+    def test_early_return_is_authorized_and_waits_for_safe_drain(self):
+        self.tick()
+        self.runtime.ready = "ready"
+        self.tick()
+        with self.assertRaises(PermissionError):
+            self.store.release(OTHER, self.first)
+        self.store.release(MEMBER, self.first)
+        self.tick()
+        self.assertEqual(self.row(self.first)["status"], "draining")
+        self.assertNotIn("stop", [call[0] for call in self.runtime.calls])
+        self.runtime.drain_result = "idle"
+        self.tick()
+        self.tick()
+        self.assertEqual((self.row(self.first)["status"], self.row(self.first)["reason"]), ("completed", "released early"))
+        with self.store.connect() as db:
+            event = db.execute("SELECT actor_uid, event FROM gpu_lease_events WHERE lease_id=?", (self.first,)).fetchone()
+            self.assertEqual(tuple(event), (MEMBER.uid, "release_requested"))
+
+    def test_revoked_membership_or_failed_preflight_never_starts(self):
+        for method in ("is_current_member", "preflight"):
+            with self.subTest(method=method):
+                with patch.object(self.runtime, method, return_value=False):
+                    self.tick()
+                self.assertEqual(self.row(self.first)["status"], "failed")
+                self.assertNotIn("start", [call[0] for call in self.runtime.calls])
+                with self.store.transaction() as db:
+                    db.execute("UPDATE leases SET status='queued', reason=NULL, ended_at=NULL WHERE id=?", (self.first,))
+
+    def test_approval_change_before_or_during_preflight_never_starts(self):
+        def changed(_):
+            revision = self.store.request_image_update(MEMBER, SPEC["id"], "sha256:" + "b" * 64)
+            self.store.decide_image_update(ADMIN, revision, True)
+            return True
+        with patch.object(self.runtime, "preflight", side_effect=changed):
+            self.tick()
+        self.assertEqual(self.row(self.first)["status"], "failed")
+        self.assertEqual(self.row(self.first)["reason"], "approval_changed")
+        self.assertNotIn("start", [call[0] for call in self.runtime.calls])
+
+    def test_migration_never_assigns_current_spec_to_old_requests(self):
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='ready' WHERE id=?", (self.second,))
+            db.execute("DROP TABLE gpu_lease_bindings")
+            db.execute("DROP TABLE gpu_lease_events")
+            db.execute("PRAGMA user_version=7")
+        reopened = Store(self.store.path, POLICY)
+        with reopened.connect() as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+            row = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.first,)).fetchone()
+            self.assertEqual(tuple(row), ("failed", "legacy_approval_unverified"))
+            active = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.second,)).fetchone()
+            self.assertEqual(tuple(active), ("recovery_required", "legacy_workload_unverified"))
+            self.assertEqual(db.execute("SELECT count(*) FROM gpu_lease_bindings").fetchone()[0], 0)
+
+    def test_release_audit_failure_rolls_back_return(self):
+        self.tick()
+        self.runtime.ready = "ready"
+        self.tick()
+        with self.store.transaction() as db:
+            db.execute("DROP TABLE gpu_lease_events")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.store.release(MEMBER, self.first)
+        self.assertEqual(self.row(self.first)["status"], "ready")
+
+    def test_naive_scheduler_time_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.scheduler.tick(datetime(2026, 1, 1))
 
 
 if __name__ == "__main__":
