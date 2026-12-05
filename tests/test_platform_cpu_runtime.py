@@ -11,7 +11,7 @@ import yaml
 from test_platform_state import ADMIN, MEMBER, POLICY, SPEC
 from test_platform_image import metadata
 import platform_cpu_runtime
-from platform_cpu_runtime import CpuDockerRuntime, RuntimeRefused, LABEL
+from platform_cpu_runtime import CpuDockerRuntime, RuntimeRefused, LABEL, STORAGE_LABEL
 from platform_state import Store, validate_spec
 from platform_cpu_jobs import CpuJobs, CpuScheduler
 
@@ -68,6 +68,34 @@ class RuntimeTests(unittest.TestCase):
         self.disk = patch('platform_cpu_runtime.shutil.disk_usage', return_value=unittest.mock.Mock(free=30 * 1024**3))
         self.disk.start()
         self.addCleanup(self.disk.stop)
+
+    def test_job_storage_is_exclusive_and_requires_verified_mount(self):
+        source = "/srv/ai-data/member-services/" + JOB["id"] + "/data"
+        self.runtime.storage = unittest.mock.Mock(source=lambda _: source)
+        command = self.command
+        command.obj["Config"]["Labels"][STORAGE_LABEL] = JOB["id"]
+        command.obj["HostConfig"]["Mounts"] = [{"Type": "bind", "Source": source, "Target": "/data",
+                                               "BindOptions": {"Propagation": "rprivate"}}]
+        command.obj["Mounts"] = [{"Type": "bind", "Source": source, "Destination": "/data", "RW": True,
+                                  "Propagation": "rprivate"}]
+        busy = False
+
+        def docker(args, **kwargs):
+            if args[0] == "ps" and any(STORAGE_LABEL in item for item in args):
+                return CONTAINER_ID if busy else ""
+            return command(args, **kwargs)
+
+        self.runtime.command = docker
+        busy = True
+        with self.assertRaises(RuntimeRefused):
+            self.runtime.start(RUN)
+        self.assertFalse(any(args[0] == "compose" for args, _ in command.calls))
+        busy = False
+        self.assertEqual(self.runtime.start(RUN), CONTAINER_ID)
+        create = next(kw for args, kw in command.calls if args[0] == "compose")
+        service = yaml.safe_load(create["input_text"])["services"][JOB["id"]]
+        self.assertEqual(service["volumes"][0]["source"], source)
+        self.assertEqual(service["network_mode"], "none")
 
     def test_scheduler_runtime_records_exit_without_real_docker(self):
         from datetime import datetime, timedelta, timezone

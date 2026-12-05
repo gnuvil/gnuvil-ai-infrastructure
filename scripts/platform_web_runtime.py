@@ -206,8 +206,7 @@ class WebRuntime(CpuDockerRuntime):
         service["security_opt"].append("seccomp=builtin")
         source = self.storage.source(spec["id"]) if self.storage else None
         if source:
-            service["volumes"] = [{"type": "bind", "source": source, "target": "/data",
-                                   "bind": {"create_host_path": False, "propagation": "rprivate"}}]
+            service["volumes"] = [MemberStorage.compose_bind(source)]
         obj = self._container(spec)
         if obj:
             deployed = obj["Config"]["Labels"].get(REVISION)

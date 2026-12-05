@@ -16,6 +16,11 @@ class MemberStorage:
             raise ValueError("invalid member storage policy")
         self.limits, self.uid, self.gid = dict(limits), uid, gid
 
+    @staticmethod
+    def compose_bind(source):
+        return {"type": "bind", "source": source, "target": "/data",
+                "bind": {"create_host_path": False, "propagation": "rprivate"}}
+
     def source(self, service_id):
         if service_id not in self.limits:
             return None
@@ -69,3 +74,17 @@ class MemberStorage:
             raise RuntimeRefused("service storage mount mismatch")
         host["Mounts"] = [item for item in mounts if item is not matching[0]]
         obj["Mounts"] = [item for item in runtime_mounts if item is not matching_runtime[0]]
+
+
+def configured_member_storage(policy):
+    """Load the shared optional policy once per runtime initialization."""
+    if os.environ.get("PLATFORM_MEMBER_STORAGE") != "1":
+        return None
+    import yaml
+    from platform_identity_lookup import read_api_token
+    from service_config import UniqueKeyLoader
+
+    limits = yaml.load(read_api_token(Path("/etc/gnuvil-ai/member-storage.yaml")), Loader=UniqueKeyLoader)
+    data_root = Path(os.environ.get("GNUVIL_DATA_ROOT", "/srv/ai-data"))
+    execution = policy["execution_preview"]
+    return MemberStorage(data_root / "member-services", limits, execution["uid"], execution["gid"])

@@ -20,6 +20,7 @@ from platform_image import assess_image, inspect_local
 
 DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
 LABEL = "org.gnuvil.cpu.run"
+STORAGE_LABEL = "org.gnuvil.cpu.storage-service"
 MAX_OUTPUT = 262144
 WORKDIR = "/run/gnuvil-ai"
 
@@ -88,9 +89,11 @@ def docker_command(args, *, input_text=None, timeout=10, max_output=MAX_OUTPUT, 
 
 class CpuDockerRuntime:
     def __init__(self, policy, membership, *, command=docker_command, inspector=inspect_local,
-                 meminfo=Path("/proc/meminfo"), cpuinfo=Path("/proc/cpuinfo"), lock_path=Path("/run/gnuvil-ai/cpu-jobs.lock")):
+                 meminfo=Path("/proc/meminfo"), cpuinfo=Path("/proc/cpuinfo"), lock_path=Path("/run/gnuvil-ai/cpu-jobs.lock"),
+                 storage=None):
         self.policy, self.membership = policy, membership
         self.command, self.inspector = command, inspector
+        self.storage = storage
         self.meminfo, self.cpuinfo, self.lock_path = Path(meminfo), Path(cpuinfo), Path(lock_path)
 
     @contextmanager
@@ -120,10 +123,18 @@ class CpuDockerRuntime:
             raise RuntimeRefused("invalid Docker storage root")
         return root
 
+    def _cpu_storage_source(self, service_id):
+        source = self.storage.source(service_id) if self.storage else None
+        if source and self.command(("ps", "--quiet", "--no-trunc", "--filter",
+                                    "label=" + STORAGE_LABEL + "=" + service_id), timeout=3).strip():
+            raise RuntimeRefused("another CPU job is using the service storage")
+        return source
+
     def preflight(self, run):
         spec = run["spec"]
         image = self.inspector(spec["image"])
-        preview_cpu_job(spec, self.policy, image)  # Revalidates image, CPU-only and no volumes.
+        preview_cpu_job(spec, self.policy, image)  # Reject image-declared volumes.
+        self._cpu_storage_source(spec["id"])
         flags = [line.split(":", 1)[1].split() for line in self.cpuinfo.read_text().splitlines()
                  if line.split(":", 1)[0].strip() == "flags" and ":" in line]
         if not flags or any("avx" not in processor for processor in flags):
@@ -206,6 +217,11 @@ class CpuDockerRuntime:
         service["runtime"] = "runc"
         service["security_opt"].append("seccomp=builtin")
         service["labels"] = {LABEL: str(run["id"])}
+        source = self._cpu_storage_source(spec["id"])
+        if source:
+            from platform_member_storage import MemberStorage
+            service["volumes"] = [MemberStorage.compose_bind(source)]
+            service["labels"][STORAGE_LABEL] = spec["id"]
         document = yaml.safe_dump(compose, sort_keys=True)
         self.command(("compose", "--project-directory", "/run/gnuvil-ai", "--project-name", project,
                       "--file", "-", "--profile", "member-" + spec["id"], "create", "--no-build",
@@ -213,7 +229,14 @@ class CpuDockerRuntime:
         ids = self.command(("ps", "--all", "--quiet", "--no-trunc", "--filter", "label=" + LABEL + "=" + str(run["id"]),
                             "--filter", "label=com.docker.compose.project=" + project), timeout=3).splitlines()
         if len(ids) != 1 or not CONTAINER_ID.fullmatch(ids[0]): raise RuntimeRefused("container not uniquely identified")
-        self._validate_created(self._inspect(ids[0]), run, assessment["image_id"])
+        obj = self._inspect(ids[0])
+        if source:
+            from platform_member_storage import MemberStorage
+            if (obj["Config"]["Labels"].get(STORAGE_LABEL) != spec["id"]
+                    or self._cpu_storage_source(spec["id"]) != source):
+                raise RuntimeRefused("service storage label or source changed")
+            MemberStorage.isolate_for_validation(obj, source)
+        self._validate_created(obj, run, assessment["image_id"])
         started = self.command(("start", "--", ids[0]), timeout=5).strip()
         if started != ids[0]: raise RuntimeRefused("container start not confirmed")
         return ids[0]

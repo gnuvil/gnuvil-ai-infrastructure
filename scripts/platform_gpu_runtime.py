@@ -18,6 +18,7 @@ from platform_compose import preview_cpu_job, preview_cpu_web
 from platform_cpu_jobs import CONTAINER_ID
 from platform_cpu_runtime import CpuDockerRuntime, RuntimeRefused, LABEL as CPU_LABEL
 from platform_image import assess_image
+from platform_member_storage import MemberStorage
 from platform_state import role, timestamp, utcnow, validate_spec
 from platform_web_runtime import private_network
 from service_runtime import hold_drain_services, probe
@@ -30,10 +31,11 @@ GPU_UUID = re.compile(r'GPU-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F
 class GpuDockerRuntime(CpuDockerRuntime):
     requires_persisted_proof = True
 
-    def __init__(self, policy, membership, store, gpu, gpu_policy, *, web_services=(), **kwargs):
+    def __init__(self, policy, membership, store, gpu, gpu_policy, *, web_services=(), storage=None, **kwargs):
         super().__init__(policy, membership, **kwargs)
         self.store, self.gpu, self.gpu_policy = store, gpu, gpu_policy
         self.web_services = frozenset(web_services)
+        self.storage = storage
 
     def exclusive(self):
         return self.gpu.gpu_lock()
@@ -111,6 +113,9 @@ class GpuDockerRuntime(CpuDockerRuntime):
             raise RuntimeRefused("GPU web service has no approved lifecycle adapter")
         return preview_cpu_web(cpu_spec, self.policy, image)
 
+    def _storage_source(self, spec):
+        return self.storage.source(spec["id"]) if self.storage else None
+
     def preflight(self, lease):
         spec, limits = lease['spec'], self.policy['gpu_jobs']
         if not spec['gpu'] or (spec['mode'] != 'job' and spec['id'] not in self.web_services):
@@ -122,6 +127,7 @@ class GpuDockerRuntime(CpuDockerRuntime):
             return False
         # Reuse the CPU sandbox validation with the GPU flag removed; no job is run.
         self._preview(spec, image)
+        self._storage_source(spec)
         flags = [line.split(':', 1)[1].split() for line in self.cpuinfo.read_text().splitlines()
                  if ':' in line and line.split(':', 1)[0].strip() == 'flags']
         if not flags or any('avx' not in item for item in flags): return False
@@ -137,7 +143,7 @@ class GpuDockerRuntime(CpuDockerRuntime):
         if any(not CONTAINER_ID.fullmatch(item) for item in ids): return False
         return len(ids) < limits['max_retained_containers']
 
-    def _validate_gpu_created(self, obj, lease, image_id, gpu_uuid, project):
+    def _validate_gpu_created(self, obj, lease, image_id, gpu_uuid, project, source=None):
         cfg, host = obj.get('Config'), obj.get('HostConfig')
         if not isinstance(cfg, dict) or not isinstance(host, dict): raise RuntimeRefused('container configuration unavailable')
         labels = cfg.get('Labels') or {}
@@ -160,6 +166,7 @@ class GpuDockerRuntime(CpuDockerRuntime):
         if lease['spec']['mode'] == 'service':
             private_network(self.command, obj, project)
             normalized['HostConfig']['NetworkMode'] = 'none'
+        MemberStorage.isolate_for_validation(normalized, source)
         super()._validate_created(normalized, lease, image_id)
 
     def start(self, lease):
@@ -179,6 +186,9 @@ class GpuDockerRuntime(CpuDockerRuntime):
         compose['name'] = project
         definition = compose['services'][spec['id']]
         definition.update(image=assessment['image_id'], runtime='runc', labels={GPU_LABEL: str(lease_id)})
+        source = self._storage_source(spec)
+        if source:
+            definition['volumes'] = [MemberStorage.compose_bind(source)]
         definition['security_opt'].append('seccomp=builtin')
         definition['deploy'] = {'resources': {'reservations': {'devices': [{'driver': 'nvidia', 'device_ids': [uuid], 'capabilities': ['gpu']}]}}}
         document = yaml.safe_dump(compose, sort_keys=True)
@@ -188,7 +198,9 @@ class GpuDockerRuntime(CpuDockerRuntime):
         ids = self.command(('ps', '--all', '--quiet', '--no-trunc', '--filter', 'label=' + GPU_LABEL + '=' + str(lease_id),
                             '--filter', 'label=com.docker.compose.project=' + project), timeout=3).splitlines()
         if len(ids) != 1 or not CONTAINER_ID.fullmatch(ids[0]): raise RuntimeRefused('lease container is not unique')
-        self._validate_gpu_created(self._inspect(ids[0]), lease, assessment['image_id'], uuid, project)
+        self._validate_gpu_created(self._inspect(ids[0]), lease, assessment['image_id'], uuid, project, source)
+        if source != self._storage_source(spec):
+            raise RuntimeRefused('service storage changed before start')
         if self._uuid() != uuid: raise RuntimeRefused('GPU identity changed')
         if self.command(('start', '--', ids[0]), timeout=5).strip() != ids[0]:
             raise RuntimeRefused('container start is uncertain')

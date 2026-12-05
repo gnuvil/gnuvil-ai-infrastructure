@@ -351,12 +351,14 @@ class Dispatcher:
         import threading
         from platform_cpu_jobs import CpuJobs, CpuScheduler
         from platform_cpu_runtime import CpuDockerRuntime
+        from platform_member_storage import configured_member_storage
         from platform_identity_lookup import AuthentikMembership, read_api_token
         if not self.policy["cpu_jobs"]["enabled"]:
             return False
         try:
             identity = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
-            runtime = CpuDockerRuntime(self.policy, identity)
+            storage = configured_member_storage(self.policy)
+            runtime = CpuDockerRuntime(self.policy, identity, storage=storage) if storage is not None else CpuDockerRuntime(self.policy, identity)
             scheduler = CpuScheduler(CpuJobs(self._get_store()), runtime)
             scheduler.recover_after_restart()
         except Exception as error:
@@ -385,6 +387,7 @@ class Dispatcher:
         import os
         import threading
         from platform_gpu_runtime import GpuDockerRuntime
+        from platform_member_storage import configured_member_storage
         from platform_identity_lookup import AuthentikMembership, read_api_token
         from platform_scheduler import Scheduler
         from platform_state import SERVICE_ID
@@ -397,11 +400,12 @@ class Dispatcher:
             web_services = [value.strip() for value in os.environ.get("PLATFORM_GPU_WEB_SERVICES", "").split(",") if value.strip()]
             if len(web_services) > 100 or any(not SERVICE_ID.fullmatch(value) for value in web_services):
                 raise ValueError("Invalid GPU web service allowlist")
+            storage = configured_member_storage(self.policy)
             if project and compose:
                 from platform_builtin_gpu import BuiltinRuntime
-                runtime = BuiltinRuntime(self.policy, identity, store, gpu, gpu_policy, project=project, compose=compose, web_services=web_services)
-            elif web_services:
-                runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy, web_services=web_services)
+                runtime = BuiltinRuntime(self.policy, identity, store, gpu, gpu_policy, project=project, compose=compose, web_services=web_services, storage=storage)
+            elif web_services or storage is not None:
+                runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy, web_services=web_services, storage=storage)
             else:
                 runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy)
             scheduler = Scheduler(store, runtime)
@@ -444,16 +448,8 @@ class Dispatcher:
             return
         try:
             membership = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
-            storage = None
-            if os.environ.get("PLATFORM_MEMBER_STORAGE") == "1":
-                from pathlib import Path
-                from platform_member_storage import MemberStorage
-                from service_config import UniqueKeyLoader
-                import yaml
-                limits = yaml.load(read_api_token(Path("/etc/gnuvil-ai/member-storage.yaml")), Loader=UniqueKeyLoader)
-                data_root = Path(os.environ.get("GNUVIL_DATA_ROOT", "/srv/ai-data"))
-                execution = self.policy["execution_preview"]
-                storage = MemberStorage(data_root / "member-services", limits, execution["uid"], execution["gid"])
+            from platform_member_storage import configured_member_storage
+            storage = configured_member_storage(self.policy)
             runtime = WebRuntime(self._get_store(), membership, storage=storage)
             runtime.recover_after_restart()
             self.web_runtime = runtime

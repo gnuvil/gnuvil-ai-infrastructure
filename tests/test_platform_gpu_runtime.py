@@ -138,11 +138,21 @@ class GpuRuntimeTests(unittest.TestCase):
         self.command.obj['Config']['Labels'] = {GPU_LABEL: str(self.lease), 'com.docker.compose.project': project}
         self.command.obj['NetworkSettings'] = {'Networks': {network: {'NetworkID': 'private-id', 'IPAddress': '172.20.0.2'}}}
         self.command.obj['HostConfig']['NetworkMode'] = network
+        source = "/srv/ai-data/member-services/web-gpu/data"
+        self.runtime.storage = Mock(source=lambda service: source if service == service_id else None)
+        self.command.obj['HostConfig']['Mounts'] = [{"Target": "/data", "Source": source, "Type": "bind",
+                                                   "BindOptions": {"Propagation": "rprivate"}}]
+        self.command.obj['Mounts'] = [{"Destination": "/data", "Source": source, "Type": "bind",
+                                       "RW": True, "Propagation": "rprivate"}]
         self.runtime.gpu_policy['stop_timeout_seconds'] = 20
         self.gpu.wait_until = lambda predicate, *_: self.assertTrue(predicate())
         now = utcnow()
         self.scheduler.tick(now)
         self.assertEqual(self.row()['status'], 'starting')
+        import yaml
+        create = next(kw for args, kw in self.command.calls if args[0] == "compose")
+        bind = yaml.safe_load(create["input_text"])["services"][service_id]["volumes"][0]
+        self.assertEqual((bind["source"], bind["target"], bind["bind"]["create_host_path"]), (source, "/data", False))
         with patch("platform_gpu_runtime.probe", return_value={"ready": True, "busy": False, "drained": False}):
             self.scheduler.tick(now + timedelta(seconds=1))
         self.assertEqual(self.row()['status'], 'ready')
