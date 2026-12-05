@@ -101,10 +101,11 @@ class DeletionTests(unittest.TestCase):
             db.execute('DROP TABLE notification_preferences')
             db.execute('DROP TABLE discord_oauth_states')
             db.execute('DROP TABLE discord_links')
+            db.execute('DROP TABLE discord_interaction_receipts')
             db.execute('PRAGMA user_version=5')
         store = Store(self.path, POLICY)
         with store.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 10)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
             self.assertIsNone(db.execute('SELECT deleted_at FROM services').fetchone()[0])
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'queued')
 

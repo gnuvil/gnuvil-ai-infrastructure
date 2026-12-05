@@ -200,10 +200,11 @@ class SchedulerTests(unittest.TestCase):
             db.execute("DROP TABLE notification_preferences")
             db.execute("DROP TABLE discord_oauth_states")
             db.execute("DROP TABLE discord_links")
+            db.execute("DROP TABLE discord_interaction_receipts")
             db.execute("PRAGMA user_version=7")
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
             row = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.first,)).fetchone()
             self.assertEqual(tuple(row), ("failed", "legacy_approval_unverified"))
             active = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.second,)).fetchone()
