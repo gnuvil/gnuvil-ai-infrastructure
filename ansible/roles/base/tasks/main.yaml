@@ -15,6 +15,7 @@
       - make
       - pciutils
       - python3-yaml
+      - python3-cryptography
       - qemu-guest-agent
       - tzdata
     state: present
