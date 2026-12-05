@@ -1,10 +1,12 @@
 """Discord transport tests with no network or bot account."""
+from io import BytesIO
 import json
 import unittest
 from pathlib import Path
 import sys
+from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from discord_bot_client import DiscordBotClient, DeliveryError
+from discord_bot_client import DiscordBotClient, DeliveryError, DeliveryRateLimited
 
 
 class Response:
@@ -31,6 +33,19 @@ class DiscordBotClientTests(unittest.TestCase):
         payload = json.loads(opener.calls[1][0].data)
         self.assertEqual(payload['allowed_mentions'], {'parse': []})
         self.assertEqual(payload['components'][0]['components'][0]['custom_id'], 'signed')
+
+    def test_rate_limit_reads_retry_delay_and_scope_without_exposing_body(self):
+        class Limited:
+            def open(self, request, timeout):
+                body = b'{"retry_after": 65.5, "global": true, "message": "private detail"}'
+                raise HTTPError(request.full_url, 429, "rate limited", {"Retry-After": "65"}, BytesIO(body))
+
+        bot = DiscordBotClient("x" * 30, opener=Limited())
+        with self.assertRaises(DeliveryRateLimited) as error:
+            bot.send_dm("123456789012345678", "hello")
+        self.assertEqual(error.exception.retry_after, 65.5)
+        self.assertTrue(error.exception.global_limit)
+        self.assertNotIn("private detail", str(error.exception))
 
     def test_invalid_input_and_failure_are_safe(self):
         opener = Opener()

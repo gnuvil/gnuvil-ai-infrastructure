@@ -6,7 +6,7 @@ from datetime import timedelta
 from unittest.mock import Mock
 
 from test_platform_discord_control import ButtonTests
-from discord_bot_client import DeliveryError
+from discord_bot_client import DeliveryError, DeliveryRateLimited
 from discord_outbox import Outbox
 from platform_state import timestamp
 
@@ -103,6 +103,20 @@ class OutboxTests(ButtonTests):
         client = Mock()
         self.assertTrue(Outbox(self.store, client, None).deliver_one(self.now))
         self.assertIn("서비스 등록이 승인", client.send_dm.call_args.args[1])
+
+    def test_rate_limit_persists_retry_and_global_cooldown_blocks_other_notices(self):
+        self.prepare()
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO discord_outbox(owner_uid,category,object_id,event) VALUES (?, 'test', 0, 'test')",
+                       (self.store_principal().uid,))
+        self.client.send_dm.side_effect = [DeliveryRateLimited(70.5, global_limit=True), "test", "ready"]
+        self.assertTrue(self.outbox.deliver_one(self.now))
+        with self.store.connect() as db:
+            notice = db.execute("SELECT next_attempt FROM discord_outbox WHERE event='ready'").fetchone()
+        self.assertEqual(notice["next_attempt"], timestamp(self.now + timedelta(seconds=70.5)))
+        self.assertFalse(self.outbox.deliver_one(self.now + timedelta(seconds=60)))
+        self.assertEqual(self.client.send_dm.call_count, 1)
+        self.assertTrue(self.outbox.deliver_one(self.now + timedelta(seconds=71)))
 
     def test_delivery_exhaustion_stops_retrying(self):
         from discord_outbox import MAX_ATTEMPTS

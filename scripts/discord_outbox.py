@@ -1,8 +1,8 @@
 """Deliver persisted notification events with bounded retries and live preferences."""
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
-from discord_bot_client import DeliveryError
+from discord_bot_client import DeliveryError, DeliveryRateLimited
 from platform_discord import notice_text
 from platform_discord_control import ButtonRefused
 from platform_state import timestamp, utcnow
@@ -13,6 +13,7 @@ MAX_ATTEMPTS = 7
 class Outbox:
     def __init__(self, store, client, controls):
         self.store, self.client, self.controls = store, client, controls
+        self.resume_delivery_at = None
 
     @staticmethod
     def _warning_threshold(expires, now):
@@ -50,8 +51,11 @@ class Outbox:
 
     def deliver_one(self, now=None):
         """Call under the bot's exclusive process lock; never hold a DB lock over HTTP."""
+        injected_now = now
         now = now or utcnow()
         self._enqueue_reminder(now)
+        if self.resume_delivery_at and self.resume_delivery_at > now:
+            return False
         with closing(self.store.connect()) as db:
             row = db.execute('''SELECT o.*, d.discord_id, p.job_events, p.lease_events, p.service_events,
                 r.expires_at AS reminder_expiry, r.threshold, l.status AS lease_status, l.expires_at AS current_expiry
@@ -85,15 +89,24 @@ class Outbox:
                 pass  # A stale ready notification has no actionable buttons.
         try:
             self.client.send_dm(row['discord_id'], content, buttons=buttons)
-        except DeliveryError:
-            attempts = row['attempts'] + 1
+        except DeliveryError as error:
+            attempts = row["attempts"] + 1
             delay = min(3600, 30 * (2 ** min(attempts - 1, 7)))
+            failed_at = injected_now or utcnow()
+            if isinstance(error, DeliveryRateLimited):
+                delay = max(delay, error.retry_after)
+            try:
+                retry_at = failed_at + timedelta(seconds=delay)
+            except OverflowError:
+                retry_at = datetime.max.replace(tzinfo=timezone.utc)
+            if isinstance(error, DeliveryRateLimited) and error.global_limit:
+                self.resume_delivery_at = retry_at
             exhausted = attempts >= MAX_ATTEMPTS
             with self.store.transaction() as db:
                 db.execute("""UPDATE discord_outbox SET attempts=?, next_attempt=?, delivered_at=?, last_error=?
                               WHERE id=? AND delivered_at IS NULL""",
-                           (attempts, None if exhausted else timestamp(now + timedelta(seconds=delay)),
-                            timestamp(now) if exhausted else None,
+                           (attempts, None if exhausted else timestamp(retry_at),
+                            timestamp(failed_at) if exhausted else None,
                             "delivery_abandoned" if exhausted else "delivery_failed", row["id"]))
         else:
             with self.store.transaction() as db:

@@ -1,5 +1,7 @@
 """Discord DM transport for the separate bot; no network calls until invoked."""
 import json
+from math import isfinite
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from platform_discord import SNOWFLAKE
@@ -8,6 +10,37 @@ from platform_identity_lookup import NoRedirect
 
 class DeliveryError(Exception):
     """Delivery failed; callers may schedule a retry without logging secrets."""
+
+
+class DeliveryRateLimited(DeliveryError):
+    def __init__(self, retry_after, global_limit=False):
+        super().__init__("Discord rate limit")
+        self.retry_after = retry_after
+        self.global_limit = global_limit
+
+
+def _read_rate_limit(response):
+    headers = response.headers or {}
+    with response:
+        try:
+            body = response.read(16385)
+            data = json.loads(body) if len(body) <= 16384 else {}
+        except (OSError, ValueError):
+            data = {}
+    data = data if isinstance(data, dict) else {}
+    delays = []
+    for value in (headers.get("Retry-After"), data.get("retry_after")):
+        if isinstance(value, bool):
+            continue
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if isfinite(seconds) and seconds >= 0:
+            delays.append(seconds)
+    global_limit = (headers.get("X-RateLimit-Scope") == "global"
+                    or headers.get("X-RateLimit-Global") == "true" or data.get("global") is True)
+    return DeliveryRateLimited(max(delays, default=0), global_limit)
 
 
 class DiscordBotClient:
@@ -34,6 +67,11 @@ class DiscordBotClient:
             if not isinstance(value, dict):
                 raise DeliveryError('Invalid Discord response')
             return value
+        except HTTPError as exc:
+            if exc.code == 429:
+                raise _read_rate_limit(exc) from None
+            exc.close()
+            raise DeliveryError('Discord request failed') from None
         except Exception as exc:
             raise DeliveryError('Discord request failed') from exc
 
