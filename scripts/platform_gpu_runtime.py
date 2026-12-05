@@ -14,6 +14,8 @@ import shutil
 
 import yaml
 
+from member_gpu_lifecycle import LIFECYCLE_PORT
+
 from platform_compose import preview_cpu_job, preview_cpu_web
 from platform_cpu_jobs import CONTAINER_ID
 from platform_cpu_runtime import CpuDockerRuntime, RuntimeRefused, LABEL as CPU_LABEL
@@ -24,7 +26,6 @@ from platform_web_runtime import private_network
 from service_runtime import hold_drain_services, probe
 
 GPU_LABEL = 'org.gnuvil.gpu.lease'
-LIFECYCLE_PORT = 9009
 GPU_UUID = re.compile(r'GPU-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}\Z')
 
 

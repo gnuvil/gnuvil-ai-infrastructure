@@ -178,7 +178,7 @@ NPM 컨테이너가 읽는 보호된 디렉터리의 두 include는 운영 설�
 
 `PLATFORM_GPU_WEB_SERVICES`는 관리자가 안전한 종료 계약을 확인한 서비스 ID의 쉼표 구분 목록이다. 기본값은 빈 목록이다. 서비스에 대한 현재 버전 승인과 Ivy Bridge·V100 호환성 확인 기록도 필요하다. 대상 이미지는 별도 관리 포트 TCP 9009에서 `GET /state`와 `POST /drain`을 제공해야 한다. 등록한 앱 포트는 9009와 달라야 한다. 관리 포트는 포털 게이트웨이에서 공개하지 않는다.
 
-`/state`는 `ready`, `busy`, `drained`를 불리언으로 반환한다. `POST /drain`에 `{"hold":true}`가 전달되면 신규 작업을 원자적으로 차단하고 진행 중인 작업이 끝날 때까지 차단을 유지해야 한다. 작업을 시작했는지 알 수 없는 요청을 유휴로 보고해서는 안 된다. 관리자는 서비스를 허용 목록에 추가하기 전에 이미지의 이 계약을 검증한다. 사용권 실행기는 차단 상태와 유휴 상태를 재확인한 뒤 정상 종료 신호를 보낸다. 상태를 확인할 수 없으면 복구 대기 상태로 전환한다.
+`/state`는 `ready`, `busy`, `drained`를 불리언으로 반환한다. `POST /drain`에 `{"hold":true}`가 전달되면 신규 작업을 원자적으로 차단하고 진행 중인 작업이 끝날 때까지 차단을 유지해야 한다. 작업을 시작했는지 알 수 없는 요청을 유휴로 보고해서는 안 된다. 관리자는 서비스를 허용 목록에 추가하기 전에 이미지의 이 계약을 검증한다. Python 앱은 저장소의 `scripts/member_gpu_lifecycle.py`를 이미지에 포함해 작업 상태와 관리 포트를 구현할 수 있다. 사용권 실행기는 차단 상태와 유휴 상태를 재확인한 뒤 정상 종료 신호를 보낸다. 상태를 확인할 수 없으면 복구 대기 상태로 전환한다.
 
 게이트웨이를 구성하면 준비 상태의 사용권 소유자가 대기열의 서비스 링크를 사용할 수 있다. 반환되거나 만료된 뒤에는 새 요청이 차단된다. 현재 GPU 웹 컨테이너는 사용권별로 생성되며, 회원 GPU 웹은 서비스 ID에 연결된 영구 데이터가 있으면 사용권마다 같은 파일 시스템을 /data로 마운트한다. 실제 Docker·GPU·관리 포트·NPM 연동은 운영 검증 단계에 남긴다.
 
@@ -197,3 +197,26 @@ sudo /usr/bin/python3 scripts/platform-preflight.py --feature gpu --feature down
 ```
 
 데이터나 containerd 경로를 변경한 환경은 `--data-root`와 `--containerd-root`를 같은 값으로 전달한다. 명령은 로컬 Docker 정보, 하드웨어, 마운트와 필요한 파일 권한만 조회하며 비밀값이나 Docker 응답 원문을 출력하지 않는다. 체크아웃 보호, Docker 격리, V100 및 R580 기준, 저장 공간, 게이트웨이·Discord 준비 조건의 항목별 결과를 보고한다. 실제 Compose 실행, GPU 추론, Authentik 역할 전달, NPM 우회 방지, Discord DM·버튼 및 OAuth 콜백 로그 검증은 이 검사와 별도로 진행한다.
+
+### Python GPU 앱에서 안전 종료 연결
+
+앱 이미지에 `scripts/member_gpu_lifecycle.py`를 포함한다. 애플리케이션이 시작할 때 하나의 `WorkGate`를 만들고 앱과 같은 프로세스에서 관리 리스너를 실행한다. 앱이 준비되면 `mark_ready()`를 호출한다. 아래는 프레임워크와 무관한 연결 예시다.
+
+```python
+from member_gpu_lifecycle import WorkClosed, WorkGate, lifecycle_listener
+
+gate = WorkGate()
+
+def submit_gpu_work(inputs):
+    try:
+        with gate.work():
+            return run_inference_to_completion(inputs)
+    except WorkClosed:
+        return unavailable_response()  # 앱에서는 HTTP 503 등으로 응답한다.
+
+with lifecycle_listener(gate):
+    # serve_app은 앱을 시작하고 실제로 준비된 시점에 on_ready를 호출한다.
+    serve_app(on_ready=gate.mark_ready, submit=submit_gpu_work)
+```
+
+작업을 큐에 넣기 전에 `work()`에 진입하고 추론과 결과 저장이 끝날 때까지 유지한다. 스트리밍이 끊기거나 요청이 취소돼도 백엔드 작업이 계속 실행 중이면 그 실행이 끝날 때까지 작업을 추적한다. 여러 워커 프로세스에 각각 게이트를 두면 다른 워커의 작업을 놓치므로 예제는 단일 프로세스를 전제로 한다. 다중 프로세스 앱은 모든 워커의 입장과 작업 상태를 하나로 관리하는 어댑터가 필요하다. TCP 9009는 앱 포트나 게시 포트로 등록하지 않는다.
