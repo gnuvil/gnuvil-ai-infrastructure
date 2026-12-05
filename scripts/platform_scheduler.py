@@ -50,15 +50,18 @@ class Scheduler:
     def _current(self, db, lease_id):
         row = db.execute("""SELECT l.*, b.revision_id, b.spec AS bound_spec,
                                    s.status AS service_status, s.deleted_at, s.spec AS service_spec,
-                                   r.status AS revision_status, r.spec AS revision_spec
+                                   r.status AS revision_status, r.spec AS revision_spec,
+                                   c.checked_by, c.checked_at, c.cpu_evidence, c.gpu_evidence
                             FROM leases l JOIN gpu_lease_bindings b ON b.lease_id=l.id
                             JOIN services s ON s.id=l.service_id
                             JOIN service_revisions r ON r.id=b.revision_id AND r.service_id=l.service_id
+                            LEFT JOIN gpu_compatibility_checks c ON c.revision_id=r.id
                             WHERE l.id=?""", (lease_id,)).fetchone()
         try:
             spec = validate_spec(json.loads(row["bound_spec"]), self.store.policy) if row else None
             valid = (row and row["service_status"] == "approved" and row["deleted_at"] is None
                      and row["revision_status"] == "approved" and spec["gpu"]
+                     and all(row[key] for key in ("checked_by", "checked_at", "cpu_evidence", "gpu_evidence"))
                      and spec["id"] == row["service_id"] and row["gpu_group"] == row["service_id"]
                      and json.loads(row["service_spec"]) == spec and json.loads(row["revision_spec"]) == spec)
         except (TypeError, ValueError, KeyError):

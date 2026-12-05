@@ -7,7 +7,7 @@ from unittest.mock import patch
 import tempfile
 import unittest
 
-from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
+from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC, attest_gpu
 from platform_scheduler import Scheduler
 from platform_state import Store
 
@@ -59,9 +59,11 @@ class SchedulerTests(unittest.TestCase):
         self.store = Store(Path(self.tmp.name) / "state.db", POLICY)
         self.store.register(MEMBER, SPEC)
         self.store.decide(ADMIN, SPEC["id"], True)
+        attest_gpu(self.store, SPEC["id"])
         self.first = self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
         self.store.register(OTHER, {**SPEC, "id": "other-app"})
         self.store.decide(ADMIN, "other-app", True)
+        attest_gpu(self.store, "other-app")
         self.second = self.store.request_lease(OTHER, "other-app", "other-app", 60)
         self.runtime = Runtime()
         self.scheduler = Scheduler(self.store, self.runtime)
@@ -181,6 +183,23 @@ class SchedulerTests(unittest.TestCase):
         self.assertIsNone(self.row(self.first)["started_at"])
         self.assertEqual(self.row(self.second)["status"], "queued")
 
+    def test_removed_compatibility_evidence_prevents_start(self):
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM gpu_compatibility_checks WHERE revision_id=(SELECT revision_id FROM gpu_lease_bindings WHERE lease_id=?)", (self.first,))
+        self.tick()
+        self.assertEqual(self.row(self.first)["status"], "failed")
+        self.assertNotIn("start", [call[0] for call in self.runtime.calls])
+
+    def test_v11_migration_does_not_invent_gpu_evidence(self):
+        with self.store.transaction() as db:
+            db.execute("DROP TABLE gpu_compatibility_checks")
+            db.execute("PRAGMA user_version=11")
+        store = Store(self.store.path, POLICY)
+        scheduler = Scheduler(store, self.runtime)
+        scheduler.tick(self.now)
+        self.assertEqual(self.row(self.first)["status"], "failed")
+        self.assertNotIn("start", [call[0] for call in self.runtime.calls])
+
     def test_early_return_is_authorized_and_waits_for_safe_drain(self):
         self.tick()
         self.runtime.ready = "ready"
@@ -229,10 +248,11 @@ class SchedulerTests(unittest.TestCase):
             db.execute("DROP TABLE discord_oauth_states")
             db.execute("DROP TABLE discord_links")
             db.execute("DROP TABLE discord_interaction_receipts")
+            db.execute("DROP TABLE gpu_compatibility_checks")
             db.execute("PRAGMA user_version=7")
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
             row = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.first,)).fetchone()
             self.assertEqual(tuple(row), ("failed", "legacy_approval_unverified"))
             active = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.second,)).fetchone()

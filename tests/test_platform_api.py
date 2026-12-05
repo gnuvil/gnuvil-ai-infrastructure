@@ -135,6 +135,9 @@ class PlatformApiTests(unittest.TestCase):
             self.assertEqual(result["code"], "forbidden")
             admin = {"uid": "admin", "groups": "gnuvil-admins"}
             self.assertTrue(send(req("platform-decide", {"id": SPEC["id"], "approved": True}, **admin))["ok"])
+            attestation = {"revision": 1, "cpu_evidence": "Ivy Bridge AVX dependencies reviewed", "gpu_evidence": "V100 sm_70 CUDA support verified"}
+            self.assertEqual(send(req("platform-gpu-attest", attestation))["code"], "forbidden")
+            self.assertTrue(send(req("platform-gpu-attest", attestation, **admin))["ok"])
             self.assertEqual(send(req("platform-catalog", {}, uid="other"))["services"][0]["id"], SPEC["id"])
             settings = {"id": SPEC["id"], "changes": {"cpus": 2}}
             self.assertEqual(send(req("platform-update-settings", settings, uid="other"))["code"], "forbidden")

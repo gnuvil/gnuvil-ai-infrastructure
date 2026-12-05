@@ -248,6 +248,11 @@ class PlatformWebTests(unittest.TestCase):
         self.client.post('/platform/decision', headers=admin, data={'id': 'member-gpu', 'decision': 'approve'})
         self.dispatcher.gpu_enabled = True
         page = self.client.get('/platform/queue', headers=self.headers)
+        self.assertIn('호환성 검증이 완료된 GPU 서비스가 없습니다', page.text)
+        evidence = {'revision': '1', 'cpu_evidence': 'Ivy Bridge AVX dependencies reviewed', 'gpu_evidence': 'V100 sm_70 CUDA support verified'}
+        self.assertEqual(self.client.post('/platform/gpu-attest', headers=headers, data=evidence).status_code, 403)
+        self.assertEqual(self.client.post('/platform/gpu-attest', headers=admin, data=evidence).status_code, 200)
+        page = self.client.get('/platform/queue', headers=self.headers)
         self.assertIn('샘플 GPU', page.text)
         response = self.client.post('/platform/gpu-request', headers=headers, data={'id': 'member-gpu', 'minutes': '60'})
         self.assertEqual(response.status_code, 200)

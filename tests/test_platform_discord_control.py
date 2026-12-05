@@ -7,7 +7,7 @@ import unittest
 
 from platform_discord_control import ButtonRefused, DiscordLeaseControls
 from platform_state import Store, timestamp
-from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN
+from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN, attest_gpu
 
 
 class Membership:
@@ -22,6 +22,7 @@ class ButtonTests(unittest.TestCase):
         self.store = Store(Path(self.tmp.name) / 'state.db', POLICY)
         self.store.register(MEMBER, SPEC)
         self.store.decide(ADMIN, SPEC['id'], True)
+        attest_gpu(self.store, SPEC['id'])
         self.lease = self.store.request_lease(MEMBER, SPEC['id'], SPEC['id'], 60)
         self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
         self.discord = '123456789012345678'
@@ -82,10 +83,11 @@ class ButtonTests(unittest.TestCase):
     def test_v10_migration_preserves_account_and_active_lease(self):
         with self.store.transaction() as db:
             db.execute('DROP TABLE discord_interaction_receipts')
+            db.execute('DROP TABLE gpu_compatibility_checks')
             db.execute('PRAGMA user_version=10')
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 12)
             self.assertEqual(db.execute('SELECT discord_id FROM discord_links').fetchone()[0], self.discord)
             self.assertEqual(db.execute('SELECT status FROM leases').fetchone()[0], 'ready')
             self.assertEqual(db.execute('SELECT count(*) FROM discord_interaction_receipts').fetchone()[0], 0)

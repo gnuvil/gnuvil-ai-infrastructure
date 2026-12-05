@@ -77,8 +77,11 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             for row in rows:
                 revisions = db.execute("""SELECT id, spec, status, requested_by, created_at, decided_at, decided_by, cpu_verified_by, cpu_verified_at, cpu_verified_note
                                           FROM service_revisions WHERE service_id=? ORDER BY id DESC LIMIT 5""", (row["id"],)).fetchall()
-                current = db.execute("""SELECT id, cpu_verified_at, cpu_verified_by, cpu_verified_note FROM service_revisions
-                                        WHERE service_id=? AND status='approved' AND spec=? ORDER BY id DESC LIMIT 1""", (row["id"], row["spec"])).fetchone()
+                current = db.execute("""SELECT r.id, r.cpu_verified_at, r.cpu_verified_by, r.cpu_verified_note,
+                                               c.checked_by AS gpu_checked_by, c.checked_at AS gpu_checked_at,
+                                               c.cpu_evidence AS gpu_cpu_evidence, c.gpu_evidence
+                                        FROM service_revisions r LEFT JOIN gpu_compatibility_checks c ON c.revision_id=r.id
+                                        WHERE r.service_id=? AND r.status='approved' AND r.spec=? ORDER BY r.id DESC LIMIT 1""", (row["id"], row["spec"])).fetchone()
                 deletion = db.execute("""SELECT id, reason, requested_by, requested_at FROM service_deletion_requests
                                           WHERE service_id=? AND status='pending'""", (row["id"],)).fetchone()
                 current_spec = json.loads(row["spec"])
@@ -116,6 +119,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         return {"ok": True}
     if action == "platform-cpu-attest" and set(data) == {"revision", "evidence"}:
         store.attest_cpu_compatibility(principal, data["revision"], data["evidence"])
+        return {"ok": True}
+    if action == "platform-gpu-attest" and set(data) == {"revision", "cpu_evidence", "gpu_evidence"}:
+        store.attest_gpu_compatibility(principal, data["revision"], data["cpu_evidence"], data["gpu_evidence"])
         return {"ok": True}
     if action == "platform-cpu-history":
         return {"ok": True, **CpuJobs(store).search_history(principal, data)}

@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from test_platform_state import ADMIN, MEMBER, OTHER, POLICY
+from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, attest_gpu
 from test_platform_compose import JOB
 from platform_cpu_jobs import CpuJobs
 from platform_state import DeletionBlocked, Store
@@ -70,6 +70,7 @@ class DeletionTests(unittest.TestCase):
         spec = {**JOB, 'id':'gpu-job', 'gpu':True}
         self.store.register(OTHER, spec)
         self.store.decide(ADMIN, 'gpu-job', True)
+        attest_gpu(self.store, 'gpu-job')
         self.store.request_lease(OTHER, 'gpu-job', 'gpu-job', 60)
         request = self.store.request_service_deletion(OTHER, 'gpu-job', '')
         with self.assertRaises(DeletionBlocked): self.store.decide_service_deletion(ADMIN, request, True)
@@ -102,10 +103,11 @@ class DeletionTests(unittest.TestCase):
             db.execute('DROP TABLE discord_oauth_states')
             db.execute('DROP TABLE discord_links')
             db.execute('DROP TABLE discord_interaction_receipts')
+            db.execute('DROP TABLE gpu_compatibility_checks')
             db.execute('PRAGMA user_version=5')
         store = Store(self.path, POLICY)
         with store.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 12)
             self.assertIsNone(db.execute('SELECT deleted_at FROM services').fetchone()[0])
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'queued')
 

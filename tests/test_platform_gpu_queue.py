@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN
+from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN, attest_gpu
 from test_platform_api import SECRET, req
 from platform_api import Dispatcher, handle
 from platform_gpu_queue import GpuQueueUnavailable
@@ -18,6 +18,7 @@ class GpuQueueTests(unittest.TestCase):
         self.store = Store(Path(self.tmp.name) / 'state.db', POLICY)
         self.store.register(MEMBER, {**SPEC, 'environment': {'PRIVATE': 'dont-share'}})
         self.store.decide(ADMIN, SPEC['id'], True)
+        attest_gpu(self.store, SPEC['id'])
         self.request = req('platform-gpu-request', {'id': SPEC['id'], 'minutes': 60}, uid=MEMBER.uid)
 
     def test_new_requests_fail_closed_when_runtime_not_available(self):

@@ -63,7 +63,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if section is None:
             section = {"/platform/review": "new", "/platform/inspect-image": "detail", "/platform/preview-cpu": "detail", "/platform/preview-web": "detail",
                        "/platform/cpu-submit": "jobs", "/platform/cpu-cancel": "jobs", "/platform/cpu-retry": "jobs", "/platform/cpu-recover": "jobs", "/platform/cpu-logs": "jobs",
-                       "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin",
+                       "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin", "/platform/gpu-attest": "admin",
                        "/platform/delete-decide": "admin", "/platform/notification-settings": "settings"}.get(request.url.path, "my")
         if section == "admin" and result["role"] != "admin":
             return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
@@ -350,6 +350,25 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if not result.get("ok"):
             return await page(request, message=result.get("message", "검증을 기록할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, message="관리자의 CPU 호환성 검증 근거를 기록했습니다.")
+
+    @app.post("/platform/gpu-attest", response_class=HTMLResponse)
+    async def platform_gpu_attest(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            number = fields.get("revision", "")
+            if set(fields) != {"revision", "cpu_evidence", "gpu_evidence"} or not number.isascii() or not number.isdigit() or len(number) > 18 or int(number) < 1:
+                raise ValueError("Invalid verification")
+            result = await call(request, "platform-gpu-attest", {"revision": int(number), "cpu_evidence": fields["cpu_evidence"], "gpu_evidence": fields["gpu_evidence"]})
+        except PermissionError:
+            return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, message="GPU 호환성 확인 근거를 확인해 주세요.", status=400, section="admin")
+        except (OSError, TimeoutError):
+            return HTMLResponse("검증 기록 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, message=result.get("message", "검증을 기록할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400, section="admin")
+        return await page(request, message="관리자의 CPU 및 V100 호환성 검증 근거를 기록했습니다.", section="admin")
 
     @app.post("/platform/delete-request", response_class=HTMLResponse)
     async def platform_delete_request(request: Request):

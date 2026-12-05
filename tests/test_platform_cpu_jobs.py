@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
+from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC, attest_gpu
 from test_platform_compose import JOB
 from platform_cpu_jobs import CpuJobs, CpuScheduler, RecoveryUnavailable, RetryUnavailable
 from platform_state import Store
@@ -140,6 +140,7 @@ class CpuJobTests(unittest.TestCase):
         # A running GPU lease does not prevent an independent CPU reservation.
         self.store.register(OTHER, {**SPEC, 'id': 'gpu-app'})
         self.store.decide(ADMIN, 'gpu-app', True)
+        attest_gpu(self.store, 'gpu-app')
         lease = self.store.request_lease(OTHER, 'gpu-app', 'gpu-app', 60)
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='ready' WHERE id=?", (lease,))
@@ -302,6 +303,7 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TABLE discord_oauth_states')
             db.execute('DROP TABLE discord_links')
             db.execute('DROP TABLE discord_interaction_receipts')
+            db.execute('DROP TABLE gpu_compatibility_checks')
             db.execute('PRAGMA user_version=3')
         reopened = Store(self.path, POLICY)
         self.assertIsNone(CpuJobs(reopened).reserve_next())
@@ -324,10 +326,11 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TABLE discord_oauth_states')
             db.execute('DROP TABLE discord_links')
             db.execute('DROP TABLE discord_interaction_receipts')
+            db.execute('DROP TABLE gpu_compatibility_checks')
             db.execute('PRAGMA user_version=2')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 12)
             self.assertEqual(db.execute('SELECT status FROM services WHERE id=?', (JOB['id'],)).fetchone()[0], 'approved')
             self.assertEqual(db.execute('SELECT count(*) FROM service_revisions').fetchone()[0], 1)
 
@@ -346,10 +349,11 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TABLE discord_oauth_states')
             db.execute('DROP TABLE discord_links')
             db.execute('DROP TABLE discord_interaction_receipts')
+            db.execute('DROP TABLE gpu_compatibility_checks')
             db.execute('PRAGMA user_version=4')
         reopened = Store(self.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 12)
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run_id,)).fetchone()[0], 'recovery_required')
             self.assertEqual(db.execute('SELECT count(*) FROM cpu_recovery_events').fetchone()[0], 0)
 
@@ -472,10 +476,11 @@ class CpuJobTests(unittest.TestCase):
             db.execute('DROP TABLE discord_oauth_states')
             db.execute('DROP TABLE discord_links')
             db.execute('DROP TABLE discord_interaction_receipts')
+            db.execute('DROP TABLE gpu_compatibility_checks')
             db.execute('PRAGMA user_version=6')
         store = Store(self.path, POLICY)
         with store.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 12)
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'blocked')
         CpuJobs(store).retry(MEMBER, run)
 

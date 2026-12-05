@@ -23,6 +23,12 @@ SPEC = {"id": "member-app", "name": "회원 서비스", "image": "ghcr.io/gnuvil
         "mode": "service", "gpu": True, "port": 7860}
 
 
+def attest_gpu(store, service_id):
+    with store.connect() as db:
+        revision = db.execute("SELECT id FROM service_revisions WHERE service_id=? AND status='approved' ORDER BY id DESC LIMIT 1", (service_id,)).fetchone()[0]
+    store.attest_gpu_compatibility(ADMIN, revision, 'Ivy Bridge AVX dependencies reviewed', 'V100 sm_70 CUDA support verified')
+
+
 class PlatformStateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -32,6 +38,7 @@ class PlatformStateTests(unittest.TestCase):
     def approved(self):
         self.store.register(MEMBER, SPEC)
         self.store.decide(ADMIN, SPEC["id"], True)
+        attest_gpu(self.store, SPEC["id"])
 
     def test_notification_preferences_survive_reopen_and_v8_migration(self):
         self.approved()
@@ -40,6 +47,7 @@ class PlatformStateTests(unittest.TestCase):
             db.execute("DROP TABLE discord_oauth_states")
             db.execute("DROP TABLE discord_links")
             db.execute("DROP TABLE discord_interaction_receipts")
+            db.execute("DROP TABLE gpu_compatibility_checks")
             db.execute("PRAGMA user_version=8")
         store = Store(self.store.path, POLICY)
         initial = store.notification_preferences(MEMBER)
@@ -87,6 +95,24 @@ class PlatformStateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_spec({**SPEC, "image": image}, disabled)
 
+    def test_gpu_compatibility_is_admin_only_and_bound_to_current_revision(self):
+        self.store.register(MEMBER, SPEC)
+        self.store.decide(ADMIN, SPEC["id"], True)
+        with self.assertRaises(PermissionError):
+            self.store.attest_gpu_compatibility(MEMBER, 1, 'Ivy Bridge AVX dependencies reviewed', 'V100 sm_70 CUDA support verified')
+        with self.assertRaises(ValueError):
+            self.store.attest_gpu_compatibility(ADMIN, 1, 'short', 'V100 sm_70 CUDA support verified')
+        with self.assertRaises(ValueError):
+            self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        attest_gpu(self.store, SPEC["id"])
+        self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        revision = self.store.request_image_update(MEMBER, SPEC["id"], 'sha256:' + 'b' * 64)
+        self.store.decide_image_update(ADMIN, revision, True)
+        with self.assertRaises(ValueError):
+            self.store.attest_gpu_compatibility(ADMIN, 1, 'Ivy Bridge AVX dependencies reviewed', 'V100 sm_70 CUDA support verified')
+        with self.assertRaises(ValueError):
+            self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+
     def test_approval_and_ownership(self):
         self.store.register(MEMBER, SPEC)
         with self.assertRaises(PermissionError):
@@ -96,6 +122,9 @@ class PlatformStateTests(unittest.TestCase):
         self.store.decide(ADMIN, SPEC["id"], True)
         with self.assertRaises(PermissionError):
             self.store.request_lease(OTHER, SPEC["id"], SPEC["id"], 60)
+        with self.assertRaises(ValueError):
+            self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
+        attest_gpu(self.store, SPEC["id"])
         lease = self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
         with self.assertRaises(PermissionError):
             self.store.cancel(OTHER, lease)
@@ -136,6 +165,7 @@ class PlatformStateTests(unittest.TestCase):
         first = self.store.request_lease(MEMBER, SPEC["id"], SPEC["id"], 60)
         self.store.register(OTHER, {**SPEC, "id": "other-app"})
         self.store.decide(ADMIN, "other-app", True)
+        attest_gpu(self.store, "other-app")
         second = self.store.request_lease(OTHER, "other-app", "other-app", 60)
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='recovery_required' WHERE id=?", (first,))
@@ -158,7 +188,7 @@ class PlatformStateTests(unittest.TestCase):
             stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
         self.assertEqual(len(stores), 4)
         with self.store.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
 
     def test_unknown_database_version_rejected(self):
         with self.store.connect() as db:

@@ -172,7 +172,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -311,6 +311,14 @@ class Store:
                     action TEXT NOT NULL, response TEXT NOT NULL, created_at TEXT NOT NULL
                 )""")
                 db.execute("PRAGMA user_version=11")
+                version = 11
+            if version == 11:
+                db.execute("""CREATE TABLE gpu_compatibility_checks (
+                    revision_id INTEGER PRIMARY KEY REFERENCES service_revisions(id),
+                    checked_by TEXT NOT NULL, checked_at TEXT NOT NULL,
+                    cpu_evidence TEXT NOT NULL, gpu_evidence TEXT NOT NULL
+                )""")
+                db.execute("PRAGMA user_version=12")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -443,6 +451,30 @@ class Store:
             db.execute("UPDATE service_revisions SET cpu_verified_by=?, cpu_verified_at=?, cpu_verified_note=? WHERE id=?",
                        (principal.uid, timestamp(utcnow()), evidence.strip(), revision_id))
 
+    def attest_gpu_compatibility(self, principal, revision_id, cpu_evidence, gpu_evidence):
+        """Record manual CPU and V100 checks for the currently approved revision."""
+        if role(principal, self.policy) != "admin":
+            raise PermissionError("관리자만 호환성 검증을 기록할 수 있습니다.")
+        if type(revision_id) is not int or revision_id < 1:
+            raise ValueError("서비스 버전을 확인하세요.")
+        for evidence in (cpu_evidence, gpu_evidence):
+            if (not isinstance(evidence, str) or not 10 <= len(evidence.strip()) <= 500
+                    or any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
+                raise ValueError("각 호환성 확인 근거를 10~500자로 입력하세요.")
+        with self.transaction() as db:
+            row = db.execute("""SELECT r.spec, r.status, s.spec AS current_spec, s.status AS service_status,
+                                       s.deleted_at FROM service_revisions r JOIN services s ON s.id=r.service_id
+                                       WHERE r.id=?""", (revision_id,)).fetchone()
+            if not row or row["status"] != "approved" or row["service_status"] != "approved" or row["deleted_at"] is not None:
+                raise ValueError("승인된 현재 버전이 아닙니다.")
+            spec = validate_spec(json.loads(row["spec"]), self.policy)
+            if spec != json.loads(row["current_spec"]) or not spec["gpu"]:
+                raise ValueError("현재 승인된 GPU 서비스만 검증할 수 있습니다.")
+            db.execute("""INSERT INTO gpu_compatibility_checks(revision_id, checked_by, checked_at, cpu_evidence, gpu_evidence)
+                          VALUES (?, ?, ?, ?, ?) ON CONFLICT(revision_id) DO UPDATE SET checked_by=excluded.checked_by,
+                          checked_at=excluded.checked_at, cpu_evidence=excluded.cpu_evidence, gpu_evidence=excluded.gpu_evidence""",
+                       (revision_id, principal.uid, timestamp(utcnow()), cpu_evidence.strip(), gpu_evidence.strip()))
+
     def request_service_deletion(self, principal, service_id, reason):
         actor = role(principal, self.policy)
         if (not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id)
@@ -526,6 +558,10 @@ class Store:
             if not revision:
                 raise ValueError("현재 승인된 서비스 버전을 확인할 수 없습니다.")
             validate_spec(json.loads(revision["spec"]), self.policy)
+            check = db.execute("""SELECT checked_by, checked_at, cpu_evidence, gpu_evidence FROM gpu_compatibility_checks
+                                  WHERE revision_id=?""", (revision["id"],)).fetchone()
+            if not check or not all(check[key] for key in ("checked_by", "checked_at", "cpu_evidence", "gpu_evidence")):
+                raise ValueError("운영진의 CPU 및 V100 호환성 검증이 필요합니다.")
             cursor = db.execute("INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
                                 (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(utcnow())))
             db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
