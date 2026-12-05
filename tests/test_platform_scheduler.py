@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC, attest_gpu
+from platform_gpu_queue import GpuQueue
 from platform_scheduler import Scheduler
 from platform_state import Store
 
@@ -75,6 +76,25 @@ class SchedulerTests(unittest.TestCase):
 
     def tick(self, delta=0):
         self.scheduler.tick(self.now + timedelta(minutes=delta))
+
+    def test_builtin_uses_same_fifo_and_waits_until_drain_is_idle(self):
+        self.store.cancel(MEMBER, self.first)
+        self.store.cancel(OTHER, self.second)
+        self.runtime.builtins = {"llamacpp": "llama.cpp"}
+        self.runtime.start = lambda lease: {"targets": {lease["builtin"]: ["id", "image", "start"]}}
+        queue = GpuQueue(self.store, available=True, builtins=self.runtime.builtins)
+        lease = queue.request(MEMBER, "builtin:llamacpp", 60)
+        self.assertEqual(queue.snapshot(MEMBER)["waiting"][0]["service_name"], "llama.cpp")
+        self.tick()
+        self.runtime.ready = "ready"
+        self.tick(1)
+        self.tick(62)
+        self.tick(63)
+        self.assertEqual(self.row(lease)["status"], "draining")
+        self.runtime.drain_result = "idle"
+        self.tick(64)
+        self.tick(65)
+        self.assertEqual(self.row(lease)["status"], "completed")
 
     def test_fifo_ready_time_and_safe_drain(self):
         self.tick()
@@ -202,6 +222,7 @@ class SchedulerTests(unittest.TestCase):
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE IF EXISTS image_downloads')
+            db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
             db.execute("PRAGMA user_version=11")
         store = Store(self.store.path, POLICY)
         scheduler = Scheduler(store, self.runtime)
@@ -264,10 +285,11 @@ class SchedulerTests(unittest.TestCase):
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE IF EXISTS image_downloads')
+            db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
             db.execute("PRAGMA user_version=7")
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 15)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 16)
             row = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.first,)).fetchone()
             self.assertEqual(tuple(row), ("failed", "legacy_approval_unverified"))
             active = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.second,)).fetchone()

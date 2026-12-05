@@ -219,6 +219,7 @@ class GpuRuntimeTests(unittest.TestCase):
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE IF EXISTS image_downloads')
+            db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
             db.execute('PRAGMA user_version=12')
         reopened = Store(self.store.path, POLICY)
         scheduler = Scheduler(reopened, self.runtime)

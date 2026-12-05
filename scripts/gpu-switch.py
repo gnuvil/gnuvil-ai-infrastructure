@@ -141,7 +141,7 @@ def managed_specs(policy):
     return [service_spec(name, value) for name, value in policy["services"].items()]
 
 
-def stop_targets(project, specs, policy, config=None):
+def stop_targets(project, specs, policy, config=None, *, expected=None):
     targets = [target for spec in specs for target in spec["targets"]]
     active = active_containers(project, targets)
     if active:
@@ -149,6 +149,8 @@ def stop_targets(project, specs, policy, config=None):
         for target in targets:
             containers = container_ids(project, target, running=True)
             if containers:
+                if expected is not None and containers != [expected.get(target)]:
+                    raise ControlRefused("사용권의 컨테이너가 변경되어 종료를 중단했습니다.")
                 signal = config["services"][target].get("stop_signal", "SIGTERM")
                 if signal not in {"SIGTERM", "SIGINT"}:
                     raise RuntimeError("Unsupported stop signal")

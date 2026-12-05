@@ -172,7 +172,7 @@ class Controller:
         self.sampler_stop = threading.Event()
         if start_sampler:
             self.platform.start_cpu_worker()
-            self.platform.start_gpu_worker(gpu, self.policy)
+            self.platform.start_gpu_worker(gpu, self.policy, project=self.project, compose=self.compose)
             self.platform.start_image_worker()
             self.platform.configure_web_runtime()
             threading.Thread(target=self.sample, daemon=True, name="host-sampler").start()

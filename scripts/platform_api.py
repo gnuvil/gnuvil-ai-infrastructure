@@ -44,9 +44,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             image_worker.clear_uncertain(principal, data["id"])
             return {"ok": True}
     if action == "platform-gpu-queue" and data == {}:
-        return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled).snapshot(principal)}
+        return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None)).snapshot(principal)}
     if action == "platform-gpu-request" and set(data) == {"id", "minutes"}:
-        return {"ok": True, "lease_id": GpuQueue(store, available=gpu_enabled).request(principal, data["id"], data["minutes"])}
+        return {"ok": True, "lease_id": GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None)).request(principal, data["id"], data["minutes"])}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
@@ -351,7 +351,7 @@ class Dispatcher:
         self._cpu_thread.start()
         return True
 
-    def start_gpu_worker(self, gpu, gpu_policy):
+    def start_gpu_worker(self, gpu, gpu_policy, *, project=None, compose=None):
         """Start only with explicit policy, live membership and shared GPU lock."""
         import logging
         import os
@@ -366,6 +366,9 @@ class Dispatcher:
             identity = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
             store = self._get_store()
             runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy)
+            if project and compose:
+                from platform_builtin_gpu import BuiltinRuntime
+                runtime = BuiltinRuntime(self.policy, identity, store, gpu, gpu_policy, project=project, compose=compose)
             scheduler = Scheduler(store, runtime)
         except Exception as error:
             logging.getLogger("gnuvil.controller").error("GPU worker unavailable: %s", type(error).__name__)

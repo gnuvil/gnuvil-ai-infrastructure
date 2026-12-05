@@ -49,6 +49,12 @@ class Scheduler:
                 self._start_next()
 
     def _current(self, db, lease_id):
+        builtin = db.execute("""SELECT b.service, l.owner_uid, l.service_id FROM builtin_gpu_leases b
+            JOIN leases l ON l.id=b.lease_id WHERE b.lease_id=?""", (lease_id,)).fetchone()
+        if builtin:
+            if builtin["service"] not in getattr(self.runtime, "builtins", {}):
+                return None
+            return {"id": lease_id, "owner_uid": builtin["owner_uid"], "service_id": builtin["service_id"], "builtin": builtin["service"]}
         row = db.execute("""SELECT l.*, b.revision_id, b.spec AS bound_spec,
                                    s.status AS service_status, s.deleted_at, s.spec AS service_spec,
                                    r.status AS revision_status, r.spec AS revision_spec,
@@ -109,7 +115,12 @@ class Scheduler:
                 return
             try:
                 proof = self.runtime.start(lease)
-                if getattr(self.runtime, "requires_persisted_proof", False):
+                if "builtin" in lease:
+                    if not proof or not proof.get("targets"):
+                        raise ValueError("invalid built-in workload proof")
+                    db.execute("UPDATE builtin_gpu_leases SET workload=?, work_status='starting' WHERE lease_id=?",
+                               (json.dumps(proof, sort_keys=True), lease["id"]))
+                elif getattr(self.runtime, "requires_persisted_proof", False):
                     if (not isinstance(proof, dict) or set(proof) != {"container_id", "started_at", "image_id", "gpu_uuid"}
                             or not isinstance(proof["container_id"], str) or not re.fullmatch(r"[a-f0-9]{64}", proof["container_id"])
                             or not isinstance(proof["image_id"], str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", proof["image_id"])

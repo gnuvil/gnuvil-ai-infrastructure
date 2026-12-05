@@ -12,25 +12,28 @@ class GpuQueueUnavailable(Exception):
 
 
 class GpuQueue:
-    def __init__(self, store, *, available=False):
+    def __init__(self, store, *, available=False, builtins=None):
         self.store, self.available = store, available is True
+        self.builtins = builtins or {}
 
     def snapshot(self, principal):
         actor = role(principal, self.store.policy)
         with closing(self.store.connect()) as db:
             rows = db.execute("""SELECT l.id, l.owner_uid, l.service_id, l.status, l.requested_minutes,
                        l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, s.spec,
-                       w.work_status, w.checked_at, w.exit_code,
-                       (w.lease_id IS NOT NULL) AS has_workload
-                       FROM leases l JOIN services s ON s.id=l.service_id LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
+                       coalesce(b.work_status,w.work_status) AS work_status, coalesce(b.checked_at,w.checked_at) AS checked_at,
+                       coalesce(b.exit_code,w.exit_code) AS exit_code, b.name AS builtin_name,
+                       (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
+                       FROM leases l LEFT JOIN services s ON s.id=l.service_id LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
+                       LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
                        WHERE l.status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')
                        ORDER BY CASE WHEN l.status='queued' THEN 1 ELSE 0 END, l.id LIMIT 102""").fetchall()
         active, waiting = None, []
         for row in rows[:101]:
             own = row['owner_uid'] == principal.uid
             can_manage = own or actor == 'admin'
-            spec = json.loads(row['spec'])
-            item = {'id': row['id'], 'service_id': row['service_id'], 'service_name': spec['name'],
+            name = row['builtin_name'] or (json.loads(row['spec'])['name'] if row['spec'] else row['service_id'])
+            item = {'id': row['id'], 'service_id': row['service_id'], 'service_name': name,
                     'status': row['status'], 'requested_minutes': row['requested_minutes'],
                     'created_at': row['created_at'], 'started_at': row['started_at'],
                     'expires_at': row['expires_at'], 'extensions': row['extensions'],
@@ -41,7 +44,7 @@ class GpuQueue:
             if actor == 'admin': item['owner_uid'] = row['owner_uid']
             if row['status'] == 'queued': waiting.append(item)
             else: active = item
-        return {'available': self.available, 'active': active, 'waiting': waiting,
+        return {'available': self.available, 'builtins': self.builtins, 'active': active, 'waiting': waiting,
                 'truncated': len(rows) > 101, 'max_extensions': self.store.policy['leases']['max_extensions'],
                 'extension_minutes': self.store.policy['leases']['extension_minutes']}
 
@@ -49,6 +52,21 @@ class GpuQueue:
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
         try:
+            if isinstance(service_id, str) and service_id.startswith("builtin:"):
+                key = service_id.removeprefix("builtin:")
+                settings = self.store.policy["leases"]
+                role(principal, self.store.policy)
+                if key not in self.builtins or type(minutes) is not int or minutes not in settings["durations_minutes"]:
+                    raise ValueError("내장 서비스 또는 사용 시간을 확인하세요.")
+                with self.store.transaction() as db:
+                    count = db.execute("SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'", (principal.uid,)).fetchone()[0]
+                    if count >= settings["max_queued_per_member"]:
+                        raise ValueError("대기 작업 수 제한에 도달했습니다.")
+                    cursor = db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at)
+                        VALUES (?,?,?,?, '', 'queued', ?)""", (principal.uid, service_id, service_id, minutes, timestamp(utcnow())))
+                    db.execute("INSERT INTO builtin_gpu_leases(lease_id,service,name) VALUES (?,?,?)",
+                               (cursor.lastrowid, key, self.builtins[key]))
+                    return cursor.lastrowid
             return self.store.request_lease(principal, service_id, service_id, minutes, allowed_modes={"job"})
         except sqlite3.IntegrityError as exc:
             raise ValueError('이미 해당 서비스에 대한 대기 또는 사용권이 있습니다.') from exc
@@ -73,8 +91,10 @@ class GpuQueue:
         if type(page) is not int or not 1 <= page <= 10000:
             raise ValueError('작업 이력 페이지를 확인하세요.')
         query = '''SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
-                          l.ended_at, l.reason, w.exit_code, (w.lease_id IS NOT NULL) AS has_workload
-                   FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id'''
+                          l.ended_at, l.reason, coalesce(b.exit_code,w.exit_code) AS exit_code,
+                          (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
+                   FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
+                   LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id'''
         params = []
         if actor != 'admin':
             query += ' WHERE l.owner_uid=?'
@@ -112,6 +132,11 @@ class GpuQueue:
             raise GpuQueueUnavailable('GPU 작업 실행기가 연결되지 않았습니다.')
         try:
             with runtime.exclusive():
+                builtin = getattr(runtime, "recover_builtin", None)
+                if callable(builtin):
+                    code = builtin(principal, lease_id)
+                    if code is not None:
+                        return code
                 with closing(self.store.connect()) as db:
                     row = db.execute('''SELECT l.*, b.spec AS bound_spec, w.container_id FROM leases l
                         JOIN gpu_lease_bindings b ON b.lease_id=l.id
