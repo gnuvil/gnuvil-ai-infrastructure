@@ -45,6 +45,39 @@ class OutboxTests(ButtonTests):
         self.assertEqual(client.send_dm.call_args.args[0], self.discord)
         self.assertEqual(client.send_dm.call_args.kwargs['buttons'], [])
 
+    def test_service_decision_uses_service_preference(self):
+        from test_platform_state import ADMIN, MEMBER, SPEC
+        self.store.set_notification_preferences(MEMBER, {"job_events": False, "lease_events": False, "service_events": True})
+        self.store.register(MEMBER, {**SPEC, "id": "next-service"})
+        self.store.decide(ADMIN, "next-service", True)
+        client = Mock()
+        self.assertTrue(Outbox(self.store, client, None).deliver_one(self.now))
+        self.assertIn("서비스 등록이 승인", client.send_dm.call_args.args[1])
+
+    def test_delivery_exhaustion_stops_retrying(self):
+        from discord_outbox import MAX_ATTEMPTS
+        self.prepare()
+        self.client.send_dm.side_effect = DeliveryError()
+        with self.store.transaction() as db:
+            db.execute("UPDATE discord_outbox SET attempts=?", (MAX_ATTEMPTS - 1,))
+        self.assertTrue(self.outbox.deliver_one(self.now))
+        self.assertFalse(self.outbox.deliver_one(self.now + timedelta(days=1)))
+        with self.store.connect() as db:
+            row = db.execute("SELECT attempts, last_error, delivered_at FROM discord_outbox").fetchone()
+            self.assertEqual((row["attempts"], row["last_error"]), (MAX_ATTEMPTS, "delivery_abandoned"))
+            self.assertIsNotNone(row["delivered_at"])
+
+    def test_relink_cannot_deliver_previous_account_notices(self):
+        from platform_discord import DiscordLinks
+        self.prepare()
+        principal = self.store_principal()
+        DiscordLinks(self.store, None).unlink(principal)
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO discord_links VALUES (?,?,?,?)",
+                       (principal.uid, "987654321098765432", "other", timestamp(self.now)))
+        self.assertFalse(self.outbox.deliver_one(self.now))
+        self.client.send_dm.assert_not_called()
+
     def test_unlink_prevents_pending_delivery(self):
         self.prepare()
         with self.store.transaction() as db:

@@ -80,6 +80,11 @@ class DiscordLinks:
     def __init__(self, store, oauth):
         self.store, self.oauth = store, oauth
 
+    @staticmethod
+    def _cancel_pending_notices(db, uid):
+        db.execute("""UPDATE discord_outbox SET delivered_at=?, last_error='disabled'
+                      WHERE owner_uid=? AND delivered_at IS NULL""", (timestamp(utcnow()), uid))
+
     def status(self, principal):
         role(principal, self.store.policy)
         with closing(self.store.connect()) as db:
@@ -124,6 +129,9 @@ class DiscordLinks:
                                      (digest(state), digest(browser), principal.uid, timestamp(utcnow())))
                 if pending.rowcount != 1:
                     raise ValueError('Discord 연결 요청이 취소되었거나 만료되었습니다.')
+                previous = db.execute("SELECT discord_id FROM discord_links WHERE owner_uid=?", (principal.uid,)).fetchone()
+                if previous and previous["discord_id"] != discord_id:
+                    self._cancel_pending_notices(db, principal.uid)
                 db.execute('''INSERT INTO discord_links(owner_uid, discord_id, username, linked_at) VALUES (?, ?, ?, ?)
                               ON CONFLICT(owner_uid) DO UPDATE SET discord_id=excluded.discord_id,
                               username=excluded.username, linked_at=excluded.linked_at''',
@@ -136,3 +144,4 @@ class DiscordLinks:
         with self.store.transaction() as db:
             db.execute('DELETE FROM discord_oauth_states WHERE owner_uid=?', (principal.uid,))
             db.execute('DELETE FROM discord_links WHERE owner_uid=?', (principal.uid,))
+            self._cancel_pending_notices(db, principal.uid)

@@ -71,7 +71,18 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-recover" and set(data) == {"lease_id"}:
         return {"ok": True, "exit_code": GpuQueue(store, available=gpu_enabled).recover(principal, data["lease_id"], gpu_runtime)}
     if action == "platform-discord-status" and data == {}:
-        return {"ok": True, "configured": discord_oauth is not None, "link": DiscordLinks(store, discord_oauth).status(principal)}
+        with closing(store.connect()) as db:
+            test = db.execute("""SELECT created_at, delivered_at, last_error FROM discord_outbox
+                                 WHERE owner_uid=? AND category='test' ORDER BY id DESC LIMIT 1""", (principal.uid,)).fetchone()
+        test_status = None
+        if test:
+            test_status = {"requested_at": test["created_at"],
+                           "status": "failed" if test["last_error"] == "delivery_abandoned" else
+                                     "cancelled" if test["last_error"] == "disabled" else
+                                     "sent" if test["delivered_at"] else
+                                     "retrying" if test["last_error"] else "pending"}
+        return {"ok": True, "configured": discord_oauth is not None, "link": DiscordLinks(store, discord_oauth).status(principal),
+                "test_notification": test_status}
     if action == "platform-discord-begin" and data == {}:
         return {"ok": True, **DiscordLinks(store, discord_oauth).begin(principal)}
     if action == "platform-discord-finish" and set(data) == {"state", "browser", "code", "issuer"}:

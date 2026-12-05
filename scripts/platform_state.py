@@ -429,6 +429,14 @@ class Store:
         finally:
             db.close()
 
+    @staticmethod
+    def _queue_service_notice(db, service_id, object_id, event):
+        db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+            SELECT s.owner_uid, 'service', ?, ? FROM services s
+            JOIN notification_preferences p ON p.owner_uid=s.owner_uid AND p.service_events=1
+            JOIN discord_links d ON d.owner_uid=s.owner_uid WHERE s.id=?""",
+            (object_id, event, service_id))
+
     def register(self, principal, raw):
         role(principal, self.policy)
         spec = validate_spec(raw, self.policy)
@@ -462,6 +470,8 @@ class Store:
                                   ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, service_id))
             if revision.rowcount != 1:
                 raise RuntimeError("Initial service revision is inconsistent")
+            revision_id = db.execute("SELECT id FROM service_revisions WHERE service_id=? ORDER BY id LIMIT 1", (service_id,)).fetchone()[0]
+            self._queue_service_notice(db, service_id, revision_id, "registration_approved" if approved else "registration_rejected")
 
     def request_image_update(self, principal, service_id, image):
         return self.request_spec_update(principal, service_id, {"image": image})
@@ -505,6 +515,7 @@ class Store:
                 db.execute("UPDATE services SET spec=? WHERE id=?", (json.dumps(spec, ensure_ascii=False, sort_keys=True), row["service_id"]))
             db.execute("UPDATE service_revisions SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending'",
                        ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, revision_id))
+            self._queue_service_notice(db, row["service_id"], revision_id, "revision_approved" if approved else "revision_rejected")
 
     def attest_cpu_compatibility(self, principal, revision_id, evidence):
         if role(principal, self.policy) != "admin":
@@ -603,6 +614,7 @@ class Store:
                               WHERE service_id=? AND status='pending'""", (now, principal.uid, service_id))
             db.execute("UPDATE service_deletion_requests SET status=?, decided_by=?, decided_at=? WHERE id=?",
                        ('approved' if approved else 'rejected', principal.uid, now, request_id))
+            self._queue_service_notice(db, row["service_id"], request_id, "deletion_approved" if approved else "deletion_rejected")
 
     def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None):
         role(principal, self.policy)

@@ -96,6 +96,16 @@ class PlatformWebTests(unittest.TestCase):
         self.assertNotIn('name="job_events" value="yes" checked', other.text)
         self.assertEqual(self.client.post('/platform/notification-settings', headers=headers, data={'owner_uid': 'other'}).status_code, 400)
 
+    def test_test_notification_status_is_visible_only_to_requester(self):
+        store = self.dispatcher._get_store()
+        with store.transaction() as db:
+            db.execute("""INSERT INTO discord_outbox(owner_uid,category,object_id,event,delivered_at,last_error)
+                          VALUES ('member','test',0,'test','2026-01-01T00:00:00Z','delivery_abandoned')""")
+        owner = self.client.get("/platform/settings", headers=self.headers)
+        self.assertIn("최근 테스트 알림 · 발송 실패", owner.text)
+        other = self.client.get("/platform/settings", headers={**self.headers, "X-Authentik-Uid": "other"})
+        self.assertNotIn("최근 테스트 알림", other.text)
+
     def test_discord_link_through_bound_browser_and_unlink(self):
         from urllib.parse import parse_qs, urlsplit
         from test_platform_discord import FakeOAuth
