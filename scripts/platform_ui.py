@@ -76,7 +76,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         filters = {"service": "", "status": "", "from": "", "to": "", "page": 1}
         history_result = None
         gpu_history = None
-        gpu_page = 1
+        gpu_filters = {"gpu_service": "", "gpu_status": "", "gpu_from": "", "gpu_to": "", "gpu_page": 1}
         preferences = None
         discord = None
         gpu_queue = None
@@ -99,9 +99,9 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                 return HTMLResponse("Discord 연결 상태를 불러올 수 없습니다.", status_code=503)
             preferences = preference_result["preferences"]
         if section == "jobs":
-            if request.method == "GET":
+            if request.method == "GET" or request.query_params:
                 params = request.query_params
-                if set(params) - (set(filters) | {"gpu_page"}) or any(len(params.getlist(key)) != 1 for key in params):
+                if set(params) - (set(filters) | set(gpu_filters)) or any(len(params.getlist(key)) != 1 for key in params):
                     return HTMLResponse("검색 조건을 확인해 주세요.", status_code=400)
                 try:
                     for key in ("service", "status", "from", "to"):
@@ -113,18 +113,20 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                     raw_gpu_page = params.get("gpu_page", "1")
                     if not raw_gpu_page.isascii() or not raw_gpu_page.isdigit() or len(raw_gpu_page) > 5 or not 1 <= int(raw_gpu_page) <= 10000:
                         raise ValueError("invalid GPU page")
-                    gpu_page = int(raw_gpu_page)
+                    gpu_filters["gpu_page"] = int(raw_gpu_page)
+                    for key in ("service", "status", "from", "to"):
+                        gpu_filters["gpu_" + key] = params.get("gpu_" + key, "")
                 except ValueError:
                     return HTMLResponse("검색 조건을 확인해 주세요.", status_code=400)
             try:
                 history_result = await call(request, "platform-cpu-history", filters)
-                gpu_history = await call(request, "platform-gpu-history", {"page": gpu_page})
+                gpu_history = await call(request, "platform-gpu-history", {key.removeprefix("gpu_"): value for key, value in gpu_filters.items()})
             except (OSError, TimeoutError, ValueError):
                 return HTMLResponse("작업 이력을 불러올 수 없습니다.", status_code=503)
             if not history_result.get("ok"):
                 return HTMLResponse(history_result.get("message", "검색 조건을 확인해 주세요."), status_code=400)
             if not gpu_history.get("ok"):
-                return HTMLResponse("GPU 작업 이력을 불러올 수 없습니다.", status_code=503)
+                return HTMLResponse(gpu_history.get("message", "GPU 작업 이력을 불러올 수 없습니다."), status_code=400 if gpu_history.get("code") == "invalid" else 503)
         csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
         image_downloads = {}
         if section in {"my", "admin"}:
@@ -140,11 +142,11 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
             "deletion_history": result.get("deletion_history", []),
             "job_filters": filters, "job_history": history_result,
-            "gpu_history": gpu_history,
-            "gpu_prev": "/platform/jobs?" + urlencode({**filters, "gpu_page": gpu_page - 1}) if gpu_page > 1 else None,
-            "gpu_next": "/platform/jobs?" + urlencode({**filters, "gpu_page": gpu_page + 1}) if gpu_history and gpu_history["has_next"] else None,
-            "job_prev": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
-            "job_next": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] + 1}) if history_result and history_result["has_next"] else None,
+            "gpu_history": gpu_history, "gpu_filters": gpu_filters, "jobs_query": urlencode({**filters, **gpu_filters}),
+            "gpu_prev": "/platform/jobs?" + urlencode({**filters, **gpu_filters, "gpu_page": gpu_filters["gpu_page"] - 1}) if gpu_filters["gpu_page"] > 1 else None,
+            "gpu_next": "/platform/jobs?" + urlencode({**filters, **gpu_filters, "gpu_page": gpu_filters["gpu_page"] + 1}) if gpu_history and gpu_history["has_next"] else None,
+            "job_prev": "/platform/jobs?" + urlencode({**gpu_filters, **filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
+            "job_next": "/platform/jobs?" + urlencode({**gpu_filters, **filters, "page": filters["page"] + 1}) if history_result and history_result["has_next"] else None,
         }, status_code=status)
         response.headers["X-Portal-Page"] = {"my": "/platform", "new": "/platform/new", "jobs": "/platform/jobs",
                                                 "admin": "/platform/admin", "queue": "/platform/queue", "settings": "/platform/settings",

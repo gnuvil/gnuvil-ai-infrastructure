@@ -290,6 +290,10 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(self.client.get('/platform/jobs?page=0', headers=self.headers).status_code, 400)
         self.assertEqual(self.client.get('/platform/jobs?status=invalid', headers=self.headers).status_code, 400)
         self.assertEqual(self.client.get('/platform/jobs?gpu_page=0', headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get('/platform/jobs?gpu_status=running', headers=self.headers).status_code, 400)
+        filtered = self.client.get('/platform/jobs?gpu_status=ready&gpu_service=llama', headers=self.headers)
+        self.assertEqual(filtered.status_code, 200)
+        self.assertIn('name="gpu_service" value="llama"', filtered.text)
         self.assertIn('GPU 작업 이력', self.client.get('/platform/jobs', headers=self.headers).text)
 
     def test_gpu_queue_requests_and_cancellation_with_mock_scheduler(self):
@@ -313,7 +317,7 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('대기열에 등록했습니다', response.text)
         self.assertIn('내 요청', response.text)
-        self.assertIn('실제 작업이 끝나는 시점', response.text)
+        self.assertIn('예상 시작 미정', response.text)
         other = {**headers, 'X-Authentik-Uid': 'other'}
         self.assertEqual(self.client.post('/platform/gpu-cancel', headers=other, data={'lease_id': '1'}).status_code, 403)
         self.assertEqual(self.client.post('/platform/gpu-cancel', headers=headers, data={'lease_id': '1'}).status_code, 200)

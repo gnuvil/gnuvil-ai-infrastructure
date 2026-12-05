@@ -63,6 +63,23 @@ class GpuQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             handle(self.store, req('platform-gpu-cancel', {'lease_id': True}, uid=MEMBER.uid), SECRET)
 
+    def test_estimate_requires_a_ready_lease_with_known_expiry(self):
+        active = handle(self.store, self.request, SECRET, gpu_enabled=True)["lease_id"]
+        now = utcnow()
+        expiry = timestamp(now + timedelta(minutes=10))
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='ready', expires_at=? WHERE id=?", (expiry, active))
+            for owner in (OTHER.uid, ADMIN.uid):
+                db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at)
+                    VALUES (?,?,?,30,'','queued',?)""", (owner, SPEC["id"], SPEC["id"], timestamp(now)))
+        request = req("platform-gpu-queue", {}, uid=MEMBER.uid)
+        waiting = handle(self.store, request, SECRET, gpu_enabled=True)["waiting"]
+        self.assertEqual([item["estimated_start_at"] for item in waiting], [expiry, timestamp(now + timedelta(minutes=40))])
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='draining' WHERE id=?", (active,))
+        waiting = handle(self.store, request, SECRET, gpu_enabled=True)["waiting"]
+        self.assertEqual([item["estimated_start_at"] for item in waiting], [None, None])
+
     def test_dispatcher_defaults_to_disabled(self):
         dispatcher = Dispatcher(Path(self.tmp.name) / 'other.db', POLICY, SECRET)
         self.assertFalse(dispatcher.dispatch(req('platform-gpu-queue', {}))['available'])
@@ -82,6 +99,21 @@ class GpuQueueTests(unittest.TestCase):
         self.assertIn(OTHER.uid, str(admin))
         with self.assertRaises(ValueError):
             handle(self.store, req('platform-gpu-history', {'page': True}, uid=MEMBER.uid), SECRET)
+
+    def test_history_filters_builtin_name_status_and_utc_date(self):
+        with self.store.transaction() as db:
+            for owner, status, day in [(MEMBER.uid, "completed", "01"), (OTHER.uid, "completed", "01"),
+                                        (MEMBER.uid, "failed", "01"), (MEMBER.uid, "completed", "02")]:
+                lease = db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at)
+                    VALUES (?,'builtin:llamacpp','builtin:llamacpp',60,'',?,?)""",
+                    (owner, status, f"2026-01-{day}T12:00:00+00:00")).lastrowid
+                db.execute("INSERT INTO builtin_gpu_leases(lease_id,service,name) VALUES (?,'llamacpp','llama.cpp')", (lease,))
+        filters = {"page": 1, "service": "LLAMA.CPP", "status": "completed", "from": "2026-01-01", "to": "2026-01-01"}
+        result = handle(self.store, req("platform-gpu-history", filters, uid=MEMBER.uid), SECRET)
+        self.assertEqual([(row["service_name"], row["status"]) for row in result["items"]], [("llama.cpp", "completed")])
+        self.assertNotIn("owner_uid", result["items"][0])
+        with self.assertRaises(ValueError):
+            handle(self.store, req("platform-gpu-history", {**filters, "from": "2026-01-02"}, uid=MEMBER.uid), SECRET)
 
     def test_legacy_portal_control_is_fenced_from_active_lease(self):
         dispatcher = Dispatcher(self.store.path, POLICY, SECRET)

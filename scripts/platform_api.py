@@ -71,8 +71,10 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         if gpu_runtime is None:
             raise GpuQueueUnavailable("GPU 작업 로그를 확인할 수 없습니다.")
         return {"ok": True, "lease_id": lease["id"], "logs": gpu_runtime.logs(lease["service_id"], lease["id"])}
-    if action == "platform-gpu-history" and set(data) == {"page"}:
-        return {"ok": True, "logs_available": gpu_runtime is not None, **GpuQueue(store).history(principal, data["page"])}
+    if action == "platform-gpu-history" and "page" in data and not set(data) - {"page", "service", "status", "from", "to"}:
+        history = GpuQueue(store).history(principal, data["page"], service=data.get("service", ""), status=data.get("status", ""),
+                                          start=data.get("from", ""), end=data.get("to", ""))
+        return {"ok": True, "logs_available": gpu_runtime is not None, **history}
     if action == "platform-gpu-recover" and set(data) == {"lease_id"}:
         return {"ok": True, "exit_code": GpuQueue(store, available=gpu_enabled).recover(principal, data["lease_id"], gpu_runtime)}
     if action == "platform-discord-status" and data == {}:

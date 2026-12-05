@@ -1,5 +1,6 @@
 """Member-facing GPU queue views and controls, independent of its runtime."""
 from contextlib import closing
+from datetime import date, datetime, timedelta
 import json
 import re
 import sqlite3
@@ -44,6 +45,17 @@ class GpuQueue:
             if actor == 'admin': item['owner_uid'] = row['owner_uid']
             if row['status'] == 'queued': waiting.append(item)
             else: active = item
+        # Estimate from the current reservation only. Never extrapolate when
+        # there is no known expiry or the GPU is draining or awaiting recovery.
+        estimate = None
+        if self.available and active and active["status"] == "ready" and active["expires_at"]:
+            expires = datetime.fromisoformat(active["expires_at"])
+            if expires > utcnow():
+                estimate = expires
+        for item in waiting:
+            item["estimated_start_at"] = timestamp(estimate) if estimate else None
+            if estimate:
+                estimate += timedelta(minutes=item["requested_minutes"])
         return {'available': self.available, 'builtins': self.builtins, 'active': active, 'waiting': waiting,
                 'truncated': len(rows) > 101, 'max_extensions': self.store.policy['leases']['max_extensions'],
                 'extension_minutes': self.store.policy['leases']['extension_minutes']}
@@ -86,25 +98,53 @@ class GpuQueue:
             raise PermissionError('작업을 볼 권한이 없습니다.')
         return dict(row)
 
-    def history(self, principal, page):
+    def history(self, principal, page, *, service="", status="", start="", end=""):
         actor = role(principal, self.store.policy)
-        if type(page) is not int or not 1 <= page <= 10000:
-            raise ValueError('작업 이력 페이지를 확인하세요.')
-        query = '''SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
+        states = {"", "queued", "starting", "ready", "draining", "stopping", "completed",
+                  "failed", "cancelled", "blocked", "recovery_required"}
+        if (type(page) is not int or not 1 <= page <= 10000
+                or not isinstance(service, str) or len(service) > 64
+                or any(ord(c) < 32 or ord(c) == 127 for c in service)
+                or not isinstance(status, str) or status not in states):
+            raise ValueError("GPU 이력 검색 조건을 확인하세요.")
+        for value in (start, end):
+            if not isinstance(value, str) or (value and (len(value) != 10 or date.fromisoformat(value).isoformat() != value)):
+                raise ValueError("GPU 이력 검색 날짜를 확인하세요.")
+        if start and end and start > end:
+            raise ValueError("GPU 이력 검색 날짜를 확인하세요.")
+
+        query = """SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
                           l.ended_at, l.reason, coalesce(b.exit_code,w.exit_code) AS exit_code,
+                          coalesce(b.name,l.service_id) AS service_name,
+                          coalesce(b.work_status,w.work_status) AS work_status,
                           (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
                    FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
-                   LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id'''
-        params = []
-        if actor != 'admin':
-            query += ' WHERE l.owner_uid=?'
+                   LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id"""
+        clauses, params = [], []
+        if actor != "admin":
+            clauses.append("l.owner_uid=?")
             params.append(principal.uid)
+        if service:
+            clauses.append("(instr(lower(l.service_id),lower(?))>0 OR instr(lower(b.name),lower(?))>0)")
+            params.extend((service, service))
+        if status:
+            clauses.append("l.status=?")
+            params.append(status)
+        if start:
+            clauses.append("substr(l.created_at,1,10)>=?")
+            params.append(start)
+        if end:
+            clauses.append("substr(l.created_at,1,10)<=?")
+            params.append(end)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
         with closing(self.store.connect()) as db:
-            rows = db.execute(query + ' ORDER BY l.id DESC LIMIT 21 OFFSET ?', (*params, (page - 1) * 20)).fetchall()
+            rows = db.execute(query + " ORDER BY l.id DESC LIMIT 21 OFFSET ?", (*params, (page - 1) * 20)).fetchall()
         items = [dict(row) for row in rows[:20]]
-        if actor != 'admin':
-            for item in items: item.pop('owner_uid')
-        return {'items': items, 'page': page, 'has_next': len(rows) > 20}
+        if actor != "admin":
+            for item in items:
+                item.pop("owner_uid")
+        return {"items": items, "page": page, "has_next": len(rows) > 20}
 
     def extend(self, principal, lease_id):
         if type(lease_id) is not int or lease_id < 1:
