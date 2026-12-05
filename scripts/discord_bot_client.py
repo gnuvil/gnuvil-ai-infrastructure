@@ -61,3 +61,22 @@ class DiscordBotClient:
         if not isinstance(message_id, str) or not SNOWFLAKE.fullmatch(message_id):
             raise DeliveryError('Invalid Discord message response')
         return message_id
+
+    def edit_interaction(self, application_id, interaction_token, content):
+        """Complete a deferred response using only validated Discord identifiers."""
+        from discord_interactions import TOKEN
+        if (not isinstance(application_id, str) or not SNOWFLAKE.fullmatch(application_id)
+                or not isinstance(interaction_token, str) or not TOKEN.fullmatch(interaction_token)
+                or not isinstance(content, str) or not 1 <= len(content) <= 2000):
+            raise ValueError('Invalid interaction response')
+        payload = json.dumps({'content': content, 'allowed_mentions': {'parse': []}}, ensure_ascii=False).encode('utf-8')
+        request = Request('https://discord.com/api/v10/webhooks/' + application_id + '/' + interaction_token + '/messages/@original',
+                          data=payload, method='PATCH', headers={'Content-Type': 'application/json', 'User-Agent': 'Gnuvil-AI-Lab/1.0'})
+        try:
+            with self._opener.open(request, timeout=5) as response:
+                if response.status != 200:
+                    raise DeliveryError('Discord response failed')
+                if len(response.read(16385)) > 16384:
+                    raise DeliveryError('Discord response too large')
+        except Exception as exc:
+            raise DeliveryError('Discord response failed') from exc

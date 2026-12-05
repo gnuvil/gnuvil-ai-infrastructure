@@ -4,6 +4,8 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import logging
+import ipaddress
+import threading
 import os
 from pathlib import Path
 import stat
@@ -33,8 +35,10 @@ def exclusive(path):
         os.close(fd)
 
 
-def run(outbox, *, wait=time.sleep):
+def run(outbox, *, wait=time.sleep, healthy=lambda: True):
     while True:
+        if not healthy():
+            raise RuntimeError('Interaction listener stopped')
         try:
             pending = outbox.deliver_one()
         except Exception as exc:
@@ -56,9 +60,30 @@ def main():
         token = read_api_token(Path(args.token_file))
         client = DiscordBotClient(token)
         store = Store(args.state, load_yaml(args.policy))
-        # Buttons are deliberately omitted until the signed interaction receiver
-        # is deployed; plain notifications are usable independently.
-        run(Outbox(store, client, None))
+        controls = None
+        server = None
+        if os.environ.get('GNUVIL_DISCORD_INTERACTIONS', '0') == '1':
+            from discord_http import InteractionServer
+            from discord_interactions import InteractionHandler
+            from platform_discord_control import DiscordLeaseControls
+            from platform_identity_lookup import AuthentikMembership
+            policy = store.policy
+            membership = AuthentikMembership(os.environ.get('PLATFORM_AUTHENTIK_API_ORIGIN', ''), read_api_token(), policy)
+            controls = DiscordLeaseControls(store, membership, read_api_token(Path('/etc/gnuvil-ai/discord-button-secret')))
+            verifier = InteractionHandler(os.environ.get('DISCORD_PUBLIC_KEY', ''), os.environ.get('DISCORD_APPLICATION_ID', ''), controls)
+            host = str(ipaddress.IPv4Address(os.environ.get('DISCORD_INTERACTION_HOST', '127.0.0.1')))
+            port = int(os.environ.get('DISCORD_INTERACTION_PORT', '8766'))
+            if not 1024 <= port <= 65535:
+                raise ValueError('Invalid interaction port')
+            server = InteractionServer((host, port), verifier, client)
+            listener = threading.Thread(target=server.serve_forever, daemon=True, name='discord-interactions')
+            listener.start()
+        try:
+            run(Outbox(store, client, controls), healthy=listener.is_alive if server else lambda: True)
+        finally:
+            if server:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == '__main__':
