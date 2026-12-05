@@ -441,7 +441,9 @@ class Dispatcher:
                 data_root = Path(os.environ.get("GNUVIL_DATA_ROOT", "/srv/ai-data"))
                 execution = self.policy["execution_preview"]
                 storage = MemberStorage(data_root / "member-services", limits, execution["uid"], execution["gid"])
-            self.web_runtime = WebRuntime(self._get_store(), membership, storage=storage)
+            runtime = WebRuntime(self._get_store(), membership, storage=storage)
+            runtime.recover_after_restart()
+            self.web_runtime = runtime
         except Exception as error:
             logging.getLogger("gnuvil.controller").error("Member web runtime unavailable: %s", type(error).__name__)
 

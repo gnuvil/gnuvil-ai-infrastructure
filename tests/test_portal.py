@@ -81,9 +81,9 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_portal(self.portal, self.policy)
 
-    def test_studio_uses_specific_lan_address_and_has_a_lifecycle_probe(self):
+    def test_studio_supports_loopback_gateway_and_has_a_lifecycle_probe(self):
         studio = load_yaml(ROOT / "services/studio/compose.yaml")["services"]["studio"]
-        self.assertEqual(studio["ports"], ["192.168.50.14:8190:8000"])
+        self.assertEqual(studio["ports"], ["127.0.0.1:8190:8000", "${GNUVIL_GPU_PROXY_BIND:-192.168.50.14}:8190:8000"])
         self.assertEqual(self.portal["services"]["studio"]["url"], "https://ai-studio.gnuvil.org")
         self.assertEqual(service_spec("comfyui", self.policy["services"]["comfyui"])["companion_probe_sockets"],
                          ["/run/gnuvil-studio/lifecycle.sock"])

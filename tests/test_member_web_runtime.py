@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import yaml
 
 from test_platform_cpu_runtime import container, CONTAINER_ID
@@ -95,3 +95,30 @@ class MemberWebRuntimeTests(unittest.TestCase):
             runtime._start(next_spec, next_revision, replace=True)
             self.assertEqual(runtime.query(MEMBER, spec["id"])["deployed_revision"], next_revision)
             self.assertEqual(sum(args[:2] == ("container", "rm") for args in calls), 1)
+
+    def test_history_distinguishes_stop_signal_and_controller_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "state.db", POLICY)
+            spec = validate_spec({**SPEC, "gpu": False}, POLICY)
+            store.register(MEMBER, spec)
+            store.decide(ADMIN, spec["id"], True)
+            runtime = WebRuntime(store, Mock(), lock_path=Path(folder) / "web.lock")
+            runtime._stop = Mock(return_value=True)
+            runtime._container = Mock(return_value=None)
+
+            def immediate_thread(*, target, **kwargs):
+                return Mock(start=target)
+
+            with patch("platform_web_runtime.threading.Thread", side_effect=immediate_thread):
+                runtime.submit(MEMBER, spec["id"], "stop")
+            history = runtime.query(MEMBER, spec["id"])["history"]
+            self.assertEqual([entry["status"] for entry in history], ["stop_requested"])
+            with store.transaction() as db:
+                db.execute("""INSERT INTO member_web_operations(service_id,actor_uid,action,status,requested_at)
+                    VALUES (?,?,'start','pending','2026-01-01T00:00:00Z')""", (spec["id"], MEMBER.uid))
+            runtime.recover_after_restart()
+            result = runtime.query(MEMBER, spec["id"])
+            self.assertTrue(result["operation_failed"])
+            self.assertEqual([entry["status"] for entry in result["history"]], ["interrupted", "stop_requested"])
+            with self.assertRaises(PermissionError):
+                runtime.query(OTHER, spec["id"])

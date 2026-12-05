@@ -13,7 +13,7 @@ from platform_compose import preview_cpu_web
 from platform_cpu_jobs import CONTAINER_ID
 from platform_cpu_runtime import CpuDockerRuntime, LABEL as CPU_LABEL, RuntimeRefused
 from platform_member_storage import MemberStorage
-from platform_state import SERVICE_ID, role, validate_spec
+from platform_state import SERVICE_ID, role, timestamp, utcnow, validate_spec
 
 LABEL = "org.gnuvil.member-web"
 REVISION = LABEL + ".revision"
@@ -26,7 +26,6 @@ class WebRuntime(CpuDockerRuntime):
         self.store, self.storage = store, storage
         self.pending = threading.Lock()
         self.operation = None
-        self.error = None
 
     def _service(self, principal, service_id):
         actor = role(principal, self.policy)
@@ -98,10 +97,26 @@ class WebRuntime(CpuDockerRuntime):
             raise RuntimeRefused("running service network ID mismatch")
         return network, net
 
+    def recover_after_restart(self):
+        with self.exclusive(), self.store.transaction() as db:
+            db.execute("UPDATE member_web_operations SET status='interrupted', finished_at=? WHERE status='pending'",
+                       (timestamp(utcnow()),))
+
+    def _history(self, service_id):
+        with closing(self.store.connect()) as db:
+            rows = db.execute("""SELECT action, status, revision_id, requested_at, finished_at
+                FROM member_web_operations WHERE service_id=? ORDER BY id DESC LIMIT 15""", (service_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def _finish(self, operation_id, status):
+        with self.store.transaction() as db:
+            db.execute("UPDATE member_web_operations SET status=?, finished_at=? WHERE id=? AND status='pending'",
+                       (status, timestamp(utcnow()), operation_id))
+
     def query(self, principal, service_id, *, logs=False):
         row, spec = self._service(principal, service_id)
         if not logs and self.operation == service_id:
-            return {"status": "working"}
+            return {"status": "working", "history": self._history(service_id)}
         obj = self._container(spec)
         if logs:
             if obj is None:
@@ -114,8 +129,10 @@ class WebRuntime(CpuDockerRuntime):
             label = obj["Config"]["Labels"].get(REVISION, "")
             if isinstance(label, str) and label.isascii() and label.isdigit() and len(label) <= 19:
                 deployed = int(label)
+        history = self._history(service_id)
         return {"status": obj["State"]["Status"] if obj else "absent",
-                "operation_failed": self.error == service_id, "approved_revision": row["revision"],
+                "operation_failed": bool(history and history[0]["status"] in {"failed", "interrupted"}),
+                "history": history, "approved_revision": row["revision"],
                 "deployed_revision": deployed,
                 "can_start": row["status"] == "approved" and row["deleted_at"] is None and bool(row["cpu_verified_at"])}
 
@@ -129,9 +146,19 @@ class WebRuntime(CpuDockerRuntime):
             raise ValueError("승인 버전이 바뀌었습니다. 새로고침 후 다시 확인하세요.")
         if not self.pending.acquire(blocking=False):
             raise ValueError("다른 웹 서비스 작업이 진행 중입니다.")
-        self.operation, self.error = service_id, None
+        self.operation = service_id
+        try:
+            with self.store.transaction() as db:
+                operation_id = db.execute("""INSERT INTO member_web_operations
+                    (service_id,revision_id,actor_uid,action,status,requested_at) VALUES (?,?,?,?,'pending',?)""",
+                    (service_id, row["revision"] if action != "stop" else None, principal.uid, action, timestamp(utcnow()))).lastrowid
+        except Exception:
+            self.operation = None
+            self.pending.release()
+            raise
 
         def execute():
+            status = "failed"
             try:
                 with self.exclusive():
                     current, _ = self._service(principal, service_id)
@@ -141,20 +168,28 @@ class WebRuntime(CpuDockerRuntime):
                                 or self.is_current_member(current["owner_uid"]) is not True):
                             raise RuntimeRefused("current approval or membership unavailable")
                         self._start(spec, row["revision"], replace=action == "replace")
+                        status = "started"
                     else:
-                        self._stop(spec)
+                        status = "stop_requested" if self._stop(spec) else "already_stopped"
             except Exception as error:
-                self.error = service_id
                 logging.getLogger("gnuvil.controller").warning("Member web %s failed for %s: %s", action, service_id, type(error).__name__)
             finally:
-                self.operation = None
-                self.pending.release()
+                try:
+                    self._finish(operation_id, status)
+                except Exception as error:
+                    logging.getLogger("gnuvil.controller").error("Member web history write failed: %s", type(error).__name__)
+                finally:
+                    self.operation = None
+                    self.pending.release()
 
         try:
             threading.Thread(target=execute, daemon=True, name="member-web-control").start()
         except Exception:
-            self.operation = None
-            self.pending.release()
+            try:
+                self._finish(operation_id, "failed")
+            finally:
+                self.operation = None
+                self.pending.release()
             raise
 
     def _start(self, spec, revision, *, replace=False):
@@ -225,3 +260,5 @@ class WebRuntime(CpuDockerRuntime):
         if obj and obj["State"]["Status"] == "running":
             # A TERM request has no automatic SIGKILL fallback.
             self.command(("kill", "--signal=TERM", "--", obj["Id"]), timeout=5)
+            return True
+        return False

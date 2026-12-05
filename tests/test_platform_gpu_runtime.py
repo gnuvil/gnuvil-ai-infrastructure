@@ -220,6 +220,7 @@ class GpuRuntimeTests(unittest.TestCase):
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
+            db.execute('DROP TABLE IF EXISTS member_web_operations')
             db.execute('PRAGMA user_version=12')
         reopened = Store(self.store.path, POLICY)
         scheduler = Scheduler(reopened, self.runtime)

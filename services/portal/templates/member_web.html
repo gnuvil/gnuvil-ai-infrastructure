@@ -27,6 +27,18 @@
     </form>
     {% else %}<p role="status">{{ result.message }}</p>{% endif %}
   </section>
+  {% if result.history %}
+  <section class="platform-panel"><h2>최근 배포 작업</h2>
+    {% for item in result.history %}
+    <article class="platform-service"><div>
+      <strong>{{ {'start':'시작','replace':'버전 교체','stop':'종료 요청'}[item.action] }}</strong>
+      {% if item.revision_id %} · 승인 버전 {{ item.revision_id }}{% endif %}
+      <p>{{ {'pending':'처리 중','started':'시작 확인','stop_requested':'종료 신호 전송','already_stopped':'이미 종료됨','failed':'실패','interrupted':'결과 확인 필요'}[item.status] }}
+        · <time data-local-time datetime="{{ item.requested_at }}">{{ item.requested_at }}</time></p>
+    </div></article>
+    {% endfor %}
+  </section>
+  {% endif %}
   {% if logs is not none %}<section class="platform-panel"><h2>최근 로그</h2><pre class="break">{{ logs }}</pre></section>{% endif %}
 </div>
 {% endblock %}

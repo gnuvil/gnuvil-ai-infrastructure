@@ -58,6 +58,7 @@ class PlatformStateTests(unittest.TestCase):
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
+            db.execute('DROP TABLE IF EXISTS member_web_operations')
             db.execute("PRAGMA user_version=8")
         store = Store(self.store.path, POLICY)
         initial = store.notification_preferences(MEMBER)
@@ -198,7 +199,7 @@ class PlatformStateTests(unittest.TestCase):
             stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
         self.assertEqual(len(stores), 4)
         with self.store.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 16)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 17)
 
     def test_unknown_database_version_rejected(self):
         with self.store.connect() as db:
