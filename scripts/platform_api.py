@@ -468,7 +468,8 @@ class Dispatcher:
         log = logging.getLogger("gnuvil.controller")
         try:
             membership = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
-            worker = ImageDownloadWorker(self._get_store(), membership)
+            worker = ImageDownloadWorker(self._get_store(), membership,
+                                         containerd_root=os.environ.get("PLATFORM_CONTAINERD_ROOT"))
             worker.recover_after_restart()
         except Exception as error:
             log.error("Image worker unavailable: %s", type(error).__name__)

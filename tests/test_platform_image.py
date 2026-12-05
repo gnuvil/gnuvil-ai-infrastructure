@@ -51,6 +51,16 @@ class ImageInspectionTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ImageMismatch):
                 assess_image(SPEC, POLICY, info)
 
+    def test_docker_hub_shorthand_matches_only_the_same_repository_and_digest(self):
+        digest = 'sha256:' + 'a' * 64
+        spec = {**SPEC, 'image': 'docker.io/library/alpine:3.22@' + digest}
+        for name in ('alpine', 'library/alpine', 'docker.io/library/alpine', 'index.docker.io/library/alpine'):
+            self.assertEqual(assess_image(spec, POLICY, {**metadata(), 'RepoDigests': [name + '@' + digest]})['image_id'],
+                             metadata()['Id'])
+        for name in ('ghcr.io/library/alpine', 'other/alpine'):
+            with self.assertRaises(ImageMismatch):
+                assess_image(spec, POLICY, {**metadata(), 'RepoDigests': [name + '@' + digest]})
+
     def test_declared_volumes_block_execution_and_do_not_leak_paths(self):
         info = metadata()
         info['Config']['Volumes'] = {'/private-secret-data': {}}

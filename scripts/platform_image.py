@@ -78,6 +78,25 @@ def inspect_local(image, *, timeout=2):
         process.stdout.close()
 
 
+def canonical_repo_digest(reference):
+    """Normalize Docker Hub short names while keeping other registries distinct."""
+    repo, sep, digest = reference.partition("@")
+    if not sep or not IMAGE_ID.fullmatch(digest):
+        return None
+    first, slash, path = repo.partition("/")
+    explicit_host = slash and ("." in first or ":" in first or first == "localhost")
+    host, path = (first, path) if explicit_host else ("docker.io", repo)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?", host):
+        return None
+    if not all(re.fullmatch(r"[a-z0-9][a-z0-9._-]*", part) for part in path.split("/")):
+        return None
+    if host in {"docker.io", "index.docker.io"}:
+        host = "docker.io"
+        if "/" not in path:
+            path = "library/" + path
+    return host, path, digest
+
+
 def assess_image(spec, policy, metadata):
     """Compare locally reported digest/platform; never infer CPU or CUDA support."""
     spec = validate_spec(spec, policy)
@@ -95,7 +114,8 @@ def assess_image(spec, policy, metadata):
         reported = metadata.get("RepoDigests")
         if not isinstance(reported, list) or not all(isinstance(item, str) for item in reported):
             raise ImageMismatch("이미지 다이제스트를 확인할 수 없습니다.")
-        if f"{repo}@{digest}" not in reported:
+        expected = canonical_repo_digest(f"{repo}@{digest}")
+        if expected is None or not any(canonical_repo_digest(item) == expected for item in reported):
             raise ImageMismatch("로컬 이미지의 저장소 다이제스트가 등록된 명세와 일치하지 않습니다.")
     if metadata.get("Os") != "linux" or metadata.get("Architecture") != "amd64":
         raise ImageMismatch("이미지가 linux/amd64가 아닙니다.")

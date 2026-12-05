@@ -12,6 +12,10 @@ from platform_image import assess_image, inspect_local
 from platform_state import LOCAL_IMAGE, role, timestamp, utcnow, validate_spec
 
 
+class DownloadStorageUnavailable(Exception):
+    """The configured free-space reserve cannot be confirmed."""
+
+
 class ImageDownloads:
     def __init__(self, store):
         self.store = store
@@ -52,9 +56,13 @@ class ImageDownloads:
 
 class ImageDownloadWorker:
     def __init__(self, store, membership, *, command=docker_command, inspector=inspect_local,
-                 disk_usage=shutil.disk_usage, lock_path=Path('/run/gnuvil-ai/image-download.lock'), min_free_mib=10240):
+                 disk_usage=shutil.disk_usage, lock_path=Path('/run/gnuvil-ai/image-download.lock'), min_free_mib=10240,
+                 containerd_root=None):
         self.store, self.membership, self.command, self.inspector = store, membership, command, inspector
         self.disk_usage, self.lock_path, self.min_free_mib = disk_usage, Path(lock_path), min_free_mib
+        self.containerd_root = Path(containerd_root) if containerd_root else None
+        if self.containerd_root and (not self.containerd_root.is_absolute() or not self.containerd_root.is_dir()):
+            raise ValueError("configured containerd root must be an existing absolute directory")
 
     @contextmanager
     def exclusive(self):
@@ -86,6 +94,14 @@ class ImageDownloadWorker:
     def has_reserve(self, roots):
         return all(self.disk_usage(path).free // 1048576 >= self.min_free_mib for path in roots)
 
+    def verify_reserve(self, roots):
+        try:
+            if self.has_reserve(roots):
+                return
+        except OSError as exc:
+            raise DownloadStorageUnavailable from exc
+        raise DownloadStorageUnavailable
+
     def tick(self):
         with self.exclusive():
             with self.store.transaction() as db:
@@ -109,10 +125,10 @@ class ImageDownloadWorker:
                 root = info.get('DockerRootDir')
                 if not isinstance(root, str) or not root.startswith('/') or '\x00' in root: raise ValueError('storage')
                 storage_roots = {root}
-                if Path('/var/lib/containerd').is_dir():
-                    storage_roots.add('/var/lib/containerd')
-                if not self.has_reserve(storage_roots):
-                    raise ValueError('storage')
+                containerd = self.containerd_root or Path('/var/lib/containerd')
+                if self.containerd_root or containerd.is_dir():
+                    storage_roots.add(str(containerd))
+                self.verify_reserve(storage_roots)
             except Exception:
                 with self.store.transaction() as db:
                     db.execute("UPDATE image_downloads SET status='failed', reason='identity or storage unavailable', finished_at=? WHERE id=? AND status='downloading'", (timestamp(utcnow()), row['id']))
@@ -129,14 +145,16 @@ class ImageDownloadWorker:
                                (timestamp(utcnow()), row['id']))
                     return True
             try:
-                self.command(('image', 'pull', '--platform', 'linux/amd64', '--', spec['image']), timeout=1800, max_output=1048576)
+                self.command(('image', 'pull', '--platform', 'linux/amd64', '--', spec['image']), timeout=1800,
+                             max_output=1048576, monitor=lambda: self.verify_reserve(storage_roots))
                 inspection = assess_image(spec, self.store.policy, self.inspector(spec['image']))
-                if not self.has_reserve(storage_roots):
-                    raise ValueError('storage reserve exhausted')
-            except Exception:
+                self.verify_reserve(storage_roots)
+            except Exception as exc:
                 # A CLI error or timeout does not prove the daemon stopped pulling.
                 with self.store.transaction() as db:
-                    db.execute("UPDATE image_downloads SET status='recovery_required', reason='download result uncertain; inspect Docker and disk' WHERE id=? AND status='downloading'", (row['id'],))
+                    reason = 'storage reserve exhausted' if isinstance(exc, DownloadStorageUnavailable) else 'download result uncertain; inspect Docker and disk'
+                    db.execute("UPDATE image_downloads SET status='recovery_required', reason=? WHERE id=? AND status='downloading'",
+                               (reason, row['id']))
                 return True
             with self.store.transaction() as db:
                 db.execute("UPDATE image_downloads SET status='completed', image_id=?, finished_at=? WHERE id=? AND status='downloading'", (inspection['image_id'], timestamp(utcnow()), row['id']))

@@ -1,12 +1,14 @@
 """Image pulls against a simulated Docker CLI; no actual image download."""
 from pathlib import Path
+import sys
 import tempfile
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN
 from test_platform_image import metadata
-from platform_image_download import ImageDownloads, ImageDownloadWorker
+from platform_image_download import DownloadStorageUnavailable, ImageDownloads, ImageDownloadWorker
+from platform_cpu_runtime import docker_command
 from platform_state import Store
 
 
@@ -43,6 +45,31 @@ class DownloadTests(TestCase):
         self.worker.tick()
         self.assertEqual(self.downloads.history(MEMBER)[0]['status'], 'failed')
         self.assertEqual(self.command.call_count, 1)
+
+    def test_reserve_exhaustion_during_transfer_marks_recovery(self):
+        self.downloads.request(MEMBER, self.revision)
+
+        def pull(args, **kwargs):
+            if args[0] == "info":
+                return '{"DockerRootDir":"/tmp"}'
+            self.worker.disk_usage = lambda _: Mock(free=0)
+            kwargs["monitor"]()
+            self.fail("pull must stop before inspecting the image")
+
+        self.worker.command = pull
+        self.assertTrue(self.worker.tick())
+        result = self.downloads.history(MEMBER)[0]
+        self.assertEqual((result["status"], result["reason"]), ("recovery_required", "storage reserve exhausted"))
+        self.inspector.assert_not_called()
+        self.assertFalse(self.worker.tick())
+
+    def test_silent_child_is_monitored_until_failed(self):
+        monitor = Mock(side_effect=[None, DownloadStorageUnavailable("reserve")])
+        child = (sys.executable, "-c", "import time; time.sleep(30)")
+        with patch("platform_cpu_runtime.DOCKER", child), patch("platform_cpu_runtime.WORKDIR", self.tmp.name):
+            with self.assertRaises(DownloadStorageUnavailable):
+                docker_command((), timeout=4, monitor=monitor)
+        self.assertEqual(monitor.call_count, 2)
 
     def test_uncertain_download_stops_subsequent_requests(self):
         self.downloads.request(MEMBER, self.revision)

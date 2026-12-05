@@ -29,7 +29,7 @@ class RuntimeRefused(Exception):
     """The runtime cannot prove that the next action is safe."""
 
 
-def docker_command(args, *, input_text=None, timeout=10, max_output=MAX_OUTPUT, combine_stderr=False):
+def docker_command(args, *, input_text=None, timeout=10, max_output=MAX_OUTPUT, combine_stderr=False, monitor=None):
     """Run the fixed Docker CLI with bounded pipes, timeout, and a scrubbed env."""
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent",
            "DOCKER_CONFIG": "/nonexistent", "COMPOSE_DISABLE_ENV_FILE": "1"}
@@ -43,6 +43,25 @@ def docker_command(args, *, input_text=None, timeout=10, max_output=MAX_OUTPUT, 
     except OSError as exc:
         raise RuntimeRefused("Docker CLI unavailable") from exc
     out, sent, end = bytearray(), 0, time.monotonic() + timeout
+    def budget():
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeRefused("Docker CLI timeout")
+        return remaining
+
+    next_check = 0.0
+
+    def wait_interval():
+        nonlocal next_check
+        remaining = budget()
+        if monitor is None:
+            return remaining
+        now = time.monotonic()
+        if now >= next_check:
+            monitor()
+            next_check = now + 1.0
+        return min(remaining, max(0.0, next_check - time.monotonic()))
+
     try:
         with selectors.DefaultSelector() as sel:
             os.set_blocking(proc.stdout.fileno(), False)
@@ -51,12 +70,9 @@ def docker_command(args, *, input_text=None, timeout=10, max_output=MAX_OUTPUT, 
                 os.set_blocking(proc.stdin.fileno(), False)
                 sel.register(proc.stdin, selectors.EVENT_WRITE)
             while sel.get_map():
-                remaining = end - time.monotonic()
-                if remaining <= 0:
-                    raise RuntimeRefused("Docker CLI timeout")
-                events = sel.select(remaining)
+                events = sel.select(wait_interval())
                 if not events:
-                    raise RuntimeRefused("Docker CLI timeout")
+                    continue
                 for key, _ in events:
                     if key.fileobj is proc.stdin:
                         sent += os.write(proc.stdin.fileno(), data[sent:sent + 16384])
@@ -71,15 +87,20 @@ def docker_command(args, *, input_text=None, timeout=10, max_output=MAX_OUTPUT, 
                             out.extend(chunk)
                             if len(out) > max_output:
                                 raise RuntimeRefused("Docker output too large")
-        remaining = end - time.monotonic()
-        if remaining <= 0 or proc.wait(timeout=remaining) != 0:
+        while True:
+            try:
+                code = proc.wait(timeout=wait_interval())
+                break
+            except subprocess.TimeoutExpired:
+                budget()
+        if code != 0:
             raise RuntimeRefused("Docker operation failed")
         return out.decode("utf-8", errors="replace")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeRefused("Docker operation failed") from exc
     finally:
         if proc.poll() is None:
-            try: proc.kill()  # Only the local CLI process; never a container.
+            try: proc.kill()  # Only the local CLI process.
             except ProcessLookupError: pass
         try: proc.wait(timeout=0.25)
         except subprocess.TimeoutExpired: pass
