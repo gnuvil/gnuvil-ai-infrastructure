@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 
-from platform_state import role, timestamp, utcnow
+from platform_state import gpu_drain_overdue, role, timestamp, utcnow
 
 
 class GpuQueueUnavailable(Exception):
@@ -23,6 +23,8 @@ class GpuQueue:
         with closing(self.store.connect()) as db:
             rows = db.execute("""SELECT l.id, l.owner_uid, l.service_id, l.status, l.requested_minutes,
                        l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, s.spec,
+                       (SELECT min(e.recorded_at) FROM gpu_lease_events e
+                        WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at,
                        coalesce(b.work_status,w.work_status) AS work_status, coalesce(b.checked_at,w.checked_at) AS checked_at,
                        coalesce(b.exit_code,w.exit_code) AS exit_code, b.name AS builtin_name, (b.lease_id IS NOT NULL) AS builtin,
                        (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
@@ -43,7 +45,9 @@ class GpuQueue:
                     'work_status': row['work_status'], 'work_checked_at': row['checked_at'], 'builtin': bool(row['builtin'])}
             if can_manage: item['reason'] = row['reason']
             if can_manage: item['exit_code'] = row['exit_code']
-            if actor == 'admin': item['owner_uid'] = row['owner_uid']
+            if actor == "admin":
+                item["owner_uid"] = row["owner_uid"]
+                item["drain_overdue"] = gpu_drain_overdue(row, self.store.policy["gpu_jobs"]["drain_warning_seconds"], utcnow())
             if row['status'] == 'queued': waiting.append(item)
             else: active = item
         # Estimate from the current reservation only. Never extrapolate when

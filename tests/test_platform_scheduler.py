@@ -115,6 +115,22 @@ class SchedulerTests(unittest.TestCase):
         self.tick(109)
         self.assertEqual(self.row(self.second)["status"], "starting")
 
+    def test_overdue_drain_logs_once_without_stopping_busy_workload(self):
+        self.tick()
+        self.runtime.ready = "ready"
+        self.tick(1)
+        self.tick(61)
+        with self.assertNoLogs("gnuvil.controller", level="WARNING"):
+            self.tick(75)
+        with self.assertLogs("gnuvil.controller", level="WARNING") as alerts:
+            self.tick(76)
+            self.tick(77)
+        self.assertEqual(len(alerts.output), 1)
+        self.assertIn("requires operator attention", alerts.output[0])
+        self.assertEqual(self.row(self.first)["status"], "draining")
+        self.assertEqual(self.row(self.second)["status"], "queued")
+        self.assertNotIn("stop", [call[0] for call in self.runtime.calls])
+
     def test_unknown_gpu_or_failed_return_blocks_next_job(self):
         self.runtime.idle = None
         self.tick()

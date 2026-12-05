@@ -7,9 +7,10 @@ and positively identifies the managed workload.
 from contextlib import closing
 from datetime import datetime, timedelta
 import json
+import logging
 import re
 
-from platform_state import timestamp, utcnow, validate_spec
+from platform_state import gpu_drain_overdue, timestamp, utcnow, validate_spec
 
 ACTIVE = ("starting", "ready", "draining", "stopping", "blocked", "recovery_required")
 
@@ -18,6 +19,7 @@ class Scheduler:
     def __init__(self, store, runtime):
         self.store = store
         self.runtime = runtime
+        self.warned_drain_lease_id = None
 
     def recover_after_restart(self):
         """Do not assume a persisted state still matches the GPU or containers."""
@@ -42,7 +44,9 @@ class Scheduler:
             raise ValueError("scheduler time must be timezone-aware")
         with self.runtime.exclusive():
             with closing(self.store.connect()) as db:
-                active = db.execute("SELECT * FROM leases WHERE status IN ('starting','ready','draining','stopping','blocked','recovery_required')").fetchone()
+                active = db.execute("""SELECT l.*, (SELECT min(e.recorded_at) FROM gpu_lease_events e
+                    WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at
+                    FROM leases l WHERE l.status IN ('starting','ready','draining','stopping','blocked','recovery_required')""").fetchone()
             if active:
                 self._active(active, now)
             else:
@@ -187,6 +191,11 @@ class Scheduler:
                     self._update(lease_id, state, "stopping", row["reason"])
                 elif result != "busy":
                     self._update(lease_id, state, "recovery_required", "drain could not be verified")
+                elif (self.warned_drain_lease_id != lease_id
+                      and gpu_drain_overdue(row, self.store.policy["gpu_jobs"]["drain_warning_seconds"], now)):
+                    logging.getLogger("gnuvil.controller").warning(
+                        "GPU lease %d is still draining and requires operator attention", lease_id)
+                    self.warned_drain_lease_id = lease_id
             elif state == "stopping":
                 # stop() must not force kill, and must identify the same lease.
                 if self.runtime.stop(row["service_id"], lease_id) is not True:

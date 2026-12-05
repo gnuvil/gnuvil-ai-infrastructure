@@ -69,13 +69,15 @@ def validate_policy(policy):
     bounded_int(cpu_jobs["max_queued_per_member"], 1, 100, "max_queued_per_member")
     bounded_int(cpu_jobs["max_runtime_seconds"], 60, 604800, "max_runtime_seconds")
     gpu_jobs = policy["gpu_jobs"]
-    if (not isinstance(gpu_jobs, dict) or set(gpu_jobs) != {"enabled", "min_free_memory_mib", "min_free_disk_mib", "max_retained_containers", "poll_seconds"}
+    gpu_fields = {"enabled", "min_free_memory_mib", "min_free_disk_mib", "max_retained_containers", "poll_seconds"}
+    if (not isinstance(gpu_jobs, dict) or set(gpu_jobs) not in (gpu_fields, gpu_fields | {"drain_warning_seconds"})
             or type(gpu_jobs["enabled"]) is not bool):
         raise ValueError("잘못된 GPU 작업 정책입니다.")
     bounded_int(gpu_jobs["min_free_memory_mib"], 1024, 1048576, "min_free_memory_mib")
     bounded_int(gpu_jobs["min_free_disk_mib"], 1024, 1048576, "min_free_disk_mib")
     bounded_int(gpu_jobs["max_retained_containers"], 1, 1000, "max_retained_containers")
     bounded_int(gpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
+    warning = bounded_int(gpu_jobs.get("drain_warning_seconds", 900), 30, 86400, "drain_warning_seconds")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
     if not isinstance(leases, dict) or set(leases) != fields:
         raise ValueError("잘못된 사용권 정책입니다.")
@@ -88,7 +90,9 @@ def validate_policy(policy):
     bounded_int(leases["extension_minutes"], 1, 1440, "extension_minutes")
     bounded_int(leases["max_extensions"], 0, 100, "max_extensions")
     bounded_int(leases["max_queued_per_member"], 1, 100, "max_queued_per_member")
-    return deepcopy(policy)
+    normalized = deepcopy(policy)
+    normalized["gpu_jobs"]["drain_warning_seconds"] = warning
+    return normalized
 
 
 def role(principal, policy):
@@ -200,6 +204,16 @@ def utcnow():
 
 def timestamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def gpu_drain_overdue(lease, warning_seconds, now):
+    if lease["status"] != "draining":
+        return False
+    started_at = lease["expires_at"] if lease["reason"] == "lease expired" else lease["release_requested_at"]
+    if not started_at:
+        return False
+    threshold = datetime.fromisoformat(started_at) + timedelta(seconds=warning_seconds)
+    return now >= threshold
 
 
 def extend_ready_lease(db, row, policy, expected_extensions, now):

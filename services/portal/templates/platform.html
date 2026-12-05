@@ -30,6 +30,7 @@
           {% if lease.own and lease.status == 'ready' and member_domain and lease.service_id in (gpu_queue.web_services or []) %}
             <a class="nav-button" href="https://member-{{ lease.service_id }}.{{ member_domain }}" rel="noopener noreferrer">GPU 웹 서비스 열기</a>
           {% endif %}
+          {% if lease.drain_overdue %}<p class="platform-warning" role="status">GPU 반환이 지연되고 있습니다. 진행 중인 작업과 서비스 상태를 확인하세요.</p>{% endif %}
           {% if lease.reason %}<p>상태 사유: {{ lease.reason }}</p>{% endif %}
           {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' %}<form action="/platform/gpu-recover" method="post" class="platform-actions"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="secondary" type="submit">종료 상태 확인 및 복구</button></form>{% endif %}
           {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' and not lease.builtin %}
