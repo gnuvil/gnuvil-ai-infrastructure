@@ -201,7 +201,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -457,6 +457,25 @@ class Store:
                     PRIMARY KEY(lease_id, expires_at, threshold)
                 )""")
                 db.execute("PRAGMA user_version=21")
+                version = 21
+            if version == 21:
+                db.execute("""CREATE TRIGGER IF NOT EXISTS discord_lease_queued AFTER INSERT ON leases
+                    WHEN NEW.status='queued'
+                    BEGIN
+                        INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+                        SELECT p.owner_uid, 'lease', NEW.id, 'queued' FROM notification_preferences p
+                        JOIN discord_links d ON d.owner_uid=p.owner_uid
+                        WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1;
+                    END""")
+                db.execute("""CREATE TRIGGER IF NOT EXISTS discord_lease_progress AFTER UPDATE OF status ON leases
+                    WHEN OLD.status != NEW.status AND NEW.status IN ('starting','blocked','recovery_required')
+                    BEGIN
+                        INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+                        SELECT p.owner_uid, 'lease', NEW.id, NEW.status FROM notification_preferences p
+                        JOIN discord_links d ON d.owner_uid=p.owner_uid
+                        WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1;
+                    END""")
+                db.execute("PRAGMA user_version=22")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)

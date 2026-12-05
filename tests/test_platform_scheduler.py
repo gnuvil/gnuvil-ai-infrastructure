@@ -214,6 +214,9 @@ class SchedulerTests(unittest.TestCase):
         with self.store.transaction() as db:
             db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
+            db.execute("DROP TRIGGER IF EXISTS discord_lease_queued")
+            db.execute("DROP TRIGGER IF EXISTS discord_lease_progress")
+            db.execute("DROP TABLE IF EXISTS discord_lease_reminders")
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute("DROP TABLE gpu_compatibility_checks")
             db.execute("DROP TABLE gpu_lease_recovery_events")
@@ -287,6 +290,9 @@ class SchedulerTests(unittest.TestCase):
             db.execute("DROP TABLE gpu_lease_workloads")
             db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
+            db.execute("DROP TRIGGER IF EXISTS discord_lease_queued")
+            db.execute("DROP TRIGGER IF EXISTS discord_lease_progress")
+            db.execute("DROP TABLE IF EXISTS discord_lease_reminders")
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
@@ -297,7 +303,7 @@ class SchedulerTests(unittest.TestCase):
             db.execute("PRAGMA user_version=7")
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 21)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 22)
             row = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.first,)).fetchone()
             self.assertEqual(tuple(row), ("failed", "legacy_approval_unverified"))
             active = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.second,)).fetchone()

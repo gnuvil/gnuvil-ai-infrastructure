@@ -13,9 +13,10 @@ from platform_state import timestamp
 
 class OutboxTests(ButtonTests):
     def prepare(self):
-        self.store.set_notification_preferences(self.store_principal(), {'job_events': True, 'lease_events': True, 'service_events': False})
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='starting' WHERE id=?", (self.lease,))
+        self.store.set_notification_preferences(self.store_principal(), {'job_events': True, 'lease_events': True, 'service_events': False})
+        with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='ready' WHERE id=?", (self.lease,))
         self.client = Mock()
         self.outbox = Outbox(self.store, self.client, self.buttons)
@@ -23,6 +24,27 @@ class OutboxTests(ButtonTests):
     def store_principal(self):
         from test_platform_state import MEMBER
         return MEMBER
+
+    def test_gpu_queue_and_recovery_notifications(self):
+        from test_platform_state import ADMIN, MEMBER, SPEC, attest_gpu
+
+        self.store.set_notification_preferences(MEMBER, {"job_events": False, "lease_events": True, "service_events": False})
+        self.store.register(MEMBER, {**SPEC, "id": "next-gpu"})
+        self.store.decide(ADMIN, "next-gpu", True)
+        attest_gpu(self.store, "next-gpu")
+        next_lease = self.store.request_lease(MEMBER, "next-gpu", "next-gpu", 60)
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='completed' WHERE id=?", (self.lease,))
+            db.execute("UPDATE leases SET status='starting' WHERE id=?", (next_lease,))
+            db.execute("UPDATE leases SET status='recovery_required' WHERE id=?", (next_lease,))
+            db.execute("UPDATE leases SET status='recovery_required' WHERE id=?", (next_lease,))
+        client = Mock()
+        worker = Outbox(self.store, client, self.buttons)
+        for message in ("대기열에 등록", "작업이 완료", "작업을 시작", "운영진 확인"):
+            self.assertTrue(worker.deliver_one(self.now))
+            self.assertIn(message, client.send_dm.call_args.args[1])
+            self.assertEqual(client.send_dm.call_args.kwargs["buttons"], [])
+        self.assertFalse(worker.deliver_one(self.now))
 
     def test_event_delivery_has_signed_buttons_and_retry(self):
         self.prepare()

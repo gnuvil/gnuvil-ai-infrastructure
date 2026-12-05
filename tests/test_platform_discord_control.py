@@ -84,6 +84,9 @@ class ButtonTests(unittest.TestCase):
         with self.store.transaction() as db:
             db.execute('DROP TRIGGER IF EXISTS discord_lease_event')
             db.execute('DROP TRIGGER IF EXISTS discord_cpu_event')
+            db.execute("DROP TRIGGER IF EXISTS discord_lease_queued")
+            db.execute("DROP TRIGGER IF EXISTS discord_lease_progress")
+            db.execute("DROP TABLE IF EXISTS discord_lease_reminders")
             db.execute('DROP TABLE IF EXISTS discord_outbox')
             db.execute('DROP TABLE discord_interaction_receipts')
             db.execute('DROP TABLE gpu_compatibility_checks')
@@ -101,7 +104,7 @@ class ButtonTests(unittest.TestCase):
             db.execute('PRAGMA user_version=10')
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 21)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 22)
             self.assertEqual(db.execute('SELECT discord_id FROM discord_links').fetchone()[0], self.discord)
             self.assertEqual(db.execute('SELECT status FROM leases').fetchone()[0], 'ready')
             self.assertEqual(db.execute('SELECT count(*) FROM discord_interaction_receipts').fetchone()[0], 0)
