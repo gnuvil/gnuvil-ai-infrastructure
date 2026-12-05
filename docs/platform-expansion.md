@@ -187,3 +187,13 @@ NPM 컨테이너가 읽는 보호된 디렉터리의 두 include는 운영 설�
 회원 GPU 작업이 종료된 뒤 운영진은 GPU 작업 이력에서 승인된 정리 요청을 보낼 수 있다. 사용권에 기록된 컨테이너와 빈 전용 네트워크만 대상으로 삼는다. 작업 이력과 영구 데이터는 유지되며 해당 컨테이너 로그는 삭제된다. 종료 미확인 작업과 내장 공용 서비스는 대상에서 제외한다. 정리 도중 컨트롤러가 중단되면 요청 기록을 기준으로 다시 확인하고 이어서 처리할 수 있다.
 
 회원 GPU 작업의 시작 결과가 불확실하고 컨테이너를 찾을 수 없다면 운영진이 대기열에서 별도의 부재 확인 복구를 요청할 수 있다. 호스트에서 관련 Docker 작업이 완전히 끝났음을 운영진이 먼저 확인한다. 컨트롤러는 사용권 라벨, Compose 프로젝트, 기존 컨테이너 ID를 각각 조회하고 GPU 유휴 상태까지 확인한다. 하나라도 남아 있거나 확인에 실패하면 복구 대기를 유지한다. 성공 시 사용권을 실패로 마감하고 운영진 UID와 이전 복구 사유를 기록한다. 확인할 수 없는 종료 코드는 남기지 않는다.
+
+### 운영 통합 전 읽기 전용 확인
+
+운영 환경 확인이 승인되면 AI VM의 보호된 프로젝트 체크아웃에서 root 권한으로 실행한다. 사용할 기능만 `--feature`로 지정한다.
+
+```sh
+sudo /usr/bin/python3 scripts/platform-preflight.py --feature gpu --feature downloads --feature storage --feature gateway --feature builtin-gateway --feature discord-buttons
+```
+
+데이터나 containerd 경로를 변경한 환경은 `--data-root`와 `--containerd-root`를 같은 값으로 전달한다. 명령은 로컬 Docker 정보, 하드웨어, 마운트와 필요한 파일 권한만 조회하며 비밀값이나 Docker 응답 원문을 출력하지 않는다. 체크아웃 보호, Docker 격리, V100 및 R580 기준, 저장 공간, 게이트웨이·Discord 준비 조건의 항목별 결과를 보고한다. 실제 Compose 실행, GPU 추론, Authentik 역할 전달, NPM 우회 방지, Discord DM·버튼 및 OAuth 콜백 로그 검증은 이 검사와 별도로 진행한다.
