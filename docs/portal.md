@@ -1,6 +1,6 @@
 # Gnuvil AI Lab 운영 및 인수인계
 
-동아리원이 브라우저에서 서비스를 시작하고 기존 AI 웹 화면에 접속하는 공통 진입점이다. 자체 회원가입, 사용자 DB, 관리자 웹 화면은 없다. 개별 AI 서비스의 인증과 사용자 데이터 격리는 별도다.
+동아리원이 브라우저에서 GPU 사용 시간을 예약하고, 자기 차례에 AI 웹 화면에 접속하는 공통 진입점이다. 서비스를 직접 시작·종료·전환하는 버튼은 없으며 GPU 서비스는 사용권 스케줄러만 시작한다. 자체 회원가입, 사용자 DB, 관리자 웹 화면은 없다. 개별 AI 서비스의 인증과 사용자 데이터 격리는 별도다.
 
 포털에는 `gpu-smoke`, ComfyUI, llama.cpp를 표시한다. ComfyUI와 llama.cpp는 Health Check 또는 `ready_url`로 준비 상태를 확인하고, 전용 Unix 소켓으로 작업 상태와 안전한 종료 가능 여부를 확인한다.
 
@@ -26,13 +26,13 @@ CLI ─────────────────────────�
 | 화면·웹 요청·Controller 연결 | `services/portal/app.py`, `templates/`, `static/` |
 | Controller 실행 계정·권한·systemd | `ansible/roles/portal/` |
 
-별도 프론트엔드 빌드와 메시지 브로커는 사용하지 않는다. 동적 서비스와 CPU 작업 상태는 별도의 SQLite DB에 보관한다. Controller에는 한 개의 제어 worker와 주기적 상태 수집 thread가 있다. 제어 요청은 접수 후 반환하며 대기열을 쌓지 않는다. 같은 진행 중 요청은 중복 접수하지 않고 다른 요청은 재시도를 안내한다. CLI와 Controller는 `/run/gnuvil-ai-gpu.lock`의 비차단 파일 잠금을 공유한다.
+메시지 브로커는 사용하지 않는다. 화면의 CSS와 아이콘만 개발 PC에서 빌드해 결과물을 커밋하며(`services/portal/ui/README.md`), 서버에는 Node가 필요 없다. 동적 서비스와 GPU 사용권 상태는 별도의 SQLite DB에 보관한다. Controller에는 한 개의 제어 worker와 주기적 상태 수집 thread가 있다. 제어 요청은 접수 후 반환하며 대기열을 쌓지 않는다. 같은 진행 중 요청은 중복 접수하지 않고 다른 요청은 재시도를 안내한다. CLI와 Controller는 `/run/gnuvil-ai-gpu.lock`의 비차단 파일 잠금을 공유한다.
 
 브라우저는 3초마다 HTML 일부를 갱신한다. 웹은 2초 캐시를 공유하고 Controller는 별도 thread에서 약 2초 간격으로 호스트 상태를 수집한다. 느린 Docker·GPU 명령은 상태 API를 막지 않는다. 10초 넘게 갱신되지 않은 호스트 표본은 `unknown`과 빈 수치로 바뀐다. 서버 현황에는 Controller의 실제 수집 시각을 KST로 표시하고, 표본이 오래되면 마지막 수집 시각과 갱신 지연을 함께 표시한다. CPU 사용률은 두 `/proc/stat` 표본의 차이로 계산하므로 첫 조회에는 수치가 없다.
 
 GPU 사용량 기록은 Controller 메모리에 최대 7일 동안 보관하며 재시작 시 초기화된다. 약 2초 간격의 기존 표본을 10초 구간별 최댓값으로 저장하고, 화면에서는 선택한 기간을 최대 360개 구간으로 나누어 각 구간의 최댓값을 표시한다. GPU 조회 실패와 수집 중단으로 기록이 없는 구간은 빈칸이다. 이 그래프는 GPU 사용률의 짧은 표본이므로 그 사이의 작업을 놓칠 수 있으며, 사용률만으로 작업 상태나 안전한 종료 여부를 판단하지 않는다. 화면은 15초마다 갱신하고 시간은 KST로 표시한다.
 
-서비스 목록은 검색과 카테고리·CPU/GPU 필터를 제공한다. 같은 GPU 그룹을 공유하는 카드의 작업 현황은 GPU 사용량 그래프 위에 한 번 표시한다. 독립된 모델 관리 페이지에서는 공개 Hugging Face 저장소를 조회해 GGUF 파일을 고르고, 다운로드 진행률과 모델 파일 목록, 해당 파일시스템의 사용량·여유 공간을 볼 수 있다. 비공개 및 접근 승인 모델은 지원하지 않는다. 단일 파일 단위로 선택하며, 분할 모델은 필요한 각 파일을 모두 내려받아야 한다. 모델의 라이선스와 메모리 요구량은 사용자가 확인한다.
+서비스 목록은 검색과 카테고리 필터를 제공한다. 같은 GPU 그룹을 공유하는 카드의 작업 현황은 GPU 사용량 그래프 위에 한 번 표시한다. 독립된 모델 관리 페이지에서는 공개 Hugging Face 저장소를 조회해 GGUF 파일을 고르고, 다운로드 진행률과 모델 파일 목록, 해당 파일시스템의 사용량·여유 공간을 볼 수 있다. 비공개 및 접근 승인 모델은 지원하지 않는다. 단일 파일 단위로 선택하며, 분할 모델은 필요한 각 파일을 모두 내려받아야 한다. 모델의 라이선스와 메모리 요구량은 사용자가 확인한다.
 
 Controller는 모델 데이터 경로의 별도 마운트를 확인하고 Hugging Face의 고정 커밋과 LFS SHA-256, 파일 크기를 검증한다. 다운로드 중인 파일은 숨겨진 임시 파일이며 검증 후에만 정식 모델 이름으로 등록한다. 기존 파일은 덮어쓰지 않으며 1 GiB 이상의 여유 공간을 남긴다. 다운로드 완료 후 llama.cpp를 다시 시작해야 새 모델을 검색한다. 삭제는 화면의 확인 후 수행하며, 공유 GPU 잠금을 획득하고 llama.cpp 컨테이너가 실행 중이지 않은 경우에만 허용한다. 다른 모델 다운로드 중에도 이미 등록된 파일을 삭제할 수 있다. 중단된 다운로드의 임시 파일은 운영자가 확인해 정리한다. 포털 사용자는 모델 삭제 및 저장 공간을 소비하는 다운로드를 요청할 수 있으므로 포털 접근 권한을 신뢰해야 한다.
 
@@ -101,7 +101,7 @@ sudo make portal-up
 sudo make portal-logs
 ```
 
-기본 Profile에는 CPU 포털만 포함된다. GPU 서비스는 여전히 각자의 명시적 Profile로만 실행되며 자동 재시작하지 않는다. `portal-up`은 `--no-deps --no-build --pull never`로 포털만 시작한다. `portal-down`도 포털만 정지한다. Controller는 기존 서비스 제어와 별도로 제한된 GGUF 모델 검색·다운로드·삭제 기능을 제공한다. 동적 CPU 작업은 기본 비활성화 상태이며 이미지 pull이나 빌드는 수행하지 않는다.
+기본 Profile에는 CPU 포털만 포함된다. GPU 서비스는 여전히 각자의 명시적 Profile로만 실행되며 자동 재시작하지 않는다. `portal-up`은 `--no-deps --no-build --pull never`로 포털만 시작한다. `portal-down`도 포털만 정지한다. Controller는 제한된 GGUF 모델 검색·다운로드·삭제 기능을 제공하며, GPU 사용권 실행기는 기본 비활성화 상태다.
 
 ## 새 GPU 서비스 등록
 
@@ -135,16 +135,6 @@ chat:
 ```
 
 화면 코드 수정 없이 카드가 생성된다. `icon`은 현재 `chip`, `image`, `message-square`, `audio`를 제공하고 다른 값은 기본 심벌로 표시한다. 접속 UI가 없는 작업은 `url: null`로 둔다. 일회성 작업은 완료까지 잠금을 유지하며 정상 종료와 VRAM 회수를 확인한다. 실행 중에는 웹으로 중단할 수 없다.
-
-CPU 전용 서비스는 `gpu_service` 대신 아래 형태를 사용한다. GPU 정책에 CPU 서비스를 넣지 않는다. CPU 대상도 로컬 이미지·명시적 Profile·Health Check·`restart: "no"`를 사용하고 `portal` 자체나 GPU 그룹 컨테이너를 참조할 수 없다.
-
-```yaml
-cpu_service:
-  service: cpu-ui
-  companions: []
-  # probe_url is optional; without it, web shutdown is refused.
-  probe_url: http://127.0.0.1:9102
-```
 
 ## 작업 상태와 안전한 종료 계약
 
@@ -183,7 +173,7 @@ Controller는 root로 Docker를 제어하므로 실질적으로 높은 권한을
 
 1. 비인증·직접 포트 요청이 거부되고 인증된 Proxy 요청만 성공하는지 확인한다. 잘못된 Origin·CSRF 토큰으로 POST가 거부되어야 한다.
 2. Controller를 중지해도 포털이 살아 있고 `확인 불가`를 표시하는지 확인한다. GPU 정보 실패 시에도 포털에 접근할 수 있어야 한다.
-3. 승인된 시간에 GPU 검증 이미지를 준비하고 웹에서 `gpu-smoke`를 시작한다. 실제 연산 성공, 상태 변화, VRAM 회수와 CLI 결과를 비교한다.
+3. 승인된 시간에 GPU 검증 이미지를 준비하고 웹 대기열에서 `gpu-smoke` 사용권을 신청한다. 실제 연산 성공, 상태 변화, VRAM 회수와 CLI 결과를 비교한다.
 4. CLI와 웹 동시 요청·중복 요청·Controller 재시작 중 실제 컨테이너 상태 복구를 확인한다. 재시작 시 중단된 제어 작업을 자동 재실행하지 않는다. 기존 job이 실행 중이면 busy로 재구성하고 웹 종료를 막는다.
 5. 장기 서비스 추가 시 실제 작업 중 전환 거부, 신규 작업 유입 차단, 종료 제한 시간, 외부 GPU 점유, VRAM 미회수, Health Check 실패를 검증한다.
 6. 대상 Ivy Bridge CPU에서 포털 이미지 빌드·시작과 Python 전이 Wheel의 CPU 호환성을 확인한다. 다이제스트/의존성 고정은 실제 CPU 실행 검증을 대신하지 않는다.
@@ -193,7 +183,7 @@ Controller는 root로 Docker를 제어하므로 실질적으로 높은 권한을
 
 ## 유휴 서비스 자동 종료
 
-자동 종료는 서비스별 선택 설정이다. 4시간을 적용하려면 이미 `probe_socket` 또는 `probe_url`을 제공하는 장기 실행 GPU 서비스의 `configs/gpu-policy.yaml` 항목에 `idle_shutdown_seconds: 14400`을 추가한다. CPU 서비스는 `configs/portal.yaml`의 해당 `cpu_service` 항목에 같은 값을 추가한다. Controller가 읽는 설정이며, 항목을 생략하면 자동 종료하지 않는다. `idle_timeout_seconds`는 기존 전환 시 GPU 반환 대기 시간이다.
+자동 종료는 서비스별 선택 설정이다. 4시간을 적용하려면 이미 `probe_socket` 또는 `probe_url`을 제공하는 장기 실행 GPU 서비스의 `configs/gpu-policy.yaml` 항목에 `idle_shutdown_seconds: 14400`을 추가한다. Controller가 읽는 설정이며, 항목을 생략하면 자동 종료하지 않는다. `idle_timeout_seconds`는 기존 전환 시 GPU 반환 대기 시간이다.
 
 - `GET /state`는 `idle_seconds`를 추가로 제공해야 한다. 서비스가 준비된 이후 실행 중인 작업과 대기 작업이 연속으로 없었던 시간을 초 단위의 0 이상 정수로 반환한다. 작업이 들어오면 카운터를 초기화하고, 마지막 작업이 완료되거나 취소되어 큐가 비었을 때부터 다시 센다. 서비스에서 직접 추적하므로 폴링 사이에 끝난 작업도 반영해야 한다.
 - `POST /drain`에 `{"min_idle_seconds": 14400}`이 들어오면 새 요청을 받는 코드와 동기화하여 같은 조건을 확인한다. 충족한 경우에만 신규 작업을 차단하고 `drained: true`와 당시의 `idle_seconds`를 반환한다. 수동 종료의 빈 요청 `{}`도 계속 지원한다. 조건이 바뀌거나 확인에 실패하면 Controller는 기존 `/resume` 절차를 사용해 차단을 풀고 종료 신호는 보내지 않는다.
@@ -201,7 +191,7 @@ Controller는 root로 Docker를 제어하므로 실질적으로 높은 권한을
 
 ComfyUI의 `GET /queue`는 실행·대기 목록을, `GET /prompt`의 `exec_info.queue_remaining`은 두 작업 수의 합계를 반환한다. 이 응답으로 현재 작업 유무를 표시할 수 있다. ComfyUI의 전용 확장은 큐 변경을 기록하고 종료 직전 작업 접수를 차단한다. 자동 종료 기준은 운영 정책에서 별도로 선택한다. [ComfyUI 서버 API](https://docs.comfy.org/development/comfyui-server/comms_routes)
 
-GPU 예약·사용자별 할당·추론 게이트웨이·영구 장기 통계는 아직 연결되지 않았다.
+GPU 예약과 사용권 기반 접근은 [동적 플랫폼 확장](platform-expansion.md)을 따른다. 영구 장기 통계는 없다.
 
 ## 이번 변경의 로컬 검증 기록 — 2026-11-26
 
