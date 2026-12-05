@@ -40,7 +40,7 @@ class ImageInspectionTests(unittest.TestCase):
         self.assertNotIn('SECRET', str(result))
         plan = deployment_plan(SPEC, POLICY, result)
         self.assertFalse(plan['executable'])
-        self.assertTrue(any('스케줄러' in item for item in plan['blockers']))
+        self.assertTrue(any('sm_70' in item for item in plan['blockers']))
 
     def test_reject_digest_repository_architecture_and_variant_mismatch(self):
         for changes in ({'RepoDigests': ['ghcr.io/other/example@sha256:' + 'a' * 64]},

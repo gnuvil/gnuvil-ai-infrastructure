@@ -1,7 +1,7 @@
 """GPU lease state machine with an injected, safety-checking runtime.
 
-Not wired into the controller. The runtime must share the existing host GPU lock,
-perform only graceful operations, and positively identify the managed workload.
+The runtime shares the existing host GPU lock, performs only graceful operations,
+and positively identifies the managed workload.
 """
 
 from contextlib import closing

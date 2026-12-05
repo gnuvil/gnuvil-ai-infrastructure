@@ -151,7 +151,7 @@ def deployment_plan(spec, policy, inspection):
     if spec["mode"] == "service":
         blockers.append("인증된 프록시 연결과 서비스 준비 상태 검증이 아직 구현되지 않았습니다.")
     if spec["gpu"]:
-        blockers.append("GPU 스케줄러 연결과 V100 sm_70 호환성 검증이 아직 필요합니다.")
+        blockers.append("GPU 작업 실행에는 승인 버전의 V100 sm_70 호환성 확인이 필요합니다.")
     if inspection["declared_volume_count"]:
         blockers.append("이미지가 볼륨을 선언했습니다. 안전한 저장소 정책 검토가 필요합니다.")
     return {"executable": False, "image": spec["image"], "mode": spec["mode"], "gpu": spec["gpu"],
