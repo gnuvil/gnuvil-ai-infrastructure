@@ -282,11 +282,19 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")
                 data = {"lease_id": int(fields["lease_id"]), "confirmed": True}
-            elif action in {"gpu-cancel", "gpu-extend", "gpu-release", "gpu-recover"} and set(fields) == {"lease_id"}:
+            elif action in {"gpu-cancel", "gpu-extend", "gpu-release", "gpu-recover"}:
+                required = {"lease_id", "expected_extensions"} if action == "gpu-extend" else {"lease_id"}
+                if set(fields) != required:
+                    raise ValueError("요청을 확인하세요.")
                 value = fields["lease_id"]
                 if not value.isascii() or not value.isdigit() or len(value) > 18 or int(value) < 1:
                     raise ValueError("사용권 번호를 확인하세요.")
                 data = {"lease_id": int(value)}
+                if action == "gpu-extend":
+                    count = fields["expected_extensions"]
+                    if not re.fullmatch(r"[0-9]{1,3}", count):
+                        raise ValueError("연장 횟수를 확인하세요.")
+                    data["expected_extensions"] = int(count)
             else:
                 raise ValueError("요청을 확인하세요.")
             result = await call(request, "platform-" + action, data)

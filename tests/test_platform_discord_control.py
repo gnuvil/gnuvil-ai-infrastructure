@@ -66,10 +66,10 @@ class ButtonTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM gpu_lease_events').fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT status FROM leases').fetchone()[0], 'draining')
 
-    def test_simultaneous_web_and_discord_extend_obey_limit(self):
+    def test_simultaneous_web_and_discord_extend_same_version_once(self):
         buttons = [self.buttons.issue(self.lease, self.discord, 'extend', self.now) for _ in range(2)]
         def web():
-            try: self.store.extend(MEMBER, self.lease, self.now)
+            try: self.store.extend(MEMBER, self.lease, expected_extensions=0, now=self.now)
             except ValueError: pass
         def discord(index):
             try: self.buttons.execute(self.discord, str(555555555555555550 + index), buttons[index], self.now)
@@ -78,7 +78,7 @@ class ButtonTests(unittest.TestCase):
             futures = [pool.submit(web), pool.submit(discord, 0), pool.submit(discord, 1)]
             for future in futures: future.result()
         with self.store.connect() as db:
-            self.assertEqual(db.execute('SELECT extensions FROM leases').fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT extensions FROM leases').fetchone()[0], 1)
 
     def test_v10_migration_preserves_account_and_active_lease(self):
         with self.store.transaction() as db:

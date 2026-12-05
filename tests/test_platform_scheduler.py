@@ -164,7 +164,7 @@ class SchedulerTests(unittest.TestCase):
         self.tick()
         self.runtime.ready = "ready"
         self.tick()
-        self.store.extend(MEMBER, self.first, self.now + timedelta(minutes=59))
+        self.store.extend(MEMBER, self.first, expected_extensions=0, now=self.now + timedelta(minutes=59))
         self.tick(60)
         self.assertEqual(self.row(self.first)["status"], "ready")
         self.tick(90)

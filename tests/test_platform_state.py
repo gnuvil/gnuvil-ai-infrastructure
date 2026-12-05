@@ -165,7 +165,7 @@ class PlatformStateTests(unittest.TestCase):
                        (timestamp(now), timestamp(now + timedelta(hours=1)), lease))
         def extend():
             try:
-                self.store.extend(MEMBER, lease, now)
+                self.store.extend(MEMBER, lease, expected_extensions=1, now=now)
                 return True
             except ValueError:
                 return False

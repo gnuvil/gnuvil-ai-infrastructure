@@ -65,8 +65,8 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
-    if action == "platform-gpu-extend" and set(data) == {"lease_id"}:
-        return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"])}
+    if action == "platform-gpu-extend" and set(data) == {"lease_id", "expected_extensions"}:
+        return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"], data["expected_extensions"])}
     if action == "platform-gpu-release" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).release(principal, data["lease_id"])
         return {"ok": True}

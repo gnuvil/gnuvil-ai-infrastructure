@@ -54,13 +54,16 @@ class OutboxTests(ButtonTests):
         self.client.send_dm.side_effect = DeliveryError()
         warning_time = self.now + timedelta(minutes=30)
         self.assertTrue(self.outbox.deliver_one(warning_time))
-        self.store.extend(self.store_principal(), self.lease, now=warning_time)
+        self.store.extend(self.store_principal(), self.lease, expected_extensions=0, now=warning_time)
         self.client.send_dm.reset_mock(side_effect=True)
         self.assertTrue(self.outbox.deliver_one(warning_time + timedelta(seconds=31)))
         self.client.send_dm.assert_not_called()
         with self.store.connect() as db:
             row = db.execute("SELECT last_error FROM discord_outbox WHERE event='expiring'").fetchone()
             self.assertEqual(row["last_error"], "stale")
+        self.assertTrue(self.outbox.deliver_one(warning_time + timedelta(seconds=31)))
+        self.assertIn("GPU 사용권이 연장", self.client.send_dm.call_args.args[1])
+        self.assertEqual(len(self.client.send_dm.call_args.kwargs["buttons"]), 2)
 
     def test_test_message_needs_link_but_not_optional_preferences(self):
         with self.store.transaction() as db:

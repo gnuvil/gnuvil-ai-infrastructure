@@ -166,6 +166,27 @@ def timestamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
 
 
+def extend_ready_lease(db, row, policy, expected_extensions, now):
+    if type(expected_extensions) is not int or expected_extensions < 0:
+        raise ValueError("사용권의 현재 연장 횟수를 확인하세요.")
+    if row["status"] != "ready":
+        raise ValueError("사용 중인 사용권만 연장할 수 있습니다.")
+    if row["extensions"] != expected_extensions:
+        raise ValueError("이미 사용권이 연장되었습니다. 갱신된 사용권을 확인하세요.")
+    if row["extensions"] >= policy["leases"]["max_extensions"]:
+        raise ValueError("연장 가능 횟수를 모두 사용했습니다.")
+    expires = datetime.fromisoformat(row["expires_at"])
+    if expires <= now:
+        raise ValueError("이미 만료된 사용권입니다.")
+    new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
+    db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))
+    db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+        SELECT p.owner_uid, 'lease', ?, 'extended' FROM notification_preferences p
+        JOIN discord_links d ON d.owner_uid=p.owner_uid
+        WHERE p.owner_uid=? AND p.lease_events=1""", (row["id"], row["owner_uid"]))
+    return new_expiry
+
+
 class DeletionBlocked(Exception):
     """The service still has work that needs an explicit safe resolution."""
 
@@ -732,21 +753,13 @@ class Store:
             db.execute("UPDATE leases SET status='cancelled', ended_at=?, reason='cancelled' WHERE id=?",
                        (timestamp(utcnow()), lease_id))
 
-    def extend(self, principal, lease_id, now=None):
+    def extend(self, principal, lease_id, *, expected_extensions, now=None):
         actor_role = role(principal, self.policy)
-        now = now or utcnow()
         with self.transaction() as db:
             row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
             if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
                 raise PermissionError("사용권을 관리할 권한이 없습니다.")
-            if row["status"] != "ready" or row["extensions"] >= self.policy["leases"]["max_extensions"]:
-                raise ValueError("사용권을 연장할 수 없습니다.")
-            expires = datetime.fromisoformat(row["expires_at"])
-            if expires <= now:
-                raise ValueError("이미 만료된 사용권입니다.")
-            expires += timedelta(minutes=self.policy["leases"]["extension_minutes"])
-            db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (timestamp(expires), lease_id))
-            return timestamp(expires)
+            return extend_ready_lease(db, row, self.policy, expected_extensions, now or utcnow())
 
     def release(self, principal, lease_id):
         """Request a graceful return; the scheduler must still verify drain and stop."""

@@ -72,7 +72,7 @@ class Outbox:
                 db.execute("UPDATE discord_outbox SET delivered_at=?, last_error=? WHERE id=? AND delivered_at IS NULL",
                            (timestamp(now), "stale" if stale else "disabled", row["id"]))
             return True
-        names = {'ready': 'GPU 사용권이 준비되었습니다', 'expired': 'GPU 사용권 시간이 만료되었습니다',
+        names = {'ready': 'GPU 사용권이 준비되었습니다', 'extended': 'GPU 사용권이 연장되었습니다', 'expired': 'GPU 사용권 시간이 만료되었습니다',
                  'test': 'Gnuvil AI Lab 테스트 알림입니다', 'running': 'CPU 작업이 시작되었습니다', 'completed': '작업이 완료되었습니다', 'failed': '작업이 실패했습니다',
                  'registration_approved': '서비스 등록이 승인되었습니다',
                  'registration_rejected': '서비스 등록이 거부되었습니다',
@@ -84,7 +84,7 @@ class Outbox:
         if row["category"] != "test":
             content += f" (번호 {row['object_id']})"
         buttons = []
-        if self.controls is not None and row['category'] == 'lease' and row['event'] in {'ready', 'expiring'}:
+        if self.controls is not None and row['category'] == 'lease' and row['event'] in {'ready', 'expiring', 'extended'}:
             try:
                 buttons = [{'label': label, 'custom_id': self.controls.issue(row['object_id'], row['discord_id'], action, now)}
                            for label, action in [('연장', 'extend'), ('반환', 'release')]]

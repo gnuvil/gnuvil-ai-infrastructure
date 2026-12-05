@@ -52,11 +52,15 @@ class GpuQueueTests(unittest.TestCase):
         lease = handle(self.store, self.request, SECRET, gpu_enabled=True)['lease_id']
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='ready', expires_at=? WHERE id=?", (timestamp(utcnow() + timedelta(minutes=60)), lease))
-        extend = req('platform-gpu-extend', {'lease_id': lease}, uid=MEMBER.uid)
+        extend = req('platform-gpu-extend', {'lease_id': lease, 'expected_extensions': 0}, uid=MEMBER.uid)
         with self.assertRaises(GpuQueueUnavailable): handle(self.store, extend, SECRET)
         with self.assertRaises(PermissionError):
             handle(self.store, req('platform-gpu-release', {'lease_id': lease}, uid=OTHER.uid), SECRET, gpu_enabled=True)
         self.assertTrue(handle(self.store, extend, SECRET, gpu_enabled=True)['ok'])
+        with self.assertRaisesRegex(ValueError, '이미 사용권이 연장'):
+            handle(self.store, extend, SECRET, gpu_enabled=True)
+        fresh = req('platform-gpu-extend', {'lease_id': lease, 'expected_extensions': 1}, uid=MEMBER.uid)
+        self.assertTrue(handle(self.store, fresh, SECRET, gpu_enabled=True)['ok'])
         self.assertTrue(handle(self.store, req('platform-gpu-release', {'lease_id': lease}, uid=MEMBER.uid), SECRET, gpu_enabled=True)['ok'])
         with self.store.connect() as db:
             self.assertEqual(db.execute('SELECT status FROM leases WHERE id=?', (lease,)).fetchone()[0], 'draining')

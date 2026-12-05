@@ -152,12 +152,12 @@ class GpuQueue:
                 item.pop("owner_uid")
         return {"items": items, "page": page, "has_next": len(rows) > 20}
 
-    def extend(self, principal, lease_id):
+    def extend(self, principal, lease_id, expected_extensions):
         if type(lease_id) is not int or lease_id < 1:
             raise ValueError('사용권 번호를 확인하세요.')
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
-        return self.store.extend(principal, lease_id)
+        return self.store.extend(principal, lease_id, expected_extensions=expected_extensions)
 
     def release(self, principal, lease_id):
         if type(lease_id) is not int or lease_id < 1:
