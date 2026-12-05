@@ -138,13 +138,14 @@ class GpuQueue:
 
         query = """SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
                           l.ended_at, l.reason, CASE WHEN r.lease_id IS NULL THEN coalesce(b.exit_code,w.exit_code) END AS exit_code,
-                          coalesce(b.name,l.service_id) AS service_name,
+                          coalesce(b.name,json_extract(s.spec,'$.name'),l.service_id) AS service_name,
                           CASE WHEN r.lease_id IS NULL THEN coalesce(b.work_status,w.work_status) END AS work_status,
                           ((w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AND c.lease_id IS NULL AND r.lease_id IS NULL) AS has_workload,
                           (w.lease_id IS NOT NULL AND l.status IN ('completed','failed') AND l.ended_at IS NOT NULL
                             AND c.finished_at IS NULL AND r.lease_id IS NULL) AS cleanup_allowed,
                           c.requested_at AS cleanup_requested_at, c.finished_at AS cleaned_at, r.recorded_at AS idle_recovered_at
                    FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
+                   LEFT JOIN services s ON s.id=l.service_id
                    LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
                    LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id
                    LEFT JOIN gpu_idle_recovery_events r ON r.lease_id=l.id"""
@@ -153,7 +154,7 @@ class GpuQueue:
             clauses.append("l.owner_uid=?")
             params.append(principal.uid)
         if service:
-            clauses.append("(instr(lower(l.service_id),lower(?))>0 OR instr(lower(b.name),lower(?))>0)")
+            clauses.append("(instr(lower(l.service_id),lower(?))>0 OR instr(lower(coalesce(b.name,json_extract(s.spec,'$.name'),'')),lower(?))>0)")
             params.extend((service, service))
         if status:
             clauses.append("l.status=?")
