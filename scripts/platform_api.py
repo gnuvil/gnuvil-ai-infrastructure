@@ -20,6 +20,12 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-builtin-gpu-access" and set(data) == {"id"}:
+        authorize = getattr(gpu_runtime, "authorize_access", None)
+        if not gpu_enabled or not callable(authorize) or not isinstance(data["id"], str):
+            raise PermissionError("GPU 사용권 접근 권한을 확인할 수 없습니다.")
+        authorize(principal, data["id"])
+        return {"ok": True}
     if action == "platform-web-route" and set(data) == {"id"}:
         if web_runtime is None:
             raise PermissionError("웹 서비스 게이트웨이가 비활성화되어 있습니다.")

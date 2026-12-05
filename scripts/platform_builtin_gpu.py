@@ -2,10 +2,11 @@
 from contextlib import closing
 from datetime import datetime
 import json
+import ipaddress
 
 from platform_cpu_runtime import RuntimeRefused
 from platform_gpu_runtime import GpuDockerRuntime
-from platform_state import timestamp, utcnow
+from platform_state import role, timestamp, utcnow
 from service_config import service_spec
 from service_runtime import ControlRefused, hold_drain_services, http_ready, lifecycle_probes, probe
 
@@ -18,6 +19,28 @@ class BuiltinRuntime(GpuDockerRuntime):
         self.project, self.compose = project, compose
         self.builtins = {key: name for key, name in NAMES.items() if key in gpu_policy["services"]}
 
+    def authorize_access(self, principal, target):
+        """Authorize each new proxy request against the running lease owner."""
+        role(principal, self.policy)
+        if target not in ("comfyui", "studio", "llamacpp"):
+            raise PermissionError("내장 GPU 서비스를 확인할 수 없습니다.")
+        group = "comfyui" if target == "studio" else target
+        with closing(self.store.connect()) as db:
+            binding = db.execute("""SELECT b.* FROM builtin_gpu_leases b JOIN leases l ON l.id=b.lease_id
+                WHERE b.service=? AND l.owner_uid=? AND l.status='ready' AND l.expires_at>? AND b.workload IS NOT NULL""",
+                (group, principal.uid, timestamp(utcnow()))).fetchone()
+        if binding is None:
+            raise PermissionError("현재 GPU 사용권이 필요합니다.")
+        proof = json.loads(binding["workload"])
+        if target not in proof["targets"] or self._proof(group, local_only=True) != proof:
+            raise PermissionError("사용권과 실행 중인 서비스가 일치하지 않습니다.")
+        # A return or expiry may have occurred while inspecting the containers.
+        with closing(self.store.connect()) as db:
+            ready = db.execute("SELECT 1 FROM leases WHERE id=? AND status='ready' AND expires_at>?",
+                               (binding["lease_id"], timestamp(utcnow()))).fetchone()
+        if not ready:
+            raise PermissionError("현재 GPU 사용권이 필요합니다.")
+
     def _spec(self, key):
         if key not in self.builtins:
             raise RuntimeRefused("unknown built-in workload")
@@ -27,7 +50,7 @@ class BuiltinRuntime(GpuDockerRuntime):
         with closing(self.store.connect()) as db:
             return db.execute("SELECT * FROM builtin_gpu_leases WHERE lease_id=?", (lease_id,)).fetchone()
 
-    def _proof(self, key, *, running=True):
+    def _proof(self, key, *, running=True, local_only=False):
         spec = self._spec(key)
         result = {}
         for target in spec["targets"]:
@@ -36,6 +59,14 @@ class BuiltinRuntime(GpuDockerRuntime):
                 raise RuntimeRefused("built-in container not uniquely identified")
             obj = self._inspect(ids[0])
             labels, state = obj["Config"]["Labels"], obj["State"]
+            if local_only:
+                host = obj["HostConfig"]
+                bindings = host.get("PortBindings") or {}
+                published = [entry for ports in bindings.values() for entry in (ports or [])]
+                if (host.get("NetworkMode") == "host" or host.get("PublishAllPorts") or not published
+                        or any(not ipaddress.ip_address(entry.get("HostIp", "")).is_loopback for entry in published)):
+                    raise PermissionError("내장 서비스의 직접 접근이 차단되지 않았습니다.")
+
             if (labels.get("com.docker.compose.project") != self.project
                     or labels.get("com.docker.compose.service") != target
                     or str(labels.get("com.docker.compose.oneoff")).lower() != "false"

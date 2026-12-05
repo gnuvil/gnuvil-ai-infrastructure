@@ -16,7 +16,7 @@ services:
     command: ["--models-dir", "/models", "--models-preset", "/etc/llamacpp/models.ini", "--models-max", "1", "--ui"]
     ports:
       - "127.0.0.1:8081:8080"
-      - "192.168.50.14:8081:8080"
+      - "${GNUVIL_GPU_PROXY_BIND:-192.168.50.14}:8081:8080"
     volumes:
       - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
       - ./lifecycle.py:/opt/gnuvil-llamacpp/lifecycle.py:ro

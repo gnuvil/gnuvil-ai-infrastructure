@@ -595,16 +595,28 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, message=result.get("message", "실행 구성을 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, preview=result["preview"])
 
-    @app.get("/internal/member-web-route", include_in_schema=False)
-    async def member_web_route(request: Request):
+    def gateway_service(request):
         tokens = request.headers.getlist("x-member-route-token")
         if len(MEMBER_ROUTE_TOKEN) < 32 or len(tokens) != 1 or not hmac.compare_digest(tokens[0].encode(), MEMBER_ROUTE_TOKEN.encode()):
-            return Response(status_code=403)
+            raise PermissionError("Invalid gateway token")
         ids = request.headers.getlist("x-member-service")
         if len(ids) != 1 or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", ids[0]):
-            return Response(status_code=403)
+            raise PermissionError("Invalid service ID")
+        return ids[0]
+
+    @app.get("/internal/builtin-gpu-access", include_in_schema=False)
+    async def builtin_gpu_access(request: Request):
         try:
-            result = await call(request, "platform-web-route", {"id": ids[0]})
+            service = gateway_service(request)
+            result = await call(request, "platform-builtin-gpu-access", {"id": service})
+        except (PermissionError, OSError, TimeoutError, ValueError):
+            return Response(status_code=403)
+        return Response(status_code=204 if result.get("ok") else 403, headers={"Cache-Control": "no-store"})
+
+    @app.get("/internal/member-web-route", include_in_schema=False)
+    async def member_web_route(request: Request):
+        try:
+            result = await call(request, "platform-web-route", {"id": gateway_service(request)})
         except (PermissionError, OSError, TimeoutError, ValueError):
             return Response(status_code=403)
         upstream = result.get("upstream")

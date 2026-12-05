@@ -54,6 +54,19 @@ class PlatformWebTests(unittest.TestCase):
             self.assertEqual(reply.headers["X-Gnuvil-Upstream"], "172.20.0.2:7860")
             runtime.route.assert_called_once()
 
+    def test_builtin_gateway_fails_closed_without_current_worker(self):
+        from unittest.mock import Mock
+        self.dispatcher.gpu_runtime = Mock()
+        path = "/internal/builtin-gpu-access"
+        request = {**self.headers, "X-Member-Service": "studio", "X-Member-Route-Token": "g" * 48}
+        with patch.object(platform_ui, "MEMBER_ROUTE_TOKEN", "g" * 48):
+            self.assertEqual(self.client.get(path, headers=request).status_code, 403)
+            self.dispatcher.gpu_enabled = True
+            self.assertEqual(self.client.get(path, headers={**request, "X-Member-Route-Token": "wrong"}).status_code, 403)
+            self.assertEqual(self.client.get(path, headers={**request, "X-Authentik-Groups": "other"}).status_code, 403)
+            self.dispatcher.gpu_runtime.authorize_access.assert_not_called()
+            self.assertEqual(self.client.get(path, headers=request).status_code, 204)
+            self.dispatcher.gpu_runtime.authorize_access.assert_called_once()
     def test_local_image_selection_and_registration(self):
         image = 'sha256:' + 'f' * 64
         self.dispatcher.image_lister = lambda: {'ids': [image], 'truncated': False}
