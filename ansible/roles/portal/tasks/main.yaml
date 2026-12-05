@@ -114,6 +114,26 @@
   ansible.builtin.include_tasks: lan.yaml
   when: portal_lan_enabled | bool
 
+- name: Configure optional member service gateway
+  ansible.builtin.include_tasks: member-gateway.yaml
+  when: member_gateway_enabled | bool
+
+- name: Inspect the previously installed member gateway unit when disabled
+  ansible.builtin.stat:
+    path: /etc/systemd/system/gnuvil-member-gateway.service
+  register: disabled_member_gateway_unit
+  when: not member_gateway_enabled | bool
+
+- name: Stop and disable a previously installed member gateway
+  ansible.builtin.systemd_service:
+    name: gnuvil-member-gateway.service
+    enabled: false
+    state: stopped
+  when:
+    - not member_gateway_enabled | bool
+    - disabled_member_gateway_unit.stat.exists | default(false)
+    - not ansible_check_mode
+
 - name: Install the host controller systemd unit
   ansible.builtin.template:
     src: gnuvil-ai-controller.service.j2

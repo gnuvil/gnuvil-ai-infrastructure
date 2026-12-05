@@ -5,3 +5,10 @@
     daemon_reload: true
     state: restarted
   when: not ansible_check_mode
+
+- name: Restart Gnuvil member gateway
+  ansible.builtin.systemd_service:
+    name: gnuvil-member-gateway.service
+    daemon_reload: true
+    state: restarted
+  when: not ansible_check_mode

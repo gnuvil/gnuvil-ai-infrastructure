@@ -150,3 +150,9 @@ GPU 작업 실행기가 활성화되면 대기열에서 ComfyUI와 Image AI Stud
 사용권 확인을 사용하려면 `services/member-gateway/builtin-gpu.conf.example`을 호스트 게이트웨이의 `http` 블록에 포함한다. 기존 NPM의 내장 서비스 Proxy Host 세 개를 게이트웨이로 연결하고, Authentik 인증 및 UID·그룹·플랫폼 토큰 덮어쓰기를 유지한다. 공용 게이트웨이 헤더 include와 서비스별 신원 토큰 map은 root 전용으로 준비한다. 신원 토큰 map은 내장 서비스 호스트 이름과 그 백엔드가 기대하는 기존 토큰을 연결한다. 새 WebSocket을 포함한 각 요청을 승인할 때는 DB의 사용권 상태·만료·소유자와 실제 Compose 컨테이너를 확인한다. 관리자 그룹도 사용권 없이 웹으로 접근할 수 없으며 서버 콘솔 CLI의 동작은 유지된다.
 
 운영자가 게이트웨이로 전환할 때 프로젝트의 보호된 `.env`에서 `GNUVIL_GPU_PROXY_BIND=127.0.0.2`를 설정하고, 해당 컨테이너를 안전하게 교체한다. 고정 `127.0.0.1` 백엔드 포트는 게이트웨이와 로컬 준비 검사에 사용한다. 컨트롤러는 실제 컨테이너가 LAN 포트를 공개하면 게이트웨이 접근을 거부한다. 방화벽의 직접 접근 차단 및 활성 컨테이너 교체는 운영 검증에 포함한다. 이미 열린 WebSocket은 사용권 만료로 즉시 끊지 않으며, 종료 시에는 기존 작업 차단·대기 계약을 따른다.
+
+### 호스트 게이트웨이 배포 구성
+
+운영자가 적용을 요청하면 Ansible의 `member_gateway_enabled`를 켜고 `member_gateway_bind`, `member_gateway_npm_ip`, `member_gateway_domain`, `member_gateway_portal_host`를 설정한다. 내장 서비스도 연결하는 경우 `member_gateway_builtin_gpu`를 함께 켠다. 적용 전에 앞 절의 root 전용 인증 include 파일과 포털 설정을 준비한다. 이전에 설치된 게이트웨이는 `member_gateway_enabled: false`로 적용하면 중지된다.
+
+역할은 기존 Nginx 서비스가 있는 경우 이를 유지하고, 전용 `gnuvil-member-gateway.service`를 관리한다. 게이트웨이 설정은 변경 시 검사를 통과해야 저장되며 서비스를 시작하기 전에도 다시 검사한다. NPM Proxy Host, TLS와 방화벽 설정은 운영 환경에 맞게 별도로 연결한다.

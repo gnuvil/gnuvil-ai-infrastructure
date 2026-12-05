@@ -39,6 +39,12 @@ nvidia_container_smoke_service: gpu-smoke
 # Must match the portal Compose supplemental socket group.
 portal_socket_gid: 10001
 portal_lan_enabled: false
+member_gateway_enabled: false
+member_gateway_builtin_gpu: false
+member_gateway_bind: 127.0.0.1
+member_gateway_npm_ip: 127.0.0.1
+member_gateway_domain: ""
+member_gateway_portal_host: ai.gnuvil.org
 portal_lan_address: 127.0.0.1
 portal_public_origin: https://ai.gnuvil.org
 portal_allowed_hosts:
