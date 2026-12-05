@@ -12,7 +12,12 @@
     {% if section == 'detail' %}<div class="section-links"><a href="/platform">← 내 서비스</a></div>{% endif %}
     {% if section == 'queue' %}<section class="placeholder-panel"><h2>GPU 사용권과 대기열</h2><p>GPU 사용권의 실제 할당과 대기열은 아직 연결되지 않았습니다. 기존 서비스 전환 상태는 <a href="/services">서비스</a>에서 확인하세요.</p></section>{% endif %}
     {% if section == 'settings' %}<section class="platform-panel"><h2>Authentik 계정</h2><p>계정 정보는 Authentik에서 관리합니다.</p><dl class="platform-summary"><div><dt>사용자 UID</dt><dd class="break">{{ viewer_uid }}</dd></div><div><dt>역할</dt><dd>{{ '운영진' if role == 'admin' else '회원' }}</dd></div></dl></section>
-    <section class="platform-panel"><h2>알림 설정</h2><p>설정은 미리 저장할 수 있습니다. Discord 계정 연결과 알림 발송은 아직 제공되지 않으므로 현재 알림은 전송되지 않습니다.</p>
+    <section class="platform-panel"><h2>Discord 계정</h2>
+      {% if discord.link %}<p>연결됨: <strong>{{ discord.link.username }}</strong> (ID {{ discord.link.discord_id }})</p><form action="/platform/discord/unlink" method="post" class="platform-actions"><button class="secondary" type="submit">연결 해제</button></form>
+      {% elif discord.configured %}<p>Discord 계정을 연결해 향후 알림을 받을 수 있습니다.</p><div class="platform-actions"><button type="button" id="discord-connect">Discord 계정 연결</button></div><p id="discord-connect-status" role="status"></p>
+      {% else %}<p>Discord 계정 연결은 아직 설정되지 않았습니다.</p>{% endif %}
+    </section>
+    <section class="platform-panel"><h2>알림 설정</h2><p>설정은 미리 저장할 수 있습니다. Discord 알림 발송은 아직 제공되지 않으므로 현재 알림은 전송되지 않습니다.</p>
       <form action="/platform/notification-settings" method="post" class="platform-form notification-prefs">
         <label><input type="checkbox" name="job_events" value="yes" {{ 'checked' if notification_preferences.job_events else '' }}> 작업 대기·완료·실패</label>
         <label><input type="checkbox" name="lease_events" value="yes" {{ 'checked' if notification_preferences.lease_events else '' }}> GPU 사용권·만료</label>

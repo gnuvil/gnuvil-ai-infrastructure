@@ -141,6 +141,13 @@ class Controller:
         self.compose = gpu.compose_config()
         gpu.validate_compose(self.policy, self.compose)
         self.portal = validate_portal(load_yaml(ROOT / "configs/portal.yaml"), self.policy, self.compose)
+        if os.environ.get("PLATFORM_DISCORD_CLIENT_ID") or os.environ.get("PLATFORM_DISCORD_CLIENT_SECRET"):
+            from platform_discord import DiscordOAuth
+            try:
+                self.platform.discord_oauth = DiscordOAuth(os.environ.get("PLATFORM_DISCORD_CLIENT_ID", ""),
+                    os.environ.get("PLATFORM_DISCORD_CLIENT_SECRET", ""), self.portal["public_origin"])
+            except ValueError:
+                logging.getLogger("gnuvil.controller").error("Discord OAuth configuration unavailable")
         self.idle_shutdowns = {}
         for key, service in self.portal["services"].items():
             spec = portal_spec(service, self.policy)
@@ -410,7 +417,7 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
-            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-local-images", "platform-notification-settings", "platform-notification-update", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-preview-cpu", "platform-preview-web", "platform-cpu-submit", "platform-cpu-cancel", "platform-cpu-retry", "platform-cpu-logs", "platform-cpu-attest", "platform-cpu-recover", "platform-cpu-history", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
+            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-local-images", "platform-notification-settings", "platform-notification-update", "platform-discord-status", "platform-discord-begin", "platform-discord-finish", "platform-discord-unlink", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-preview-cpu", "platform-preview-web", "platform-cpu-submit", "platform-cpu-cancel", "platform-cpu-retry", "platform-cpu-logs", "platform-cpu-attest", "platform-cpu-recover", "platform-cpu-history", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
                 result = self.server.controller.platform.dispatch(request)
             elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
                 result = {"ok": True, "data": self.server.controller.history(request["seconds"])}

@@ -6,7 +6,7 @@ import secrets
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from platform_auth import authenticate
@@ -70,13 +70,17 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         filters = {"service": "", "status": "", "from": "", "to": "", "page": 1}
         history_result = None
         preferences = None
+        discord = None
         if section == "settings":
             try:
                 preference_result = await call(request, "platform-notification-settings", {})
+                discord = await call(request, "platform-discord-status", {})
             except (OSError, TimeoutError, ValueError):
                 return HTMLResponse("알림 설정을 불러올 수 없습니다.", status_code=503)
             if not preference_result.get("ok"):
                 return HTMLResponse("알림 설정을 불러올 수 없습니다.", status_code=503)
+            if not discord.get("ok"):
+                return HTMLResponse("Discord 연결 상태를 불러올 수 없습니다.", status_code=503)
             preferences = preference_result["preferences"]
         if section == "jobs":
             if request.method == "GET":
@@ -104,7 +108,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
             "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
             "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
-            "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences,
+            "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord,
             "deletion_history": result.get("deletion_history", []),
             "job_filters": filters, "job_history": history_result,
             "job_prev": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
@@ -207,7 +211,56 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, section="settings", message="알림 설정을 확인하세요.", status=400)
         except (OSError, TimeoutError):
             return HTMLResponse("알림 설정을 저장할 수 없습니다.", status_code=503)
-        return await page(request, section="settings", message="알림 설정을 저장했습니다. Discord 연결과 알림 발송은 아직 제공되지 않습니다." if result.get("ok") else "알림 설정을 저장할 수 없습니다.", status=200 if result.get("ok") else 400)
+        return await page(request, section="settings", message="알림 설정을 저장했습니다. Discord 알림 발송은 아직 제공되지 않습니다." if result.get("ok") else "알림 설정을 저장할 수 없습니다.", status=200 if result.get("ok") else 400)
+
+    @app.post("/platform/discord/begin")
+    async def discord_begin(request: Request):
+        try:
+            identity(request)
+            if await form(request):
+                raise ValueError("Invalid request")
+            result = await call(request, "platform-discord-begin", {})
+        except PermissionError:
+            return JSONResponse({"ok": False, "message": "회원 인증을 확인하세요."}, status_code=403)
+        except (ValueError, UnicodeError, OSError, TimeoutError):
+            return JSONResponse({"ok": False, "message": "Discord 연결을 시작할 수 없습니다."}, status_code=503)
+        if not result.get("ok"):
+            return JSONResponse({"ok": False, "message": result.get("message", "Discord 연결을 시작할 수 없습니다.")}, status_code=503)
+        response = JSONResponse({"ok": True, "url": result["url"]})
+        response.set_cookie("gnuvil_discord", result["browser"], max_age=600, httponly=True, secure=True, samesite="lax", path="/platform/discord/callback")
+        return response
+
+    @app.get("/platform/discord/callback")
+    async def discord_callback(request: Request):
+        try:
+            identity(request)
+            params = request.query_params
+            if set(params) != {"state", "code", "iss"} or any(len(params.getlist(key)) != 1 for key in params):
+                raise ValueError("Invalid callback")
+            result = await call(request, "platform-discord-finish", {"state": params["state"], "code": params["code"],
+                                "issuer": params["iss"], "browser": request.cookies.get("gnuvil_discord", "")})
+            if not result.get("ok"):
+                raise ValueError("Discord connection failed")
+        except (PermissionError, ValueError, OSError, TimeoutError):
+            response = HTMLResponse("Discord 연결을 완료하지 못했습니다. 사용자 설정에서 다시 시작하세요.", status_code=400)
+        else:
+            response = RedirectResponse("/platform/settings", status_code=303)
+        response.delete_cookie("gnuvil_discord", path="/platform/discord/callback", secure=True, httponly=True, samesite="lax")
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.post("/platform/discord/unlink")
+    async def discord_unlink(request: Request):
+        try:
+            identity(request)
+            if await form(request):
+                raise ValueError("Invalid request")
+            result = await call(request, "platform-discord-unlink", {})
+        except PermissionError:
+            return HTMLResponse("회원 인증을 확인하세요.", status_code=403)
+        except (ValueError, UnicodeError, OSError, TimeoutError):
+            return HTMLResponse("Discord 연결을 해제할 수 없습니다.", status_code=503)
+        return await page(request, section="settings", message="Discord 연결을 해제했습니다." if result.get("ok") else "Discord 연결을 해제할 수 없습니다.", status=200 if result.get("ok") else 400)
 
     @app.post("/platform/review", response_class=HTMLResponse)
     async def platform_review(request: Request):

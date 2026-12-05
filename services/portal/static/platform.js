@@ -1,5 +1,21 @@
 (() => {
   const root = document.querySelector('.platform');
+  const discordConnect = document.querySelector('#discord-connect');
+  if (discordConnect) discordConnect.addEventListener('click', async () => {
+    const status = document.querySelector('#discord-connect-status');
+    discordConnect.disabled = true;
+    try {
+      const response = await fetch('/platform/discord/begin', {method:'POST', body:new URLSearchParams(), headers:{'X-CSRF-Token':root.dataset.csrf}});
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error();
+      const url = new URL(result.url);
+      if (url.origin !== 'https://discord.com' || url.pathname !== '/oauth2/authorize') throw new Error();
+      window.location.assign(url.href);
+    } catch (_) {
+      status.textContent = 'Discord 연결을 시작할 수 없습니다. 잠시 후 다시 시도하세요.';
+      discordConnect.disabled = false;
+    }
+  });
   for (const time of document.querySelectorAll('time[data-local-time]')) {
     const date = new Date(time.dateTime);
     if (!Number.isNaN(date.getTime())) time.textContent = new Intl.DateTimeFormat(undefined, {dateStyle:'medium', timeStyle:'medium'}).format(date);

@@ -120,6 +120,11 @@ class PlatformApiTests(unittest.TestCase):
                     with client.makefile("rb") as stream:
                         return json.loads(stream.readline())
             self.assertEqual(send(req("platform-list", {}, token="forged"))["code"], "forbidden")
+            from test_platform_discord import FakeOAuth
+            dispatcher.discord_oauth = FakeOAuth()
+            self.assertTrue(send(req("platform-discord-status", {}))["configured"])
+            self.assertTrue(send(req("platform-discord-begin", {}))["ok"])
+            self.assertEqual(send(req("platform-discord-begin", {}, groups="outsiders"))["code"], "forbidden")
             dispatcher.image_lister = lambda: {"ids": ["sha256:" + "f" * 64], "truncated": False}
             self.assertEqual(send(req("platform-local-images", {}))["ids"], ["sha256:" + "f" * 64])
             self.assertEqual(send(req("platform-local-images", {}, groups="outsiders"))["code"], "forbidden")

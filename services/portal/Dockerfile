@@ -14,4 +14,4 @@ COPY services/portal/static ./static
 RUN chmod -R a+rX /app/static
 USER 10001:10001
 EXPOSE 8080
-CMD ["/app/.venv/bin/uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-proxy-headers", "--limit-concurrency", "64"]
+CMD ["/app/.venv/bin/uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-proxy-headers", "--no-access-log", "--limit-concurrency", "64"]

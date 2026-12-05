@@ -120,7 +120,7 @@ class SecurityMiddleware:
                 MutableHeaders(scope=message).update({
                     "Cache-Control": "no-store",
                     "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "same-origin",
+                    "Referrer-Policy": "no-referrer" if request.url.path == "/platform/discord/callback" else "same-origin",
                     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
                 })
             await send(message)

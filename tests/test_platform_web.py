@@ -65,6 +65,24 @@ class PlatformWebTests(unittest.TestCase):
         self.assertNotIn('name="job_events" value="yes" checked', other.text)
         self.assertEqual(self.client.post('/platform/notification-settings', headers=headers, data={'owner_uid': 'other'}).status_code, 400)
 
+    def test_discord_link_through_bound_browser_and_unlink(self):
+        from urllib.parse import parse_qs, urlsplit
+        from test_platform_discord import FakeOAuth
+        self.dispatcher.discord_oauth = FakeOAuth()
+        self.client.get('/platform/settings', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE), 'Content-Type': 'application/x-www-form-urlencoded'}
+        begin = self.client.post('/platform/discord/begin', headers=headers, data={})
+        self.assertEqual(begin.status_code, 200)
+        self.assertNotIn('browser', begin.json())
+        state = parse_qs(urlsplit(begin.json()['url']).query)['state'][0]
+        callback = self.client.get('/platform/discord/callback', headers=self.headers,
+                                   params={'state': state, 'code': 'validcode', 'iss': 'https://discord.com'}, follow_redirects=False)
+        self.assertEqual(callback.status_code, 303)
+        self.assertEqual(callback.headers['referrer-policy'], 'no-referrer')
+        self.assertIn('sample-user', self.client.get('/platform/settings', headers=self.headers).text)
+        self.assertEqual(self.client.post('/platform/discord/unlink', headers=headers, data={}).status_code, 200)
+        self.assertNotIn('sample-user', self.client.get('/platform/settings', headers=self.headers).text)
+
     def test_member_registration_and_admin_approval(self):
         self.assertEqual(self.client.get("/platform", headers=self.headers).status_code, 200)
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
