@@ -1,0 +1,14 @@
+{
+  "name": "gnuvil-portal-ui",
+  "private": true,
+  "description": "Build-time only: generates services/portal/static/app.css and templates/ui/icons.html.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "lucide": "1.80.0"
+  }
+}
