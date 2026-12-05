@@ -56,7 +56,7 @@ class PlatformWebTests(unittest.TestCase):
 
     def test_notification_preferences_save_and_remain_private(self):
         page = self.client.get('/platform/settings', headers=self.headers)
-        self.assertIn('현재 알림은 전송되지 않습니다', page.text)
+        self.assertIn('Bot이 활성화되면', page.text)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
         response = self.client.post('/platform/notification-settings', headers=headers, data={'job_events': 'yes'})
         self.assertEqual(response.status_code, 200)

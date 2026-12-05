@@ -63,6 +63,17 @@ class PlatformApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call('platform-notification-update', {**settings, 'job_events': 1})
 
+    def test_test_notification_requires_link_and_is_rate_limited(self):
+        with self.assertRaises(ValueError):
+            self.call('platform-notification-test', {})
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO discord_links VALUES (?, ?, ?, ?)", ('member-1', '123456789012345678', 'user', '2026-01-01T00:00:00Z'))
+        self.assertTrue(self.call('platform-notification-test', {})['ok'])
+        with self.assertRaises(ValueError):
+            self.call('platform-notification-test', {})
+        with self.assertRaises(ValueError):
+            self.call('platform-notification-test', {}, uid='another')
+
     def test_cpu_worker_is_disabled_by_default_and_missing_identity_fails_closed(self):
         from copy import deepcopy
         from unittest.mock import patch

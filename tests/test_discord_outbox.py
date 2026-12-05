@@ -37,6 +37,14 @@ class OutboxTests(ButtonTests):
         with self.store.connect() as db:
             self.assertIsNotNone(db.execute('SELECT delivered_at FROM discord_outbox').fetchone()[0])
 
+    def test_test_message_needs_link_but_not_optional_preferences(self):
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO discord_outbox(owner_uid,category,object_id,event) VALUES (?, 'test', 0, 'test')", (self.store_principal().uid,))
+        client = Mock()
+        Outbox(self.store, client, None).deliver_one(self.now)
+        self.assertEqual(client.send_dm.call_args.args[0], self.discord)
+        self.assertEqual(client.send_dm.call_args.kwargs['buttons'], [])
+
     def test_unlink_prevents_pending_delivery(self):
         self.prepare()
         with self.store.transaction() as db:

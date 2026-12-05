@@ -35,13 +35,14 @@
       {% elif discord.configured %}<p>Discord 계정을 연결해 향후 알림을 받을 수 있습니다.</p><div class="platform-actions"><button type="button" id="discord-connect">Discord 계정 연결</button></div><p id="discord-connect-status" role="status"></p>
       {% else %}<p>Discord 계정 연결은 아직 설정되지 않았습니다.</p>{% endif %}
     </section>
-    <section class="platform-panel"><h2>알림 설정</h2><p>설정은 미리 저장할 수 있습니다. Discord 알림 발송은 아직 제공되지 않으므로 현재 알림은 전송되지 않습니다.</p>
+    <section class="platform-panel"><h2>알림 설정</h2><p>Discord Bot이 활성화되면 선택한 알림을 받습니다. 서비스 승인 알림은 아직 준비 중입니다.</p>
       <form action="/platform/notification-settings" method="post" class="platform-form notification-prefs">
         <label><input type="checkbox" name="job_events" value="yes" {{ 'checked' if notification_preferences.job_events else '' }}> 작업 대기·완료·실패</label>
         <label><input type="checkbox" name="lease_events" value="yes" {{ 'checked' if notification_preferences.lease_events else '' }}> GPU 사용권·만료</label>
         <label><input type="checkbox" name="service_events" value="yes" {{ 'checked' if notification_preferences.service_events else '' }}> 서비스 승인·오류</label>
         <div class="platform-actions"><button type="submit">설정 저장</button></div>
       </form>
+      {% if discord.link %}<form action="/platform/notification-test" method="post" class="platform-actions"><input type="hidden" name="request" value="1"><button class="secondary" type="submit">테스트 알림 요청</button></form>{% endif %}
     </section>{% endif %}
     {% if logs %}<section class="platform-panel" aria-labelledby="logs-title"><h2 id="logs-title">CPU 작업 #{{ logs.run_id }} 로그</h2><p>최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p><pre class="compose-preview"><code>{{ logs.logs }}</code></pre></section>{% endif %}
     {% if gpu_logs %}<section class="platform-panel" aria-labelledby="gpu-logs-title"><h2 id="gpu-logs-title">GPU 작업 #{{ gpu_logs.lease_id }} 로그</h2><p>최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p><pre class="compose-preview"><code>{{ gpu_logs.logs }}</code></pre></section>{% endif %}

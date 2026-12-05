@@ -22,16 +22,16 @@ class Outbox:
                 ORDER BY o.id LIMIT 1''', (timestamp(now),)).fetchone()
         if not row:
             return False
-        permitted = row['discord_id'] and row['lease_events' if row['category'] == 'lease' else 'job_events']
+        permitted = row['discord_id'] and (row['category'] == 'test' or row['lease_events' if row['category'] == 'lease' else 'job_events'])
         if not permitted:
             with self.store.transaction() as db:
                 db.execute("UPDATE discord_outbox SET delivered_at=?, last_error='disabled' WHERE id=? AND delivered_at IS NULL", (timestamp(now), row['id']))
             return True
         names = {'ready': 'GPU 사용권이 준비되었습니다', 'expired': 'GPU 사용권 시간이 만료되었습니다',
-                 'running': 'CPU 작업이 시작되었습니다', 'completed': '작업이 완료되었습니다', 'failed': '작업이 실패했습니다'}
-        content = names[row['event']] + f" (번호 {row['object_id']})"
+                 'test': 'Gnuvil AI Lab 테스트 알림입니다', 'running': 'CPU 작업이 시작되었습니다', 'completed': '작업이 완료되었습니다', 'failed': '작업이 실패했습니다'}
+        content = names[row['event']] + (f" (번호 {row['object_id']})" if row['category'] != 'test' else "")
         buttons = []
-        if row['category'] == 'lease' and row['event'] == 'ready':
+        if self.controls is not None and row['category'] == 'lease' and row['event'] == 'ready':
             try:
                 buttons = [{'label': label, 'custom_id': self.controls.issue(row['object_id'], row['discord_id'], action, now)}
                            for label, action in [('연장', 'extend'), ('반환', 'release')]]

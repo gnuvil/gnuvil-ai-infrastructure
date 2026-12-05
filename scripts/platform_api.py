@@ -51,6 +51,15 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-discord-unlink" and data == {}:
         DiscordLinks(store, discord_oauth).unlink(principal)
         return {"ok": True}
+    if action == "platform-notification-test" and data == {}:
+        with store.transaction() as db:
+            if not db.execute("SELECT 1 FROM discord_links WHERE owner_uid=?", (principal.uid,)).fetchone():
+                raise ValueError("먼저 Discord 계정을 연결하세요.")
+            if db.execute("""SELECT 1 FROM discord_outbox WHERE owner_uid=? AND category='test'
+                             AND (delivered_at IS NULL OR julianday(created_at)>julianday('now','-1 minute')) LIMIT 1""", (principal.uid,)).fetchone():
+                raise ValueError("이전 테스트 알림이 처리 중이거나 최근에 요청되었습니다.")
+            db.execute("INSERT INTO discord_outbox(owner_uid,category,object_id,event) VALUES (?, 'test', 0, 'test')", (principal.uid,))
+        return {"ok": True}
     if action == "platform-notification-settings" and data == {}:
         return {"ok": True, "preferences": store.notification_preferences(principal)}
     if action == "platform-notification-update":

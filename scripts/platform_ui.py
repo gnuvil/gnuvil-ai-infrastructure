@@ -287,7 +287,22 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, section="settings", message="알림 설정을 확인하세요.", status=400)
         except (OSError, TimeoutError):
             return HTMLResponse("알림 설정을 저장할 수 없습니다.", status_code=503)
-        return await page(request, section="settings", message="알림 설정을 저장했습니다. Discord 알림 발송은 아직 제공되지 않습니다." if result.get("ok") else "알림 설정을 저장할 수 없습니다.", status=200 if result.get("ok") else 400)
+        return await page(request, section="settings", message="알림 설정을 저장했습니다. Bot이 실행 중이어야 알림이 전송됩니다." if result.get("ok") else "알림 설정을 저장할 수 없습니다.", status=200 if result.get("ok") else 400)
+
+    @app.post("/platform/notification-test", response_class=HTMLResponse)
+    async def platform_notification_test(request: Request):
+        try:
+            identity(request)
+            if await form(request) != {"request": "1"}:
+                raise ValueError("Invalid request")
+            result = await call(request, "platform-notification-test", {})
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, section="settings", message="알림 요청을 확인하세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("알림 요청 결과를 확인할 수 없습니다.", status_code=503)
+        return await page(request, section="settings", message="테스트 알림을 대기열에 등록했습니다. Bot이 실행 중이어야 전송됩니다." if result.get("ok") else result.get("message", "알림 요청을 처리할 수 없습니다."), status=200 if result.get("ok") else 400)
 
     @app.post("/platform/discord/begin")
     async def discord_begin(request: Request):
