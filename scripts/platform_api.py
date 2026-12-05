@@ -402,7 +402,17 @@ class Dispatcher:
             return
         try:
             membership = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
-            self.web_runtime = WebRuntime(self._get_store(), membership)
+            storage = None
+            if os.environ.get("PLATFORM_MEMBER_STORAGE") == "1":
+                from pathlib import Path
+                from platform_member_storage import MemberStorage
+                from service_config import UniqueKeyLoader
+                import yaml
+                limits = yaml.load(read_api_token(Path("/etc/gnuvil-ai/member-storage.yaml")), Loader=UniqueKeyLoader)
+                data_root = Path(os.environ.get("GNUVIL_DATA_ROOT", "/srv/ai-data"))
+                execution = self.policy["execution_preview"]
+                storage = MemberStorage(data_root / "member-services", limits, execution["uid"], execution["gid"])
+            self.web_runtime = WebRuntime(self._get_store(), membership, storage=storage)
         except Exception as error:
             logging.getLogger("gnuvil.controller").error("Member web runtime unavailable: %s", type(error).__name__)
 

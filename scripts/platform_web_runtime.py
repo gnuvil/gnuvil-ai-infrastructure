@@ -11,6 +11,7 @@ import yaml
 from platform_compose import preview_cpu_web
 from platform_cpu_jobs import CONTAINER_ID
 from platform_cpu_runtime import CpuDockerRuntime, LABEL as CPU_LABEL, RuntimeRefused
+from platform_member_storage import MemberStorage
 from platform_state import SERVICE_ID, role, validate_spec
 
 LABEL = "org.gnuvil.member-web"
@@ -18,10 +19,10 @@ REVISION = LABEL + ".revision"
 
 
 class WebRuntime(CpuDockerRuntime):
-    def __init__(self, store, membership, **kwargs):
+    def __init__(self, store, membership, *, storage=None, **kwargs):
         kwargs.setdefault("lock_path", Path("/run/gnuvil-ai/member-web.lock"))
         super().__init__(store.policy, membership, **kwargs)
-        self.store = store
+        self.store, self.storage = store, storage
         self.pending = threading.Lock()
         self.operation = None
         self.error = None
@@ -117,6 +118,10 @@ class WebRuntime(CpuDockerRuntime):
         service = compose["services"][spec["id"]]
         service.update(runtime="runc", labels={LABEL: spec["id"], REVISION: str(revision)})
         service["security_opt"].append("seccomp=builtin")
+        source = self.storage.source(spec["id"]) if self.storage else None
+        if source:
+            service["volumes"] = [{"type": "bind", "source": source, "target": "/data",
+                                   "bind": {"create_host_path": False, "propagation": "rprivate"}}]
         obj = self._container(spec)
         if obj:
             if obj["Config"]["Labels"].get(REVISION) != str(revision):
@@ -143,6 +148,9 @@ class WebRuntime(CpuDockerRuntime):
         normalized = deepcopy(obj)
         normalized["Config"]["Labels"][CPU_LABEL] = str(revision)
         normalized["HostConfig"]["NetworkMode"] = "none"
+        MemberStorage.isolate_for_validation(normalized, source)
+        if source and self.storage.source(spec["id"]) != source:
+            raise RuntimeRefused("service storage changed")
         self._validate_created(normalized, {**job, "id": revision}, preview["image_id"])
         if self.command(("start", "--", obj["Id"]), timeout=5).strip() != obj["Id"]:
             raise RuntimeRefused("service start not confirmed")
