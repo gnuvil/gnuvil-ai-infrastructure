@@ -19,6 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.datastructures import MutableHeaders
 
 from service_config import load_yaml, validate_portal
+import platform_ui
 from platform_ui import configure as configure_platform, nav_state
 from identity import extract_identity, read_identity_token
 
@@ -214,14 +215,14 @@ async def index(request: Request):
     return render(request, "index.html", await snapshot())
 
 
-async def member_catalog(request):
+async def member_catalog(request, service_id=None):
     if not nav_state(request)["role"]:
         return None
     assertion = {"uid": request.headers["x-authentik-uid"], "groups": request.headers["x-authentik-groups"],
                  "token": request.headers["x-platform-identity-token"]}
     try:
-        result = await controller_request({"action": "platform-catalog", "identity": assertion, "data": {}})
-        return result if result.get("ok") is True else {"ok": False}
+        return await controller_request({"action": "platform-catalog", "identity": assertion,
+                                         "data": {} if service_id is None else {"id": service_id}})
     except (OSError, TimeoutError, ValueError):
         return {"ok": False}
 
@@ -240,14 +241,16 @@ async def service_detail(request: Request, service: str):
 
 @app.get("/services/member/{service_id}", response_class=HTMLResponse)
 async def member_service_detail(request: Request, service_id: str):
-    result = await member_catalog(request)
+    result = await member_catalog(request, service_id)
     if result is None:
         return HTMLResponse("회원 인증을 확인해 주세요.", status_code=403)
-    if not result.get("ok"):
-        return HTMLResponse("서비스 목록을 불러올 수 없습니다.", status_code=503)
-    item = next((entry for entry in result["services"] if entry["id"] == service_id), None)
-    if not item:
+    if result.get("code") == "not_found":
         return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
+    if not result.get("ok"):
+        return HTMLResponse("서비스 정보를 불러올 수 없습니다.", status_code=503)
+    item = result["service"]
+    if item.get("access") == "ready" and platform_ui.MEMBER_DOMAIN:
+        item = {**item, "url": f"https://member-{item['id']}.{platform_ui.MEMBER_DOMAIN}"}
     return render(request, "member_service_detail.html", await snapshot(), catalog=item)
 
 

@@ -13,6 +13,49 @@ from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, 
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
 
+def catalog_item(row):
+    spec = json.loads(row["spec"])
+    return {"id": row["id"], "owner_uid": row["owner_uid"], "name": spec["name"],
+            "description": spec["description"], "mode": spec["mode"], "gpu": spec["gpu"]}
+
+
+def catalog_detail(store, principal, service_id, *, cpu_available, gpu_enabled, gpu_runtime, web_runtime):
+    from platform_cpu_runtime import RuntimeRefused
+
+    if not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id):
+        return {"ok": False, "code": "not_found"}
+    with closing(store.connect()) as db:
+        row = db.execute("SELECT id, owner_uid, spec FROM services WHERE id=? AND status='approved' AND deleted_at IS NULL",
+                         (service_id,)).fetchone()
+        if not row:
+            return {"ok": False, "code": "not_found"}
+        item = catalog_item(row)
+        active = None
+        if item["gpu"]:
+            active = db.execute("""SELECT status FROM leases WHERE service_id=?
+                AND status IN ('starting','ready','draining','stopping','blocked','recovery_required')""", (service_id,)).fetchone()
+    item["can_manage"] = row["owner_uid"] == principal.uid or role(principal, store.policy) == "admin"
+    item["lease_status"] = active["status"] if active else None
+    gpu_available = gpu_enabled and (item["mode"] == "job" or service_id in getattr(gpu_runtime, "web_services", ()))
+    item["can_request_gpu"] = item["gpu"] and item["can_manage"] and gpu_available
+    item["cpu_available"] = cpu_available
+    if item["mode"] == "service":
+        runtime = web_runtime
+        if item["gpu"]:
+            runtime = gpu_runtime if gpu_available else None
+        item["access"] = "unavailable"
+        if runtime is not None:
+            route = runtime.web_route if item["gpu"] else runtime.route
+            try:
+                route(principal, service_id)
+                item["access"] = "ready"
+            except PermissionError:
+                item["access"] = "lease_required" if item["gpu"] else "not_ready"
+            except (OSError, ValueError, RuntimeRefused):
+                item["access"] = "unverified"
+    return {"ok": True, "service": item}
+
+
 def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, web_runtime=None, web_stopped=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
@@ -147,6 +190,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         except (OSError, ValueError, RuntimeRefused):
             status, usage = "unavailable", None
         return {"ok": True, "name": json.loads(row["spec"])["name"], "status": status, "usage": usage}
+    if action == "platform-catalog" and set(data) == {"id"}:
+        return catalog_detail(store, principal, data["id"], cpu_available=cpu_enabled and cpu_runtime is not None,
+                              gpu_enabled=gpu_enabled, gpu_runtime=gpu_runtime, web_runtime=web_runtime)
     if action == "platform-catalog" and data == {}:
         # Approved service descriptions are visible to members; private specs,
         # environment variables, images, revisions and job details are not.
@@ -154,9 +200,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             rows = db.execute("SELECT id, owner_uid, spec FROM services WHERE status='approved' AND deleted_at IS NULL ORDER BY id LIMIT 501").fetchall()
         items = []
         for row in rows[:500]:
-            spec = json.loads(row["spec"])
-            item = {"id": row["id"], "owner_uid": row["owner_uid"], "name": spec["name"],
-                    "description": spec["description"], "mode": spec["mode"], "gpu": spec["gpu"]}
+            item = catalog_item(row)
             if len(json.dumps(items + [item], ensure_ascii=False).encode()) > 150000:
                 break
             items.append(item)

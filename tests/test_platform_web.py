@@ -378,6 +378,17 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn('테스트 서비스', page.text)
         self.assertIn('href="/services/member/member-app"', page.text)
         self.assertEqual(self.client.get('/services/member/member-app', headers=other).status_code, 200)
+        from unittest.mock import Mock
+        self.dispatcher.web_runtime = Mock()
+        self.dispatcher.web_runtime.route.return_value = "172.20.0.2:7860"
+        with patch.object(platform_ui, "MEMBER_DOMAIN", "apps.example.com"):
+            detail = self.client.get('/services/member/member-app', headers=other)
+            self.assertIn("https://member-member-app.apps.example.com", detail.text)
+            self.assertNotIn("172.20.0.2", detail.text)
+            self.assertNotIn("CPU 웹 서비스 관리", detail.text)
+            self.dispatcher.web_runtime.route.side_effect = PermissionError
+            restricted = self.client.get('/services/member/member-app', headers=other)
+            self.assertNotIn("https://member-member-app.apps.example.com", restricted.text)
         self.assertEqual(self.client.get('/services/member/missing', headers=other).status_code, 404)
         self.assertEqual(self.client.get('/services/gpu-smoke', headers=other).status_code, 200)
 
