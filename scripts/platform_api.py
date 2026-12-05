@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_compose import PreviewUnavailable, preview_cpu_job
+from platform_compose import PreviewUnavailable, preview_cpu_job, preview_cpu_web
 from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
 from platform_state import DeletionBlocked, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, list_local_image_ids
@@ -18,6 +18,11 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-notification-settings" and data == {}:
+        return {"ok": True, "preferences": store.notification_preferences(principal)}
+    if action == "platform-notification-update":
+        store.set_notification_preferences(principal, data)
+        return {"ok": True}
     if action == "platform-local-images" and data == {}:
         if not store.policy["images"]["allow_local"]:
             raise PreviewUnavailable("로컬 이미지 등록이 비활성화되어 있습니다.")
@@ -130,7 +135,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-decide" and set(data) == {"id", "approved"}:
         store.decide(principal, data["id"], data["approved"])
         return {"ok": True}
-    if action == "platform-preview-cpu" and set(data) == {"revision"}:
+    if action in {"platform-preview-cpu", "platform-preview-web"} and set(data) == {"revision"}:
         revision = data["revision"]
         if type(revision) is not int or revision < 1:
             raise ValueError("올바른 이미지 이력을 선택하세요.")
@@ -144,9 +149,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         if (row["deleted_at"] is not None or row["revision_status"] != "approved" or row["service_status"] != "approved"
                 or spec != json.loads(row["service_spec"])):
             raise PreviewUnavailable("현재 승인된 이미지 버전만 미리볼 수 있습니다.")
-        if spec["gpu"] or spec["mode"] != "job":
-            raise PreviewUnavailable("CPU 일회성 작업만 격리 구성 미리보기를 지원합니다.")
-        preview = preview_cpu_job(spec, store.policy, inspector(spec["image"]))
+        if spec["gpu"] or spec["mode"] != ("job" if action == "platform-preview-cpu" else "service"):
+            raise PreviewUnavailable("요청한 CPU 실행 방식이 아닙니다.")
+        preview = (preview_cpu_job if action == "platform-preview-cpu" else preview_cpu_web)(spec, store.policy, inspector(spec["image"]))
         # The current approval may have changed during the Docker metadata read.
         with closing(store.connect()) as db:
             current = db.execute("SELECT status, spec, deleted_at FROM services WHERE id=?", (row["id"],)).fetchone()

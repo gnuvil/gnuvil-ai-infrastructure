@@ -53,6 +53,16 @@ class PlatformApiTests(unittest.TestCase):
         self.assertFalse(disabled.dispatch(req('platform-local-images', {}))['ok'])
         self.assertEqual(len(calls), 1)
 
+    def test_notification_settings_are_private_and_strict(self):
+        settings = {"job_events": True, "lease_events": False, "service_events": True}
+        self.assertTrue(self.call('platform-notification-update', settings)['ok'])
+        self.assertEqual(self.call('platform-notification-settings', {})['preferences'], settings)
+        self.assertFalse(any(self.call('platform-notification-settings', {}, uid='someone-else')['preferences'].values()))
+        with self.assertRaises(ValueError):
+            self.call('platform-notification-update', {**settings, 'owner_uid': 'someone-else'})
+        with self.assertRaises(ValueError):
+            self.call('platform-notification-update', {**settings, 'job_events': 1})
+
     def test_cpu_worker_is_disabled_by_default_and_missing_identity_fails_closed(self):
         from copy import deepcopy
         from unittest.mock import patch

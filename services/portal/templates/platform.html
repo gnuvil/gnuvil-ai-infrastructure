@@ -11,11 +11,19 @@
     {% if section == 'new' %}<div class="section-links"><a href="/platform">← 내 서비스</a></div>{% endif %}
     {% if section == 'detail' %}<div class="section-links"><a href="/platform">← 내 서비스</a></div>{% endif %}
     {% if section == 'queue' %}<section class="placeholder-panel"><h2>GPU 사용권과 대기열</h2><p>GPU 사용권의 실제 할당과 대기열은 아직 연결되지 않았습니다. 기존 서비스 전환 상태는 <a href="/services">서비스</a>에서 확인하세요.</p></section>{% endif %}
-    {% if section == 'settings' %}<section class="platform-panel"><h2>Authentik 계정</h2><p>계정 정보는 Authentik에서 관리합니다.</p><dl class="platform-summary"><div><dt>사용자 UID</dt><dd class="break">{{ viewer_uid }}</dd></div><div><dt>역할</dt><dd>{{ '운영진' if role == 'admin' else '회원' }}</dd></div></dl><p>Discord 연동과 개인 알림 설정은 아직 제공되지 않습니다.</p></section>{% endif %}
+    {% if section == 'settings' %}<section class="platform-panel"><h2>Authentik 계정</h2><p>계정 정보는 Authentik에서 관리합니다.</p><dl class="platform-summary"><div><dt>사용자 UID</dt><dd class="break">{{ viewer_uid }}</dd></div><div><dt>역할</dt><dd>{{ '운영진' if role == 'admin' else '회원' }}</dd></div></dl></section>
+    <section class="platform-panel"><h2>알림 설정</h2><p>설정은 미리 저장할 수 있습니다. Discord 계정 연결과 알림 발송은 아직 제공되지 않으므로 현재 알림은 전송되지 않습니다.</p>
+      <form action="/platform/notification-settings" method="post" class="platform-form notification-prefs">
+        <label><input type="checkbox" name="job_events" value="yes" {{ 'checked' if notification_preferences.job_events else '' }}> 작업 대기·완료·실패</label>
+        <label><input type="checkbox" name="lease_events" value="yes" {{ 'checked' if notification_preferences.lease_events else '' }}> GPU 사용권·만료</label>
+        <label><input type="checkbox" name="service_events" value="yes" {{ 'checked' if notification_preferences.service_events else '' }}> 서비스 승인·오류</label>
+        <div class="platform-actions"><button type="submit">설정 저장</button></div>
+      </form>
+    </section>{% endif %}
     {% if logs %}<section class="platform-panel" aria-labelledby="logs-title"><h2 id="logs-title">CPU 작업 #{{ logs.run_id }} 로그</h2><p>최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p><pre class="compose-preview"><code>{{ logs.logs }}</code></pre></section>{% endif %}
-    {% if execution_preview %}<section class="platform-panel" aria-labelledby="preview-title"><h2 id="preview-title">CPU 작업 실행 구성 미리보기</h2>
-      <p class="platform-warning">검토용 구성입니다. 이 구성을 직접 실행하지 말고 CPU 작업 요청 기능을 사용하세요.</p>
-      <p>네트워크·GPU·호스트 경로 없이 비특권 사용자와 읽기 전용 파일시스템으로 제한합니다. 설정 지문: <code>{{ execution_preview.compose_sha256 }}</code></p>
+    {% if execution_preview %}<section class="platform-panel" aria-labelledby="preview-title"><h2 id="preview-title">{{ 'CPU 웹 서비스' if execution_preview.kind == 'web' else 'CPU 작업' }} 실행 구성 미리보기</h2>
+      <p class="platform-warning">검토용 구성입니다. {% if execution_preview.kind == 'web' %}이 구성을 직접 실행하지 마세요.{% else %}이 구성을 직접 실행하지 말고 CPU 작업 요청 기능을 사용하세요.{% endif %}</p>
+      <p>{{ '외부 접속과 프록시가 연결되지 않은 내부 네트워크' if execution_preview.kind == 'web' else '네트워크 없음' }} · GPU와 호스트 경로 없음 · 비특권 사용자 및 읽기 전용 파일시스템. 설정 지문: <code>{{ execution_preview.compose_sha256 }}</code></p>
       <pre class="compose-preview"><code>{{ execution_preview.compose }}</code></pre>
       <p>실행 전 남은 조건:</p><ul>{% for blocker in execution_preview.blockers %}<li>{{ blocker }}</li>{% endfor %}</ul>
     </section>{% endif %}
@@ -82,6 +90,7 @@
             {% if revision.changes %}<p>요청한 변경 내용</p><dl class="platform-summary">{% for key, change in revision.changes.items() %}<div><dt>{{ {'name':'서비스 이름','description':'설명','image':'이미지','cpus':'CPU 제한','memory_mib':'메모리 제한 (MiB)','pids':'프로세스 수 제한','environment':'환경변수'}.get(key, key) }}</dt><dd><span>기존</span><pre class="revision-value">{{ change.before | tojson(indent=2) }}</pre><span>변경 요청</span><pre class="revision-value">{{ change.after | tojson(indent=2) }}</pre></dd></div>{% endfor %}</dl>{% endif %}
             <form action="/platform/inspect-image" method="post" class="platform-actions"><input type="hidden" name="revision" value="{{ revision.id }}"><button class="secondary" type="submit">로컬 이미지 확인</button></form>
             {% if service.status == 'approved' and revision.status == 'approved' and revision.image == service.spec.image and service.spec.mode == 'job' and not service.spec.gpu %}<form action="/platform/preview-cpu" method="post" class="platform-actions"><input type="hidden" name="revision" value="{{ revision.id }}"><button class="secondary" type="submit">CPU 작업 구성 미리보기</button></form>{% endif %}
+            {% if service.status == 'approved' and revision.status == 'approved' and revision.image == service.spec.image and service.spec.mode == 'service' and not service.spec.gpu %}<form action="/platform/preview-web" method="post" class="platform-actions"><input type="hidden" name="revision" value="{{ revision.id }}"><button class="secondary" type="submit">CPU 웹 서비스 구성 미리보기</button></form>{% endif %}
             {% if section == 'admin' and service.status == 'approved' and revision.status == 'pending' %}<form action="/platform/decision-image" method="post" class="platform-actions"><input type="hidden" name="revision" value="{{ revision.id }}"><button type="submit" name="decision" value="approve">변경 승인</button><button class="secondary" type="submit" name="decision" value="reject">거부</button></form>{% endif %}
           </div>{% endfor %}
         </details>

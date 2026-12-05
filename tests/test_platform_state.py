@@ -33,6 +33,22 @@ class PlatformStateTests(unittest.TestCase):
         self.store.register(MEMBER, SPEC)
         self.store.decide(ADMIN, SPEC["id"], True)
 
+    def test_notification_preferences_survive_reopen_and_v8_migration(self):
+        self.approved()
+        with self.store.transaction() as db:
+            db.execute("DROP TABLE notification_preferences")
+            db.execute("PRAGMA user_version=8")
+        store = Store(self.store.path, POLICY)
+        initial = store.notification_preferences(MEMBER)
+        self.assertFalse(any(initial.values()))
+        settings = {"job_events": True, "lease_events": False, "service_events": True}
+        store.set_notification_preferences(MEMBER, settings)
+        reopened = Store(self.store.path, POLICY)
+        self.assertEqual(reopened.notification_preferences(MEMBER), settings)
+        self.assertFalse(any(reopened.notification_preferences(OTHER).values()))
+        with reopened.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM services WHERE id=?", (SPEC["id"],)).fetchone()[0], "approved")
+
     def test_exact_roles_and_admin_includes_member(self):
         self.assertEqual(role(ADMIN, POLICY), "admin")
         self.assertEqual(role(MEMBER, POLICY), "member")
@@ -139,7 +155,7 @@ class PlatformStateTests(unittest.TestCase):
             stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
         self.assertEqual(len(stores), 4)
         with self.store.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
 
     def test_unknown_database_version_rejected(self):
         with self.store.connect() as db:

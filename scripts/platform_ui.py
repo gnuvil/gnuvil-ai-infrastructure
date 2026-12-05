@@ -61,14 +61,23 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if not result.get("ok"):
             return HTMLResponse(result.get("message", "등록 정보를 불러올 수 없습니다."), status_code=403 if result.get("code") == "forbidden" else 503)
         if section is None:
-            section = {"/platform/review": "new", "/platform/inspect-image": "detail", "/platform/preview-cpu": "detail",
+            section = {"/platform/review": "new", "/platform/inspect-image": "detail", "/platform/preview-cpu": "detail", "/platform/preview-web": "detail",
                        "/platform/cpu-submit": "jobs", "/platform/cpu-cancel": "jobs", "/platform/cpu-retry": "jobs", "/platform/cpu-recover": "jobs", "/platform/cpu-logs": "jobs",
                        "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin",
-                       "/platform/delete-decide": "admin"}.get(request.url.path, "my")
+                       "/platform/delete-decide": "admin", "/platform/notification-settings": "settings"}.get(request.url.path, "my")
         if section == "admin" and result["role"] != "admin":
             return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
         filters = {"service": "", "status": "", "from": "", "to": "", "page": 1}
         history_result = None
+        preferences = None
+        if section == "settings":
+            try:
+                preference_result = await call(request, "platform-notification-settings", {})
+            except (OSError, TimeoutError, ValueError):
+                return HTMLResponse("알림 설정을 불러올 수 없습니다.", status_code=503)
+            if not preference_result.get("ok"):
+                return HTMLResponse("알림 설정을 불러올 수 없습니다.", status_code=503)
+            preferences = preference_result["preferences"]
         if section == "jobs":
             if request.method == "GET":
                 params = request.query_params
@@ -95,7 +104,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
             "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
             "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
-            "viewer_uid": nav_state(request)["uid"],
+            "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences,
             "deletion_history": result.get("deletion_history", []),
             "job_filters": filters, "job_history": history_result,
             "job_prev": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
@@ -182,6 +191,23 @@ def configure(app, controller_request, base, origin, embed_origins=()):
     @app.get("/platform/settings", response_class=HTMLResponse)
     async def platform_settings(request: Request):
         return await page(request, section="settings")
+
+    @app.post("/platform/notification-settings", response_class=HTMLResponse)
+    async def platform_notification_settings(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            keys = {"job_events", "lease_events", "service_events"}
+            if set(fields) - keys or any(value != "yes" for value in fields.values()):
+                raise ValueError("알림 설정을 확인하세요.")
+            result = await call(request, "platform-notification-update", {key: key in fields for key in keys})
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, section="settings", message="알림 설정을 확인하세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("알림 설정을 저장할 수 없습니다.", status_code=503)
+        return await page(request, section="settings", message="알림 설정을 저장했습니다. Discord 연결과 알림 발송은 아직 제공되지 않습니다." if result.get("ok") else "알림 설정을 저장할 수 없습니다.", status=200 if result.get("ok") else 400)
 
     @app.post("/platform/review", response_class=HTMLResponse)
     async def platform_review(request: Request):
@@ -374,6 +400,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, message=result.get("message", "작업 로그를 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, logs=result)
 
+    @app.post("/platform/preview-web", response_class=HTMLResponse)
     @app.post("/platform/preview-cpu", response_class=HTMLResponse)
     async def platform_preview_cpu(request: Request):
         try:
@@ -381,7 +408,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             fields = await form(request)
             if set(fields) != {"revision"}:
                 raise ValueError("Invalid revision")
-            result = await call(request, "platform-preview-cpu", {"revision": int(fields["revision"])})
+            action = "platform-preview-web" if request.url.path.endswith("preview-web") else "platform-preview-cpu"
+            result = await call(request, action, {"revision": int(fields["revision"])})
         except PermissionError:
             return HTMLResponse("서비스 조회 권한을 확인해 주세요.", status_code=403)
         except (ValueError, UnicodeError):

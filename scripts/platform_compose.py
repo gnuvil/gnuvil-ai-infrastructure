@@ -52,3 +52,29 @@ def preview_cpu_job(spec, policy, metadata):
             "blockers": ["실행 요청 시 현재 회원 권한과 호스트 메모리·디스크 여유를 다시 확인해야 합니다.",
                          "Ivy Bridge CPU 명령어 호환성은 관리자가 근거를 기록해야 합니다.",
                          "최대 실행 시간 초과 시 강제 종료하지 않고 운영자 확인을 기다립니다."]}
+
+
+def preview_cpu_web(spec, policy, metadata):
+    """Review a closed CPU web-service network; this is never a deployment."""
+    policy = validate_policy(policy)
+    spec = validate_spec(spec, policy)
+    if spec["gpu"] or spec["mode"] != "service":
+        raise PreviewUnavailable("CPU 웹 서비스만 격리 구성 미리보기를 지원합니다.")
+    inspection = assess_image(spec, policy, metadata)
+    if inspection["declared_volume_count"]:
+        raise PreviewUnavailable("이미지가 선언한 볼륨은 별도 저장소 정책 검토가 필요합니다.")
+    job_spec = {**spec, "mode": "job", "port": None}
+    result = preview_cpu_job(job_spec, policy, metadata)
+    document = yaml.safe_load(result["compose"])
+    service = document["services"][spec["id"]]
+    service.pop("network_mode")
+    service["image"] = inspection["image_id"]
+    service["networks"] = ["isolated"]
+    service["expose"] = [str(spec["port"])]
+    document["networks"] = {"isolated": {"internal": True}}
+    text = yaml.safe_dump(document, allow_unicode=True, sort_keys=True)
+    return {"compose": text, "compose_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "image_id": inspection["image_id"], "executable": False, "kind": "web",
+            "blockers": ["이 구성에는 접속 가능한 프록시가 연결되어 있지 않습니다.",
+                         "사용자 인증, 서비스별 접근 권한 및 프록시 격리 검증이 필요합니다.",
+                         "실행 전 이미지 및 CPU 호환성, 자원, 회원 자격을 다시 확인해야 합니다."]}

@@ -98,10 +98,11 @@ class DeletionTests(unittest.TestCase):
             db.execute('ALTER TABLE services DROP COLUMN deleted_at')
             db.execute('DROP TABLE gpu_lease_bindings')
             db.execute('DROP TABLE gpu_lease_events')
+            db.execute('DROP TABLE notification_preferences')
             db.execute('PRAGMA user_version=5')
         store = Store(self.path, POLICY)
         with store.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
             self.assertIsNone(db.execute('SELECT deleted_at FROM services').fetchone()[0])
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'queued')
 

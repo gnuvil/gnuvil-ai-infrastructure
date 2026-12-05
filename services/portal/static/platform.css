@@ -31,3 +31,5 @@
 .revision span { font-weight:600; }
 
 .compose-preview { max-width:100%; overflow:auto; padding:1rem; border:1px solid #aab5c44d; border-radius:9px; font-size:.85rem; }
+.notification-prefs label { display:flex; align-items:center; gap:.65rem; margin:.8rem 0; cursor:pointer; }
+.notification-prefs input { width:1.1rem; height:1.1rem; accent-color:#285fc0; }

@@ -4,7 +4,7 @@ Callers must establish a trusted, current identity before constructing Principal
 Never accept these values directly from an HTTP or Discord request.
 """
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -172,7 +172,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -285,6 +285,14 @@ class Store:
                 db.execute("""UPDATE leases SET status='recovery_required', reason='legacy_workload_unverified'
                               WHERE status IN ('starting','ready','draining','stopping','blocked')""")
                 db.execute("PRAGMA user_version=8")
+                version = 8
+            if version == 8:
+                db.execute("""CREATE TABLE notification_preferences (
+                    owner_uid TEXT PRIMARY KEY, job_events INTEGER NOT NULL CHECK(job_events IN (0, 1)),
+                    lease_events INTEGER NOT NULL CHECK(lease_events IN (0, 1)),
+                    service_events INTEGER NOT NULL CHECK(service_events IN (0, 1)), updated_at TEXT NOT NULL
+                )""")
+                db.execute("PRAGMA user_version=9")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -292,6 +300,23 @@ class Store:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA busy_timeout=5000")
         return db
+
+    def notification_preferences(self, principal):
+        role(principal, self.policy)
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT job_events, lease_events, service_events FROM notification_preferences WHERE owner_uid=?", (principal.uid,)).fetchone()
+        return {key: bool(row[key]) if row else False for key in ("job_events", "lease_events", "service_events")}
+
+    def set_notification_preferences(self, principal, values):
+        role(principal, self.policy)
+        keys = {"job_events", "lease_events", "service_events"}
+        if not isinstance(values, dict) or set(values) != keys or any(type(values[key]) is not bool for key in keys):
+            raise ValueError("알림 설정을 확인하세요.")
+        with self.transaction() as db:
+            db.execute("""INSERT INTO notification_preferences(owner_uid, job_events, lease_events, service_events, updated_at)
+                          VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_uid) DO UPDATE SET job_events=excluded.job_events,
+                          lease_events=excluded.lease_events, service_events=excluded.service_events, updated_at=excluded.updated_at""",
+                       (principal.uid, int(values["job_events"]), int(values["lease_events"]), int(values["service_events"]), timestamp(utcnow())))
 
     @contextmanager
     def transaction(self):

@@ -13,7 +13,7 @@ from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
 from test_platform_api import SECRET, req
 from test_platform_image import metadata
 from platform_api import handle
-from platform_compose import PreviewUnavailable, preview_cpu_job
+from platform_compose import PreviewUnavailable, preview_cpu_job, preview_cpu_web
 from platform_image import ImageMismatch
 from platform_state import Store
 
@@ -63,6 +63,36 @@ class ComposePreviewTests(unittest.TestCase):
         self.assertEqual(yaml.safe_load(result["compose"])["services"][JOB["id"]]["image"], image)
         with self.assertRaises(ImageMismatch):
             preview_cpu_job(local, POLICY, {**info, "Id": "sha256:" + "e" * 64})
+
+    def test_cpu_web_preview_is_isolated_and_never_publishes_ports(self):
+        spec = {**SPEC, "gpu": False}
+        result = preview_cpu_web(spec, POLICY, metadata(spec))
+        config = yaml.safe_load(result["compose"])
+        service = config["services"][spec["id"]]
+        self.assertFalse(result["executable"])
+        self.assertEqual(service["image"], metadata()["Id"])
+        self.assertEqual(service["expose"], [str(spec["port"])])
+        self.assertNotIn("ports", service)
+        self.assertEqual(config["networks"], {"isolated": {"internal": True}})
+        self.assertNotIn("devices", service)
+        with self.assertRaises(PreviewUnavailable):
+            preview_cpu_web(SPEC, POLICY, metadata())
+        info = metadata(spec)
+        info["Config"]["Volumes"] = {"/data": {}}
+        with self.assertRaises(PreviewUnavailable):
+            preview_cpu_web(spec, POLICY, info)
+
+    def test_cpu_web_preview_requires_owner_and_current_approval(self):
+        spec = {**SPEC, "id": "web-app", "gpu": False}
+        self.store.register(MEMBER, spec)
+        self.store.decide(ADMIN, spec["id"], True)
+        with self.store.connect() as db:
+            revision = db.execute("SELECT id FROM service_revisions WHERE service_id=?", (spec["id"],)).fetchone()[0]
+        request = req("platform-preview-web", {"revision": revision})
+        with self.assertRaises(PermissionError):
+            handle(self.store, req("platform-preview-web", {"revision": revision}, uid=OTHER.uid), SECRET, inspector=lambda _: metadata(spec))
+        result = handle(self.store, request, SECRET, inspector=lambda _: metadata(spec))
+        self.assertEqual(result["preview"]["kind"], "web")
 
     @unittest.skipUnless(shutil.which("docker"), "Docker CLI is unavailable")
     def test_compose_config_keeps_interpolation_escaped_without_a_daemon(self):

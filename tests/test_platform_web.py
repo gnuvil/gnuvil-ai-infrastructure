@@ -54,6 +54,17 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(submitted.status_code, 200)
         self.assertIn('승인 대기', submitted.text)
 
+    def test_notification_preferences_save_and_remain_private(self):
+        page = self.client.get('/platform/settings', headers=self.headers)
+        self.assertIn('현재 알림은 전송되지 않습니다', page.text)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        response = self.client.post('/platform/notification-settings', headers=headers, data={'job_events': 'yes'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('name="job_events" value="yes" checked', response.text)
+        other = self.client.get('/platform/settings', headers={**self.headers, 'X-Authentik-Uid': 'other'})
+        self.assertNotIn('name="job_events" value="yes" checked', other.text)
+        self.assertEqual(self.client.post('/platform/notification-settings', headers=headers, data={'owner_uid': 'other'}).status_code, 400)
+
     def test_member_registration_and_admin_approval(self):
         self.assertEqual(self.client.get("/platform", headers=self.headers).status_code, 200)
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
