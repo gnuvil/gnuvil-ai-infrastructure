@@ -118,9 +118,13 @@ class GpuQueue:
                           l.ended_at, l.reason, coalesce(b.exit_code,w.exit_code) AS exit_code,
                           coalesce(b.name,l.service_id) AS service_name,
                           coalesce(b.work_status,w.work_status) AS work_status,
-                          (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
+                          ((w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AND c.lease_id IS NULL) AS has_workload,
+                          (w.lease_id IS NOT NULL AND l.status IN ('completed','failed') AND l.ended_at IS NOT NULL
+                            AND c.finished_at IS NULL) AS cleanup_allowed,
+                          c.requested_at AS cleanup_requested_at, c.finished_at AS cleaned_at
                    FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
-                   LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id"""
+                   LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
+                   LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id"""
         clauses, params = [], []
         if actor != "admin":
             clauses.append("l.owner_uid=?")
@@ -160,6 +164,45 @@ class GpuQueue:
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
         self.store.release(principal, lease_id)
+
+    def cleanup(self, principal, lease_id, runtime):
+        """Remove only an exited member workload and its empty private network."""
+        from platform_cpu_runtime import RuntimeRefused
+        from service_runtime import ControlRefused
+
+        if role(principal, self.store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        if not callable(getattr(runtime, "cleanup_exited", None)):
+            raise GpuQueueUnavailable("GPU 작업 실행기를 확인할 수 없습니다.")
+        try:
+            with runtime.exclusive():
+                with closing(self.store.connect()) as db:
+                    row = db.execute("""SELECT l.service_id, l.status, l.ended_at, w.container_id AS recorded,
+                        c.container_id, c.network_id, c.finished_at FROM leases l
+                        JOIN gpu_lease_workloads w ON w.lease_id=l.id
+                        LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
+                if not row or row["status"] not in {"completed", "failed"} or not row["ended_at"]:
+                    raise GpuQueueUnavailable("종료가 기록된 회원 GPU 작업만 정리할 수 있습니다.")
+                if row["finished_at"]:
+                    return
+                if row["container_id"] is None:
+                    container_id, network_id = runtime.cleanup_plan(row["service_id"], lease_id)
+                    if container_id != row["recorded"]:
+                        raise RuntimeRefused("recorded workload changed")
+                    with self.store.transaction() as db:
+                        db.execute("""INSERT INTO gpu_lease_cleanup(lease_id,actor_uid,container_id,network_id,requested_at)
+                            VALUES (?,?,?,?,?)""", (lease_id, principal.uid, container_id, network_id, timestamp(utcnow())))
+                else:
+                    container_id, network_id = row["container_id"], row["network_id"]
+                runtime.cleanup_exited(row["service_id"], lease_id, container_id, network_id)
+                with self.store.transaction() as db:
+                    db.execute("UPDATE gpu_lease_cleanup SET finished_at=? WHERE lease_id=?", (timestamp(utcnow()), lease_id))
+        except (BlockingIOError, ControlRefused) as exc:
+            raise GpuQueueUnavailable("다른 GPU 작업이 처리 중입니다. 잠시 후 다시 시도하세요.") from exc
+        except (RuntimeRefused, ValueError, KeyError, TypeError) as exc:
+            raise GpuQueueUnavailable("컨테이너 또는 네트워크 상태를 확인할 수 없습니다. 정리 이력을 확인하세요.") from exc
 
     def recover(self, principal, lease_id, runtime):
         """Resolve a confirmed exited GPU job without signalling or deleting it."""

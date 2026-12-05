@@ -343,6 +343,44 @@ class GpuDockerRuntime(CpuDockerRuntime):
         text = self.command(('logs', '--tail', '200', '--', obj['Id']), timeout=3, max_output=65536, combine_stderr=True)
         return ''.join(c for c in text if c in '\n\t' or ord(c) >= 32 and ord(c) != 127)
 
+    def cleanup_plan(self, service_id, lease_id):
+        obj = self._owned(service_id, lease_id)
+        if obj["State"]["Status"] != "exited":
+            raise RuntimeRefused("container exit has not been verified")
+        network_id = None
+        if self._web_binding(service_id, lease_id):
+            _, network = private_network(self.command, obj, "gnuvil-gpu-lease-" + str(lease_id))
+            network_id = network["Id"]
+            if not CONTAINER_ID.fullmatch(network_id):
+                raise RuntimeRefused("invalid lease network identity")
+        return obj["Id"], network_id
+
+    def cleanup_exited(self, service_id, lease_id, container_id, network_id):
+        project = "gnuvil-gpu-lease-" + str(lease_id)
+        ids = set()
+        for key in (GPU_LABEL + "=" + str(lease_id), "com.docker.compose.project=" + project):
+            ids.update(self.command(("ps", "--all", "--quiet", "--no-trunc", "--filter", "label=" + key),
+                                    timeout=2).splitlines())
+        if ids:
+            if ids != {container_id} or self.cleanup_plan(service_id, lease_id) != (container_id, network_id):
+                raise RuntimeRefused("lease resources changed before cleanup")
+            if self.command(("container", "rm", "--", container_id), timeout=3).strip() != container_id:
+                raise RuntimeRefused("container removal not confirmed")
+        if network_id:
+            name = project + "_isolated"
+            names = self.command(("network", "ls", "--no-trunc", "--quiet", "--filter", "name=^" + name + "$"),
+                                 timeout=2).splitlines()
+            if names:
+                if names != [network_id]:
+                    raise RuntimeRefused("lease network was replaced")
+                net = json.loads(self.command(("network", "inspect", "--format={{json .}}", "--", network_id), timeout=2))
+                if (net.get("Id") != network_id or net.get("Name") != name or net.get("Internal") is not True
+                        or (net.get("Labels") or {}).get("com.docker.compose.project") != project
+                        or net.get("Containers") not in ({}, None)):
+                    raise RuntimeRefused("lease network has attached workloads or changed")
+                if self.command(("network", "rm", "--", network_id), timeout=3).strip() not in {name, network_id}:
+                    raise RuntimeRefused("network removal not confirmed")
+
     def recovery_observation(self, lease):
         """Find the same exited workload, including a lost start acknowledgement."""
         lease_id = lease['id']

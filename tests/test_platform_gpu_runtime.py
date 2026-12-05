@@ -23,6 +23,7 @@ from platform_state import Store, validate_spec, utcnow
 
 GPU = 'GPU-12345678-1234-1234-1234-123456789abc'
 STARTED = '2026-01-01T00:00:00.000000000Z'
+NETWORK_ID = 'c' * 64
 JOB = validate_spec({**SPEC, 'id': 'gpu-job', 'mode': 'job', 'gpu': True, 'port': None, 'environment': {}}, POLICY)
 
 
@@ -36,6 +37,7 @@ class FakeGpu:
 class FakeCommand:
     def __init__(self):
         self.calls, self.created = [], False
+        self.network_exists, self.network_attachments = True, {}
         self.obj = container()
         self.obj['Config']['Labels'] = {GPU_LABEL: '1', 'com.docker.compose.project': 'gnuvil-gpu-lease-1'}
         self.obj['HostConfig']['DeviceRequests'] = [{'Driver': 'nvidia', 'Count': 0, 'DeviceIDs': [GPU], 'Capabilities': [['gpu']], 'Options': {}}]
@@ -57,10 +59,19 @@ class FakeCommand:
         if args[0] == 'start':
             self.obj['State'] = {'Status': 'running', 'StartedAt': STARTED, 'ExitCode': 0}
             return CONTAINER_ID
-        if args[0] == 'network':
-            return json.dumps({'Id': 'private-id', 'Internal': True, 'Driver': 'bridge',
-                               'Labels': {'com.docker.compose.project': self.obj['Config']['Labels']['com.docker.compose.project']},
+        if args[:2] == ('network', 'ls'):
+            return NETWORK_ID if self.network_exists else ''
+        if args[:2] == ('network', 'inspect'):
+            project = self.obj['Config']['Labels']['com.docker.compose.project']
+            return json.dumps({'Id': NETWORK_ID, 'Name': project + '_isolated', 'Internal': True, 'Driver': 'bridge',
+                               'Labels': {'com.docker.compose.project': project}, 'Containers': self.network_attachments,
                                'IPAM': {'Config': [{'Subnet': '172.20.0.0/24', 'Gateway': '172.20.0.1'}]}})
+        if args[:2] == ('container', 'rm'):
+            self.created = False
+            return CONTAINER_ID
+        if args[:2] == ('network', 'rm'):
+            self.network_exists = False
+            return NETWORK_ID
         if args[0] == 'kill' and args[1] == '--signal=TERM':
             self.obj['State']['Status'] = 'exited'
             self.obj['State']['ExitCode'] = 143
@@ -136,7 +147,7 @@ class GpuRuntimeTests(unittest.TestCase):
         project = f"gnuvil-gpu-lease-{self.lease}"
         network = project + "_isolated"
         self.command.obj['Config']['Labels'] = {GPU_LABEL: str(self.lease), 'com.docker.compose.project': project}
-        self.command.obj['NetworkSettings'] = {'Networks': {network: {'NetworkID': 'private-id', 'IPAddress': '172.20.0.2'}}}
+        self.command.obj['NetworkSettings'] = {'Networks': {network: {'NetworkID': NETWORK_ID, 'IPAddress': '172.20.0.2'}}}
         self.command.obj['HostConfig']['NetworkMode'] = network
         source = "/srv/ai-data/member-services/web-gpu/data"
         self.runtime.storage = Mock(source=lambda service: source if service == service_id else None)
@@ -156,6 +167,8 @@ class GpuRuntimeTests(unittest.TestCase):
         with patch("platform_gpu_runtime.probe", return_value={"ready": True, "busy": False, "drained": False}):
             self.scheduler.tick(now + timedelta(seconds=1))
         self.assertEqual(self.row()['status'], 'ready')
+        with self.assertRaises(GpuQueueUnavailable):
+            queue.cleanup(ADMIN, self.lease, self.runtime)
         with self.assertRaises(PermissionError):
             self.runtime.web_route(OTHER, service_id)
         self.assertEqual(self.runtime.web_route(MEMBER, service_id), f"172.20.0.2:{spec['port']}")
@@ -170,6 +183,25 @@ class GpuRuntimeTests(unittest.TestCase):
             self.scheduler.tick(now + timedelta(seconds=4))
         self.assertEqual(self.row()['status'], 'completed')
         self.assertIn(('kill', '--signal=TERM', '--', CONTAINER_ID), [args for args, _ in self.command.calls])
+        with self.assertRaises(PermissionError):
+            queue.cleanup(MEMBER, self.lease, self.runtime)
+        self.command.network_attachments = {"other": {"Name": "attached"}}
+        with self.assertRaises(GpuQueueUnavailable):
+            queue.cleanup(ADMIN, self.lease, self.runtime)
+        self.assertFalse(self.command.created)
+        self.assertTrue(self.command.network_exists)
+        self.assertIsNotNone(queue.history(ADMIN, 1)["items"][0]["cleanup_requested_at"])
+        self.command.network_attachments = {}
+        queue.cleanup(ADMIN, self.lease, self.runtime)
+        queue.cleanup(ADMIN, self.lease, self.runtime)
+        self.assertFalse(self.command.network_exists)
+        row = queue.history(ADMIN, 1)["items"][0]
+        self.assertIsNotNone(row["cleaned_at"])
+        self.assertFalse(row["has_workload"])
+        self.assertEqual(row["exit_code"], 143)
+        self.assertEqual(sum(args[:2] == ("container", "rm") for args, _ in self.command.calls), 1)
+        self.assertEqual(sum(args[:2] == ("network", "rm") for args, _ in self.command.calls), 1)
+
 
     @unittest.skipUnless(shutil.which('docker'), 'Docker CLI is unavailable')
     def test_compose_config_validates_pinned_gpu_device_without_daemon(self):
@@ -278,6 +310,7 @@ class GpuRuntimeTests(unittest.TestCase):
             db.execute('DROP TABLE IF EXISTS image_downloads')
             db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
             db.execute('DROP TABLE IF EXISTS member_web_operations')
+            db.execute('DROP TABLE IF EXISTS gpu_lease_cleanup')
             db.execute('PRAGMA user_version=12')
         reopened = Store(self.store.path, POLICY)
         scheduler = Scheduler(reopened, self.runtime)

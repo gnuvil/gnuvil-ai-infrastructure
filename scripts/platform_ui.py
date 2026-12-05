@@ -262,6 +262,25 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                     "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다."}
         return await page(request, section="queue", message=messages[action])
 
+    @app.post("/platform/gpu-cleanup", response_class=HTMLResponse)
+    async def platform_gpu_cleanup(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            lease_id = fields.get("lease_id", "")
+            if set(fields) != {"lease_id", "confirm"} or fields["confirm"] != "yes" or not re.fullmatch(r"[1-9][0-9]{0,17}", lease_id):
+                raise ValueError("Invalid cleanup request")
+            result = await call(request, "platform-gpu-cleanup", {"lease_id": int(lease_id), "confirmed": True})
+        except PermissionError:
+            return HTMLResponse("운영진 권한을 확인하세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, section="jobs", message="정리 요청을 확인하세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("정리 결과를 확인할 수 없습니다. 작업 이력을 새로고침하세요.", status_code=503)
+        return await page(request, section="jobs", message="종료된 컨테이너 정리를 확인했습니다." if result.get("ok")
+                          else result.get("message", "컨테이너 정리에 실패했습니다."),
+                          status=200 if result.get("ok") else 403 if result.get("code") == "forbidden" else 400)
+
     @app.post("/platform/gpu-logs", response_class=HTMLResponse)
     async def platform_gpu_logs(request: Request):
         try:
