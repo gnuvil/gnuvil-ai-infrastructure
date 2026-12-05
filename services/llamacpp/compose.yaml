@@ -2,18 +2,18 @@
 services:
   llamacpp:
     platform: linux/amd64
-    image: gnuvil-ai/llamacpp:2555826-cu129-ui1
+    image: gnuvil-ai/llamacpp:0a06981-cu129-ui3
     build:
       context: .
       args:
-        LLAMACPP_BUILD_JOBS: ${LLAMACPP_BUILD_JOBS:-16}
+        LLAMACPP_BUILD_JOBS: ${LLAMACPP_BUILD_JOBS:-4}
     profiles: [llamacpp]
     gpus: all
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       PYTHONPATH: /opt/gnuvil-shared
       LLAMACPP_IDENTITY_ENCODING: ${LLAMACPP_IDENTITY_ENCODING:-raw}
-    command: ["--models-dir", "/models", "--models-preset", "/etc/llamacpp/models.ini", "--models-max", "1", "--ui"]
+    command: ["--models-dir", "/models", "--models-preset", "/etc/llamacpp/models.ini", "--models-max", "1", "--models-memory-margin", "0", "--cors-origins", "${LLAMACPP_CORS_ORIGINS:-http://127.0.0.1:8081,http://localhost:8081,http://192.168.50.14:8081,https://llamacpp.gnuvil.org}", "--ui"]
     ports:
       - "127.0.0.1:8081:8080"
       - "${GNUVIL_GPU_PROXY_BIND:-192.168.50.14}:8081:8080"

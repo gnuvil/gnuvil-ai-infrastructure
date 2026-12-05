@@ -23,6 +23,7 @@ if ClientSession is not None:
 class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.stream_end = asyncio.Event()
+        self.model_event_closed = asyncio.Event()
         self.metrics_check = asyncio.Event()
         self.metrics_end = asyncio.Event()
         self.metrics_end.set()
@@ -36,6 +37,7 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
             web.get("/metrics", self.metrics),
             web.post("/v1/chat/completions", self.stream),
             web.get("/health", self.health),
+            web.get("/models/sse", self.model_events),
         ])
         self.upstream = TestServer(upstream)
         self.addAsyncCleanup(self.upstream.close)
@@ -72,6 +74,21 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.metrics_end.wait()
         return web.Response(text=f"llamacpp:requests_processing {self.processing}\n"
                                  f"llamacpp:requests_deferred {self.deferred}\n")
+
+    async def model_events(self, request):
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(b"data: status\n\n")
+        try:
+            # Detect the proxy closing the subscription without depending on
+            # aiohttp handler cancellation defaults.
+            while not self.stream_end.is_set():
+                if request.transport is None or request.transport.is_closing():
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            self.model_event_closed.set()
+        return response
 
     async def stream(self, request):
         self.upstream_headers = request.headers
@@ -175,3 +192,25 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.drain(), {"ready": False, "busy": True, "drained": False})
         async with self.control.post("/drain", json={"min_idle_seconds": 14400}) as response:
             self.assertEqual(response.status, 400)
+
+    async def test_model_management_is_reserved_for_portal(self):
+        for method in ("POST", "DELETE"):
+            async with self.public.request(method, "/models", json={"model": "other"}) as response:
+                self.assertEqual(response.status, 403)
+        self.assertEqual(self.lifecycle.active, 0)
+
+    async def test_passive_model_events_do_not_prevent_drain(self):
+        response = await self.public.get("/models/sse")
+        self.assertEqual(await response.content.readline(), b"data: status\n")
+        self.assertEqual(self.lifecycle.active, 0)
+        self.assertTrue((await self.drain())["drained"])
+        self.stream_end.set()
+        response.close()
+
+    async def test_disconnected_passive_subscription_is_reaped(self):
+        response = await self.public.get("/models/sse")
+        self.assertEqual(await response.content.readline(), b"data: status\n")
+        response.close()
+        async with asyncio.timeout(4):
+            await self.model_event_closed.wait()
+        self.assertEqual(self.lifecycle.active, 0)
