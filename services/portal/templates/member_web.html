@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% set active_page = 'my' %}
+{% block title %}웹 서비스 관리{% endblock %}
+{% block page_name %}웹 서비스 관리{% endblock %}
+{% block scripts %}<script src="/static/platform.js" defer></script>{% endblock %}
+{% block content %}
+<div class="platform" data-csrf="{{ csrf }}">
+  <div class="page-heading"><div><h1>{{ service_id }}</h1><p>회원 웹 서비스</p></div><a href="/platform">내 서비스</a></div>
+  <section class="platform-panel">
+    {% if result.ok %}
+    <h2>컨테이너 상태</h2>
+    <p role="status">{{ {'working':'요청 처리 중','running':'실행 중','absent':'컨테이너 없음','created':'생성됨','exited':'종료됨','restarting':'다시 시작 중','dead':'확인 필요'}.get(result.status, '확인 필요') }}</p>
+    {% if result.operation_failed %}<p class="platform-warning">최근 제어 요청이 실패했습니다. 컨테이너 상태와 운영 설정을 확인하세요.</p>{% endif %}
+    <form method="post" class="platform-actions">
+      {% if result.status in ['absent', 'created', 'exited'] %}<button type="submit" name="action" value="start">승인 버전 시작</button>{% endif %}
+      {% if result.status == 'running' %}<button type="submit" class="secondary" name="action" value="stop">정상 종료 요청</button>{% endif %}
+      <a href="/platform/member-web/{{ service_id }}">상태 새로고침</a>
+      {% if result.status not in ['absent', 'working'] %}<a href="?logs=true">최근 로그</a>{% endif %}
+    </form>
+    {% else %}<p role="status">{{ result.message }}</p>{% endif %}
+  </section>
+  {% if logs is not none %}<section class="platform-panel"><h2>최근 로그</h2><pre class="break">{{ logs }}</pre></section>{% endif %}
+</div>
+{% endblock %}

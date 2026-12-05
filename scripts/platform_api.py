@@ -13,13 +13,20 @@ from platform_discord import DiscordLinks, DiscordUnavailable
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
 
-def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, web_runtime=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action in ("platform-web-status", "platform-web-logs", "platform-web-start", "platform-web-stop") and set(data) == {"id"}:
+        if web_runtime is None:
+            return {"ok": False, "message": "회원 웹 서비스 실행이 비활성화되어 있습니다."}
+        if action in ("platform-web-status", "platform-web-logs"):
+            return {"ok": True, **web_runtime.query(principal, data["id"], logs=action == "platform-web-logs")}
+        web_runtime.submit(principal, data["id"], action.removeprefix("platform-web-"))
+        return {"ok": True}
     if isinstance(action, str) and action.startswith("platform-image-download-"):
         from platform_image_download import ImageDownloads
         downloads = ImageDownloads(store)
@@ -262,6 +269,7 @@ class Dispatcher:
         self._lock = threading.Lock()
         self._cpu_thread = None
         self._cpu_stop = threading.Event()
+        self.web_runtime = None
         self.image_worker = None
         self._image_thread = None
         self._gpu_thread = None
@@ -385,6 +393,19 @@ class Dispatcher:
         self._gpu_thread.start()
         return True
 
+    def configure_web_runtime(self):
+        import logging
+        import os
+        from platform_identity_lookup import AuthentikMembership, read_api_token
+        from platform_web_runtime import WebRuntime
+        if os.environ.get("PLATFORM_MEMBER_WEB") != "1":
+            return
+        try:
+            membership = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
+            self.web_runtime = WebRuntime(self._get_store(), membership)
+        except Exception as error:
+            logging.getLogger("gnuvil.controller").error("Member web runtime unavailable: %s", type(error).__name__)
+
     def start_image_worker(self):
         import logging
         import os
@@ -429,7 +450,7 @@ class Dispatcher:
             authenticate(request["identity"], self.secret, self.policy)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
-                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime, image_worker=self.image_worker)
+                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime, image_worker=self.image_worker, web_runtime=self.web_runtime)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except PreviewUnavailable as error:

@@ -509,8 +509,8 @@ class Store:
             if not row or row["status"] != "approved" or row["service_status"] != "approved" or row["service_deleted_at"] is not None:
                 raise ValueError("승인된 현재 버전이 아닙니다.")
             spec = validate_spec(json.loads(row["spec"]), self.policy)
-            if spec != json.loads(row["current_spec"]) or spec["gpu"] or spec["mode"] != "job":
-                raise ValueError("현재 승인된 CPU 작업만 검증할 수 있습니다.")
+            if spec != json.loads(row["current_spec"]) or spec["gpu"]:
+                raise ValueError("현재 승인된 CPU 서비스만 검증할 수 있습니다.")
             db.execute("UPDATE service_revisions SET cpu_verified_by=?, cpu_verified_at=?, cpu_verified_note=? WHERE id=?",
                        (principal.uid, timestamp(utcnow()), evidence.strip(), revision_id))
 

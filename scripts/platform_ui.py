@@ -589,6 +589,49 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, message=result.get("message", "실행 구성을 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, preview=result["preview"])
 
+    def web_page(request, service_id, result, *, logs=None, status=200):
+        csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
+        response = templates.TemplateResponse(request=request, name="member_web.html",
+            context={"service_id": service_id, "result": result, "logs": logs, "csrf": csrf}, status_code=status)
+        response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"),
+                            samesite="none" if embed_origins else "strict", path="/")
+        if embed_origins:
+            prefix = f"{COOKIE}=".encode()
+            response.raw_headers = [(key, value + b"; Partitioned" if key == b"set-cookie" and value.startswith(prefix) else value)
+                                    for key, value in response.raw_headers]
+        return response
+
+    @app.get("/platform/member-web/{service_id}", response_class=HTMLResponse)
+    async def platform_member_web(request: Request, service_id: str, logs: bool = False):
+        try:
+            result = await call(request, "platform-web-status", {"id": service_id})
+            if result.get("code") == "forbidden":
+                return HTMLResponse("서비스 관리 권한을 확인하세요.", status_code=403)
+            output = None
+            if logs and result.get("ok"):
+                log_result = await call(request, "platform-web-logs", {"id": service_id})
+                output = log_result.get("logs", log_result.get("message", "로그를 확인할 수 없습니다."))
+            return web_page(request, service_id, result, logs=output)
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인하세요.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            return HTMLResponse("서비스 상태를 확인할 수 없습니다.", status_code=503)
+
+    @app.post("/platform/member-web/{service_id}", response_class=HTMLResponse)
+    async def platform_member_web_control(request: Request, service_id: str):
+        try:
+            fields = await form(request)
+            if set(fields) != {"action"} or fields["action"] not in {"start", "stop"}:
+                raise ValueError("Invalid web service action")
+            result = await call(request, "platform-web-" + fields["action"], {"id": service_id})
+            if not result.get("ok"):
+                return web_page(request, service_id, result, status=403 if result.get("code") == "forbidden" else 400)
+            return RedirectResponse("/platform/member-web/" + service_id, status_code=303)
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인하세요.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            return HTMLResponse("서비스 요청을 처리할 수 없습니다.", status_code=400)
+
     @app.post("/platform/image-download/{operation}", response_class=HTMLResponse)
     async def platform_image_download(request: Request, operation: str):
         section = "admin" if operation == "clear" else "my"

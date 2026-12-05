@@ -1,0 +1,68 @@
+"""Check private networking and graceful lifecycle via a fake Docker daemon."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock
+import yaml
+
+from test_platform_cpu_runtime import container, CONTAINER_ID
+from test_platform_image import metadata
+from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
+from platform_state import Store, validate_spec
+from platform_web_runtime import WebRuntime, LABEL, REVISION, RuntimeRefused
+
+
+class MemberWebRuntimeTests(unittest.TestCase):
+    def test_private_start_and_graceful_stop(self):
+        spec = validate_spec({**SPEC, "gpu": False}, POLICY)
+        project = "gnuvil-member-" + spec["id"]
+        network = project + "_isolated"
+        obj = container()
+        obj["Config"]["Labels"] = {LABEL: spec["id"], REVISION: "1", "com.docker.compose.project": project}
+        obj["HostConfig"]["NetworkMode"] = network
+        obj["NetworkSettings"] = {"Networks": {network: {"NetworkID": "private-id"}}}
+        created = False
+        calls = []
+
+        def docker(args, **options):
+            nonlocal created
+            calls.append(args)
+            if args[0] == "ps":
+                return CONTAINER_ID if created else ""
+            if args[0] == "compose":
+                definition = yaml.safe_load(options["input_text"])
+                self.assertTrue(definition["networks"]["isolated"]["internal"])
+                self.assertNotIn("ports", definition["services"][spec["id"]])
+                created = True
+                return ""
+            if args[0] == "container":
+                return json.dumps(obj)
+            if args[0] == "network":
+                return json.dumps({"Id": "private-id", "Internal": True, "Driver": "bridge",
+                                   "Labels": {"com.docker.compose.project": project}})
+            if args[0] == "start":
+                obj["State"]["Status"] = "running"
+                return CONTAINER_ID
+            if args[0] == "kill":
+                return CONTAINER_ID
+            self.fail(args)
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "state.db", POLICY)
+            store.register(MEMBER, spec)
+            store.decide(ADMIN, spec["id"], True)
+            store.attest_cpu_compatibility(ADMIN, 1, "Ivy Bridge compatibility verified")
+            runtime = WebRuntime(store, Mock(), command=docker, inspector=lambda _: metadata(spec))
+            runtime.preflight = Mock(return_value=True)
+            with self.assertRaises(PermissionError):
+                runtime.query(OTHER, spec["id"])
+            runtime._start(spec, 1)
+            self.assertEqual(runtime.query(MEMBER, spec["id"])["status"], "running")
+            runtime._stop(spec)
+            self.assertEqual(calls[-1], ("kill", "--signal=TERM", "--", CONTAINER_ID))
+            obj["State"]["Status"] = "exited"
+            obj["HostConfig"]["PortBindings"] = {"80/tcp": [{}]}
+            with self.assertRaises(RuntimeRefused):
+                runtime._start(spec, 1)
+            self.assertEqual(sum(args[0] == "start" for args in calls), 1)

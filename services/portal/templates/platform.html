@@ -7,7 +7,7 @@
 <div class="platform" data-csrf="{{ csrf }}">
     <div class="page-heading"><div><h1>{{ {'my':'내 서비스','new':'서비스 등록','admin':'관리자','jobs':'작업 이력','queue':'GPU 작업 큐','settings':'사용자 설정','detail':'검사 결과'}[section] }}</h1><p>{{ {'my':'내가 등록한 서비스와 승인 상태를 관리합니다.','new':'이미지와 실행 방식을 선택해 승인 요청을 보냅니다.','admin':'서비스 승인과 복구가 필요한 CPU 작업을 확인합니다.','jobs':'CPU 작업의 진행 상태와 로그를 확인합니다.','queue':'GPU 사용권과 대기열의 연결 상태를 확인합니다.','settings':'인증된 계정과 개인 설정을 확인합니다.','detail':'요청한 이미지 검사 또는 실행 구성을 확인합니다.'}[section] }}</p></div>{% if section == 'my' %}<a class="nav-button" href="/platform/new">+ 서비스 등록</a>{% endif %}</div>
     {% if message %}<p class="platform-notice" role="status">{{ message }}</p>{% endif %}
-    {% if section in ['my', 'new', 'admin', 'jobs'] %}{% if cpu_available %}<p class="platform-warning">CPU 일회성 작업을 요청할 수 있습니다. GPU 작업과 웹 서비스 실행·접속 주소는 아직 제공되지 않습니다.</p>{% else %}<p class="platform-warning">CPU 작업 실행기가 비활성화되어 있습니다. 이미지 다운로드와 서비스 실행·접속 주소는 아직 제공되지 않습니다.</p>{% endif %}{% endif %}
+    {% if section in ['my', 'new', 'admin', 'jobs'] %}{% if cpu_available %}<p class="platform-warning">CPU 일회성 작업을 요청할 수 있습니다. GPU 작업은 GPU 작업 큐에서 관리할 수 있습니다.</p>{% else %}<p class="platform-warning">CPU 일회성 작업 실행기가 비활성화되어 있습니다.</p>{% endif %}{% endif %}
     {% if section == 'new' %}<div class="section-links"><a href="/platform">← 내 서비스</a></div>{% endif %}
     {% if section == 'detail' %}<div class="section-links"><a href="/platform">← 내 서비스</a></div>{% endif %}
     {% if section == 'queue' %}
@@ -136,7 +136,10 @@
             {% if section == 'admin' and service.status == 'approved' and revision.status == 'pending' %}<form action="/platform/decision-image" method="post" class="platform-actions"><input type="hidden" name="revision" value="{{ revision.id }}"><button type="submit" name="decision" value="approve">변경 승인</button><button class="secondary" type="submit" name="decision" value="reject">거부</button></form>{% endif %}
           </div>{% endfor %}
         </details>
-        {% if service.status == 'approved' and service.spec.mode == 'job' and not service.spec.gpu %}
+        {% if service.spec.mode == 'service' and not service.spec.gpu and service.status == 'approved' %}
+          <a href="/platform/member-web/{{ service.id }}">웹 서비스 상태 및 로그</a>
+        {% endif %}
+        {% if service.status == 'approved' and not service.spec.gpu %}
           {% if service.current_revision and service.current_revision.cpu_verified_at %}<p>CPU 호환성 검증 기록: {{ service.current_revision.cpu_verified_note }}</p>
           {% elif section == 'admin' and service.current_revision %}<details class="service-review"><summary>CPU 호환성 확인 기록</summary><p>Ivy Bridge 명령어와 전이 의존성을 확인한 근거를 기록하세요. 이미지 메타데이터만으로는 검증할 수 없습니다. 비밀값은 입력하지 마세요.</p><form action="/platform/cpu-attest" method="post" class="platform-form"><input type="hidden" name="revision" value="{{ service.current_revision.id }}"><div class="platform-fields"><label>확인 근거 <input name="evidence" minlength="10" maxlength="500" required></label></div><div class="platform-actions"><button type="submit">검증 기록</button></div></form></details>
           {% else %}<p>운영진의 CPU 호환성 검증이 필요합니다.</p>{% endif %}
