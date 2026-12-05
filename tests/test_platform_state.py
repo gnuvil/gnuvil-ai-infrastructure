@@ -110,7 +110,7 @@ class PlatformStateTests(unittest.TestCase):
         store = Store(self.store.path, POLICY)
         initial = store.notification_preferences(MEMBER)
         self.assertFalse(any(initial.values()))
-        settings = {"job_events": True, "lease_events": False, "service_events": True}
+        settings = {"lease_events": False, "service_events": True}
         store.set_notification_preferences(MEMBER, settings)
         reopened = Store(self.store.path, POLICY)
         self.assertEqual(reopened.notification_preferences(MEMBER), settings)

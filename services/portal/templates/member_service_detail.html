@@ -11,20 +11,16 @@
     <dl class="platform-summary">
       <div><dt>소유자</dt><dd>{{ catalog.owner_uid }}</dd></div>
       <div><dt>실행 방식</dt><dd>{{ '일회성 작업' if catalog.mode == 'job' else '웹 / 대화형 서비스' }}</dd></div>
-      <div><dt>자원</dt><dd>{{ 'GPU' if catalog.gpu else 'CPU' }}</dd></div>
-      {% if catalog.gpu %}<div><dt>GPU 사용권</dt><dd>{{ lease_status(catalog.lease_status) if catalog.lease_status else '활성 사용권 없음' }}</dd></div>{% endif %}
+      <div><dt>자원</dt><dd>GPU</dd></div>
+      <div><dt>GPU 사용권</dt><dd>{{ lease_status(catalog.lease_status) if catalog.lease_status else '활성 사용권 없음' }}</dd></div>
       {% if catalog.mode == 'service' %}
-      <div><dt>접속 상태</dt><dd>{{ {'ready':'접속 가능' if catalog.url else '회원 서비스 도메인 설정 필요','not_ready':'승인된 버전이 실행 중인지 확인할 수 없음','lease_required':'접속 가능한 GPU 사용권 필요','unverified':'실행 상태 확인 불가','unavailable':'실행기가 비활성화되어 있거나 서비스가 연결되지 않음'}[catalog.access] }}</dd></div>
-      {% elif not catalog.gpu %}
-      <div><dt>실행기</dt><dd>{{ '사용 가능' if catalog.cpu_available else '사용 불가' }}</dd></div>
+      <div><dt>접속 상태</dt><dd>{{ {'ready':'접속 가능' if catalog.url else '회원 서비스 도메인 설정 필요','lease_required':'접속 가능한 GPU 사용권 필요','unverified':'실행 상태 확인 불가','unavailable':'실행기가 비활성화되어 있거나 서비스가 연결되지 않음'}[catalog.access] }}</dd></div>
       {% endif %}
     </dl>
     <div class="platform-actions">
       {% if catalog.url %}<a class="nav-button" href="{{ catalog.url }}" rel="noopener noreferrer">서비스 열기</a>{% endif %}
       {% if catalog.can_request_gpu %}<a class="nav-button" href="/platform/queue?service={{ catalog.id }}#gpu-request">GPU 사용권 요청</a>{% endif %}
-      {% if catalog.can_manage %}
-        {% if catalog.mode == 'service' and not catalog.gpu %}<a href="/platform/member-web/{{ catalog.id }}">CPU 웹 서비스 관리</a>{% else %}<a href="/platform">내 서비스 관리</a>{% endif %}
-      {% endif %}
+      {% if catalog.can_manage %}<a href="/platform">내 서비스 관리</a>{% endif %}
     </div>
   </section>
 </div>

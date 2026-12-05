@@ -190,7 +190,7 @@ class GpuQueue:
 
     def cleanup(self, principal, lease_id, runtime):
         """Remove only an exited member workload and its empty private network."""
-        from platform_cpu_runtime import RuntimeRefused
+        from platform_sandbox import RuntimeRefused
         from service_runtime import ControlRefused
 
         if role(principal, self.store.policy) != "admin":
@@ -230,7 +230,7 @@ class GpuQueue:
 
     def recover_absent(self, principal, lease_id, runtime):
         """Close a failed lease only after Docker confirms absence and GPU idle."""
-        from platform_cpu_runtime import RuntimeRefused
+        from platform_sandbox import RuntimeRefused
         from service_runtime import ControlRefused
 
         if role(principal, self.store.policy) != "admin":
@@ -266,7 +266,7 @@ class GpuQueue:
 
     def recover(self, principal, lease_id, runtime):
         """Resolve a confirmed exited GPU job without signalling or deleting it."""
-        from platform_cpu_runtime import RuntimeRefused
+        from platform_sandbox import RuntimeRefused
         from service_runtime import ControlRefused
         if role(principal, self.store.policy) != 'admin':
             raise PermissionError('운영진 권한이 필요합니다.')

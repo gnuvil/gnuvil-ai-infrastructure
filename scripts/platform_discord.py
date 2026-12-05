@@ -27,8 +27,6 @@ NOTICE_TEXT = {
     "extended": "GPU 사용권이 연장되었습니다",
     "expired": "GPU 사용권 시간이 만료되었습니다",
     "test": "Gnuvil AI Lab 테스트 알림입니다",
-    "running": "CPU 작업이 시작되었습니다",
-    "cpu_deadline_exceeded": "CPU 작업이 최대 실행 시간을 초과해 운영진 확인이 필요합니다",
     "completed": "작업이 완료되었습니다",
     "failed": "작업이 실패했습니다",
     "registration_approved": "서비스 등록이 승인되었습니다",

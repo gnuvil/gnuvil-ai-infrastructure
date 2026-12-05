@@ -158,7 +158,7 @@ def _assess_metadata(image, metadata):
 
 def list_local_image_ids(*, command=None):
     """List bounded immutable IDs without exposing tags or image metadata."""
-    from platform_cpu_runtime import RuntimeRefused, docker_command
+    from platform_sandbox import RuntimeRefused, docker_command
     try:
         output = (command or docker_command)(("image", "ls", "--all", "--no-trunc", "--format={{.ID}}"), timeout=2, max_output=262144)
     except RuntimeRefused as exc:
@@ -177,7 +177,7 @@ def deployment_plan(spec, policy, inspection):
     spec = validate_spec(spec, policy)
     if not isinstance(inspection, dict) or inspection.get("image") != spec["image"]:
         raise ValueError("현재 이미지에 대한 검사 결과가 필요합니다.")
-    blockers = ["이미지 검사만으로 CPU 작업 실행 권한이나 호스트 자원이 보장되지 않습니다.",
+    blockers = ["이미지 검사만으로 GPU 실행 권한이나 호스트 자원이 보장되지 않습니다.",
                 "이미지의 Ivy Bridge 명령어 호환성은 실제 환경에서 확인해야 합니다."]
     if spec["mode"] == "service":
         blockers.append("웹 접속에는 게이트웨이 구성과 실제 서비스 준비 상태 확인이 필요합니다.")

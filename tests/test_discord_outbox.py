@@ -15,7 +15,7 @@ class OutboxTests(ButtonTests):
     def prepare(self):
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='starting' WHERE id=?", (self.lease,))
-        self.store.set_notification_preferences(self.store_principal(), {'job_events': True, 'lease_events': True, 'service_events': False})
+        self.store.set_notification_preferences(self.store_principal(), {'lease_events': True, 'service_events': False})
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='ready' WHERE id=?", (self.lease,))
         self.client = Mock()
@@ -28,7 +28,7 @@ class OutboxTests(ButtonTests):
     def test_gpu_queue_and_recovery_notifications(self):
         from test_platform_state import ADMIN, MEMBER, SPEC, attest_gpu
 
-        self.store.set_notification_preferences(MEMBER, {"job_events": False, "lease_events": True, "service_events": False})
+        self.store.set_notification_preferences(MEMBER, {"lease_events": True, "service_events": False})
         self.store.register(MEMBER, {**SPEC, "id": "next-gpu"})
         self.store.decide(ADMIN, "next-gpu", True)
         attest_gpu(self.store, "next-gpu")
@@ -97,7 +97,7 @@ class OutboxTests(ButtonTests):
 
     def test_service_decision_uses_service_preference(self):
         from test_platform_state import ADMIN, MEMBER, SPEC
-        self.store.set_notification_preferences(MEMBER, {"job_events": False, "lease_events": False, "service_events": True})
+        self.store.set_notification_preferences(MEMBER, {"lease_events": False, "service_events": True})
         self.store.register(MEMBER, {**SPEC, "id": "next-service"})
         self.store.decide(ADMIN, "next-service", True)
         client = Mock()
@@ -150,7 +150,7 @@ class OutboxTests(ButtonTests):
         self.client.send_dm.assert_not_called()
 
     def test_transaction_rollback_does_not_create_event(self):
-        self.store.set_notification_preferences(self.store_principal(), {'job_events': True, 'lease_events': True, 'service_events': False})
+        self.store.set_notification_preferences(self.store_principal(), {'lease_events': True, 'service_events': False})
         try:
             with self.store.transaction() as db:
                 db.execute("UPDATE leases SET status='completed' WHERE id=?", (self.lease,))

@@ -57,7 +57,7 @@ class Outbox:
         if self.resume_delivery_at and self.resume_delivery_at > now:
             return False
         with closing(self.store.connect()) as db:
-            row = db.execute('''SELECT o.*, d.discord_id, p.job_events, p.lease_events, p.service_events,
+            row = db.execute('''SELECT o.*, d.discord_id, p.lease_events, p.service_events,
                 r.expires_at AS reminder_expiry, r.threshold, l.status AS lease_status, l.expires_at AS current_expiry
                 FROM discord_outbox o LEFT JOIN discord_links d ON d.owner_uid=o.owner_uid
                 LEFT JOIN notification_preferences p ON p.owner_uid=o.owner_uid
@@ -67,7 +67,7 @@ class Outbox:
                 ORDER BY o.id LIMIT 1''', (timestamp(now),)).fetchone()
         if not row:
             return False
-        preference = {"cpu": "job_events", "lease": "lease_events", "service": "service_events"}.get(row["category"])
+        preference = {"lease": "lease_events", "service": "service_events"}.get(row["category"])
         permitted = row["discord_id"] and (row["category"] == "test" or (preference and row[preference]))
         is_reminder = row["event"] == "expiring"
         stale = is_reminder and (row["lease_status"] != "ready" or row["current_expiry"] != row["reminder_expiry"]

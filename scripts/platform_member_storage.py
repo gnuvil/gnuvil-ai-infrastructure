@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import stat
 
-from platform_cpu_runtime import RuntimeRefused
+from platform_sandbox import RuntimeRefused
 from platform_state import SERVICE_ID
 
 

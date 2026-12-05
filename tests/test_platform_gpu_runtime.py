@@ -14,8 +14,8 @@ from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN, attest_gpu
 from test_platform_api import SECRET, req
 from platform_api import handle
 from test_platform_image import metadata
-from test_platform_cpu_runtime import container, IMAGE_ID, CONTAINER_ID
-from platform_cpu_runtime import RuntimeRefused
+from test_platform_sandbox import container, IMAGE_ID, CONTAINER_ID
+from platform_sandbox import RuntimeRefused
 from platform_gpu_runtime import GpuDockerRuntime, GPU_LABEL
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 from platform_scheduler import Scheduler

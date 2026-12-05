@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN
 from test_platform_image import metadata
 from platform_image_download import DownloadStorageUnavailable, ImageDownloads, ImageDownloadWorker
-from platform_cpu_runtime import docker_command
+from platform_sandbox import docker_command
 from platform_state import Store
 
 
@@ -66,7 +66,7 @@ class DownloadTests(TestCase):
     def test_silent_child_is_monitored_until_failed(self):
         monitor = Mock(side_effect=[None, DownloadStorageUnavailable("reserve")])
         child = (sys.executable, "-c", "import time; time.sleep(30)")
-        with patch("platform_cpu_runtime.DOCKER", child), patch("platform_cpu_runtime.WORKDIR", self.tmp.name):
+        with patch("platform_sandbox.DOCKER", child), patch("platform_sandbox.WORKDIR", self.tmp.name):
             with self.assertRaises(DownloadStorageUnavailable):
                 docker_command((), timeout=4, monitor=monitor)
         self.assertEqual(monitor.call_count, 2)

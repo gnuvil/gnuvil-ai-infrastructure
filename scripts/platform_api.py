@@ -1,16 +1,18 @@
-"""Controller protocol for registrations and explicitly enabled CPU jobs."""
+"""Controller protocol for GPU service registrations and leases."""
 
 from contextlib import closing
 import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_compose import PreviewUnavailable, preview_cpu_job, preview_cpu_web
-from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
 from platform_state import DeletionBlocked, SERVICE_ID, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
+
+
+class FeatureDisabled(Exception):
+    """A request needs a feature the operator has not enabled."""
 
 
 def catalog_item(row):
@@ -19,42 +21,34 @@ def catalog_item(row):
             "description": spec["description"], "mode": spec["mode"], "gpu": spec["gpu"]}
 
 
-def catalog_detail(store, principal, service_id, *, cpu_available, gpu_enabled, gpu_runtime, web_runtime):
-    from platform_cpu_runtime import RuntimeRefused
+def catalog_detail(store, principal, service_id, *, gpu_enabled, gpu_runtime):
+    from platform_sandbox import RuntimeRefused
 
     if not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id):
         return {"ok": False, "code": "not_found"}
     with closing(store.connect()) as db:
         row = db.execute("SELECT id, owner_uid, spec FROM services WHERE id=? AND status='approved' AND deleted_at IS NULL",
                          (service_id,)).fetchone()
-        if not row:
+        if not row or not json.loads(row["spec"])["gpu"]:
             return {"ok": False, "code": "not_found"}
         item = catalog_item(row)
-        active = None
-        gpu_attested = False
-        if item["gpu"]:
-            active = db.execute("""SELECT status FROM leases WHERE service_id=?
-                AND status IN ('starting','ready','draining','stopping','blocked','recovery_required')""", (service_id,)).fetchone()
-            gpu_attested = db.execute("""SELECT 1 FROM gpu_compatibility_checks WHERE revision_id=(
-                SELECT max(id) FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?)""",
-                (service_id, row["spec"])).fetchone() is not None
+        active = db.execute("""SELECT status FROM leases WHERE service_id=?
+            AND status IN ('starting','ready','draining','stopping','blocked','recovery_required')""", (service_id,)).fetchone()
+        gpu_attested = db.execute("""SELECT 1 FROM gpu_compatibility_checks WHERE revision_id=(
+            SELECT max(id) FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?)""",
+            (service_id, row["spec"])).fetchone() is not None
     item["can_manage"] = row["owner_uid"] == principal.uid or role(principal, store.policy) == "admin"
     item["lease_status"] = active["status"] if active else None
     gpu_available = gpu_enabled and (item["mode"] == "job" or service_id in getattr(gpu_runtime, "web_services", ()))
     item["can_request_gpu"] = gpu_attested and item["can_manage"] and gpu_available
-    item["cpu_available"] = cpu_available
     if item["mode"] == "service":
-        runtime = web_runtime
-        if item["gpu"]:
-            runtime = gpu_runtime if gpu_available else None
         item["access"] = "unavailable"
-        if runtime is not None:
-            route = runtime.web_route if item["gpu"] else runtime.route
+        if gpu_available and gpu_runtime is not None:
             try:
-                route(principal, service_id)
+                gpu_runtime.web_route(principal, service_id)
                 item["access"] = "ready"
             except PermissionError:
-                item["access"] = "lease_required" if item["gpu"] else "not_ready"
+                item["access"] = "lease_required"
             except (OSError, ValueError, RuntimeRefused):
                 item["access"] = "unverified"
     return {"ok": True, "service": item}
@@ -85,7 +79,7 @@ def admin_audit(store, principal):
     return {"ok": True, "items": [dict(row) for row in rows]}
 
 
-def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, web_runtime=None, web_stopped=None):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, legacy_stopped=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
@@ -99,25 +93,13 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         authorize(principal, data["id"])
         return {"ok": True}
     if action == "platform-web-route" and set(data) == {"id"}:
-        if isinstance(data["id"], str) and getattr(gpu_runtime, "web_route", None) and data["id"] in getattr(gpu_runtime, "web_services", ()):
-            if not gpu_enabled:
-                raise PermissionError("GPU 사용권 실행기가 비활성화되어 있습니다.")
-            return {"ok": True, "upstream": gpu_runtime.web_route(principal, data["id"])}
-        if web_runtime is None:
-            raise PermissionError("웹 서비스 게이트웨이가 비활성화되어 있습니다.")
-        return {"ok": True, "upstream": web_runtime.route(principal, data["id"])}
-    if action == "platform-web-replace" and set(data) == {"id", "revision"}:
-        if web_runtime is None:
-            return {"ok": False, "message": "회원 웹 서비스 실행이 비활성화되어 있습니다."}
-        web_runtime.submit(principal, data["id"], "replace", revision=data["revision"])
-        return {"ok": True}
-    if action in ("platform-web-status", "platform-web-logs", "platform-web-start", "platform-web-stop") and set(data) == {"id"}:
-        if web_runtime is None:
-            return {"ok": False, "message": "회원 웹 서비스 실행이 비활성화되어 있습니다."}
-        if action in ("platform-web-status", "platform-web-logs"):
-            return {"ok": True, **web_runtime.query(principal, data["id"], logs=action == "platform-web-logs")}
-        web_runtime.submit(principal, data["id"], action.removeprefix("platform-web-"))
-        return {"ok": True}
+        # Only member GPU web services exist, and only the lease owner reaches them.
+        if (not isinstance(data["id"], str) or not getattr(gpu_runtime, "web_route", None)
+                or data["id"] not in getattr(gpu_runtime, "web_services", ())):
+            raise PermissionError("웹 서비스 접근 권한을 확인할 수 없습니다.")
+        if not gpu_enabled:
+            raise PermissionError("GPU 사용권 실행기가 비활성화되어 있습니다.")
+        return {"ok": True, "upstream": gpu_runtime.web_route(principal, data["id"])}
     if isinstance(action, str) and action.startswith("platform-image-download-"):
         from platform_image_download import ImageDownloads
         downloads = ImageDownloads(store)
@@ -166,7 +148,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                                  WHERE owner_uid=? AND category='test' ORDER BY id DESC LIMIT 1""", (principal.uid,)).fetchone()
             notices = db.execute("""SELECT o.event, o.object_id, o.created_at, o.delivered_at, o.last_error, r.threshold
                                     FROM discord_outbox o LEFT JOIN discord_lease_reminders r ON r.outbox_id=o.id
-                                    WHERE o.owner_uid=? AND o.category IN ('cpu','lease','service')
+                                    WHERE o.owner_uid=? AND o.category IN ('lease','service')
                                     ORDER BY o.id DESC LIMIT 10""", (principal.uid,)).fetchall()
         test_status = {"requested_at": test["created_at"], "status": delivery_status(test)} if test else None
         notifications = [{"title": notice_text(item["event"], item["threshold"]), "object_id": item["object_id"],
@@ -197,7 +179,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         return {"ok": True}
     if action == "platform-local-images" and data == {}:
         if not store.policy["images"]["allow_local"]:
-            raise PreviewUnavailable("로컬 이미지 등록이 비활성화되어 있습니다.")
+            raise FeatureDisabled("로컬 이미지 등록이 비활성화되어 있습니다.")
         return {"ok": True, **image_lister()}
     if action == "platform-registration-image" and set(data) == {"image"}:
         inspection = inspect_registration_image(data["image"], store.policy, inspector)
@@ -221,8 +203,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             status, usage = "unavailable", None
         return {"ok": True, "name": json.loads(row["spec"])["name"], "status": status, "usage": usage}
     if action == "platform-catalog" and set(data) == {"id"}:
-        return catalog_detail(store, principal, data["id"], cpu_available=cpu_enabled and cpu_runtime is not None,
-                              gpu_enabled=gpu_enabled, gpu_runtime=gpu_runtime, web_runtime=web_runtime)
+        return catalog_detail(store, principal, data["id"], gpu_enabled=gpu_enabled, gpu_runtime=gpu_runtime)
     if action == "platform-catalog" and data == {}:
         # Approved service descriptions are visible to members; private specs,
         # environment variables, images, revisions and job details are not.
@@ -231,10 +212,12 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         items = []
         for row in rows[:500]:
             item = catalog_item(row)
+            if not item["gpu"]:
+                continue  # Registrations from the retired CPU feature are not offered.
             if len(json.dumps(items + [item], ensure_ascii=False).encode()) > 150000:
                 break
             items.append(item)
-        return {"ok": True, "services": items, "truncated": len(rows) > len(items)}
+        return {"ok": True, "services": items, "truncated": len(rows) > 500}
     if action == "platform-admin-audit" and data == {}:
         return admin_audit(store, principal)
     if action == "platform-list" and data == {}:
@@ -247,10 +230,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             else:
                 rows = db.execute("SELECT * FROM services WHERE owner_uid=? AND deleted_at IS NULL ORDER BY created_at DESC, id LIMIT 501", (principal.uid,)).fetchall()
             for row in rows:
-                revisions = db.execute("""SELECT id, spec, status, requested_by, created_at, decided_at, decided_by, cpu_verified_by, cpu_verified_at, cpu_verified_note
+                revisions = db.execute("""SELECT id, spec, status, requested_by, created_at, decided_at, decided_by
                                           FROM service_revisions WHERE service_id=? ORDER BY id DESC LIMIT 5""", (row["id"],)).fetchall()
-                current = db.execute("""SELECT r.id, r.cpu_verified_at, r.cpu_verified_by, r.cpu_verified_note,
-                                               c.checked_by AS gpu_checked_by, c.checked_at AS gpu_checked_at,
+                current = db.execute("""SELECT r.id, c.checked_by AS gpu_checked_by, c.checked_at AS gpu_checked_at,
                                                c.cpu_evidence AS gpu_cpu_evidence, c.gpu_evidence
                                         FROM service_revisions r LEFT JOIN gpu_compatibility_checks c ON c.revision_id=r.id
                                         WHERE r.service_id=? AND r.status='approved' AND r.spec=? ORDER BY r.id DESC LIMIT 1""", (row["id"], row["spec"])).fetchone()
@@ -266,8 +248,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                                if rev["status"] == "pending" else {})
                     history.append({"id": rev["id"], "image": revision_spec["image"], "status": rev["status"], "changes": changes,
                                     "requested_by": rev["requested_by"], "created_at": rev["created_at"],
-                                    "decided_at": rev["decided_at"], "decided_by": rev["decided_by"],
-                                    "cpu_verified_by": rev["cpu_verified_by"], "cpu_verified_at": rev["cpu_verified_at"], "cpu_verified_note": rev["cpu_verified_note"]})
+                                    "decided_at": rev["decided_at"], "decided_by": rev["decided_by"]})
                 item = {"id": row["id"], "owner_uid": row["owner_uid"], "status": row["status"],
                         "created_at": row["created_at"], "spec": current_spec,
                         "current_revision": dict(current) if current else None, "pending_deletion": dict(deletion) if deletion else None,
@@ -280,10 +261,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                 services = candidate
             deletion_history = [dict(item) for item in db.execute("""SELECT id, service_id, requested_by, requested_at, reason, status, decided_by, decided_at
                                       FROM service_deletion_requests ORDER BY id DESC LIMIT 40""")] if actor == "admin" else []
-        result = {"ok": True, "role": actor, "services": services, "truncated": truncated, "deletion_history": deletion_history,
-                  "cpu_runs": CpuJobs(store).history(principal), "cpu_available": cpu_enabled and cpu_runtime is not None}
+        result = {"ok": True, "role": actor, "services": services, "truncated": truncated, "deletion_history": deletion_history}
         if actor == "admin":
-            result["resource_policy"] = {key: store.policy[key] for key in ("resources", "cpu_jobs", "gpu_jobs", "leases")}
+            result["resource_policy"] = {key: store.policy[key] for key in ("resources", "gpu_jobs", "leases")}
             result["gpu_available"] = gpu_enabled and gpu_runtime is not None
         return result
     if action == "platform-delete-request" and set(data) == {"id", "reason"}:
@@ -292,53 +272,11 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         store.cancel_service_deletion(principal, data["request_id"])
         return {"ok": True}
     if action == "platform-delete-decide" and set(data) == {"request_id", "approved"}:
-        store.decide_service_deletion(principal, data["request_id"], data["approved"], verify_web_stopped=web_stopped)
-        return {"ok": True}
-    if action == "platform-cpu-attest" and set(data) == {"revision", "evidence"}:
-        store.attest_cpu_compatibility(principal, data["revision"], data["evidence"])
+        store.decide_service_deletion(principal, data["request_id"], data["approved"], verify_legacy_stopped=legacy_stopped)
         return {"ok": True}
     if action == "platform-gpu-attest" and set(data) == {"revision", "cpu_evidence", "gpu_evidence"}:
         store.attest_gpu_compatibility(principal, data["revision"], data["cpu_evidence"], data["gpu_evidence"])
         return {"ok": True}
-    if action == "platform-cpu-history":
-        return {"ok": True, **CpuJobs(store).search_history(principal, data)}
-    if action == "platform-cpu-submit" and set(data) == {"id", "request_key"}:
-        if not cpu_enabled or cpu_runtime is None:
-            raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")
-        return {"ok": True, "run_id": CpuJobs(store).submit(principal, data["id"], data["request_key"])}
-    if action == "platform-cpu-cancel" and set(data) == {"run_id"}:
-        if type(data["run_id"]) is not int or data["run_id"] < 1:
-            raise ValueError("작업 번호를 확인하세요.")
-        CpuJobs(store).cancel(principal, data["run_id"])
-        return {"ok": True}
-    if action == "platform-cpu-retry" and set(data) == {"run_id"}:
-        if not cpu_enabled or cpu_runtime is None:
-            raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")
-        CpuJobs(store).retry(principal, data["run_id"])
-        return {"ok": True}
-    if action == "platform-cpu-cleanup" and set(data) == {"run_id", "confirmed"} and data["confirmed"] is True:
-        try:
-            CpuJobs(store).cleanup(principal, data["run_id"], cpu_runtime)
-        except RecoveryUnavailable as exc:
-            raise PreviewUnavailable(str(exc)) from exc
-        return {"ok": True}
-    if action == "platform-cpu-recover" and set(data) == {"run_id"}:
-        if role(principal, store.policy) != "admin":
-            raise PermissionError("운영진 권한이 필요합니다.")
-        if not cpu_enabled or cpu_runtime is None:
-            raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")
-        try:
-            exit_code = CpuJobs(store).recover_exited(principal, data["run_id"], cpu_runtime)
-        except BlockingIOError as exc:
-            raise PreviewUnavailable("CPU 작업 상태 확인 중입니다. 잠시 후 다시 시도하세요.") from exc
-        except RecoveryUnavailable as exc:
-            raise PreviewUnavailable(str(exc)) from exc
-        return {"ok": True, "exit_code": exit_code}
-    if action == "platform-cpu-logs" and set(data) == {"run_id"}:
-        run = CpuJobs(store).owned_run(principal, data["run_id"])
-        if cpu_runtime is None or not run["container_id"]:
-            raise PreviewUnavailable("확인할 수 있는 작업 로그가 없습니다.")
-        return {"ok": True, "run_id": run["id"], "logs": cpu_runtime.logs(run)}
     if action == "platform-register" and set(data) == {"spec"}:
         try:
             spec = store.register(principal, data["spec"])
@@ -348,29 +286,6 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-decide" and set(data) == {"id", "approved"}:
         store.decide(principal, data["id"], data["approved"])
         return {"ok": True}
-    if action in {"platform-preview-cpu", "platform-preview-web"} and set(data) == {"revision"}:
-        revision = data["revision"]
-        if type(revision) is not int or revision < 1:
-            raise ValueError("올바른 이미지 이력을 선택하세요.")
-        with closing(store.connect()) as db:
-            row = db.execute("""SELECT r.spec AS revision_spec, r.status AS revision_status, s.id, s.spec AS service_spec,
-                                s.status AS service_status, s.owner_uid, s.deleted_at FROM service_revisions r
-                                JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision,)).fetchone()
-        if not row or (row["owner_uid"] != principal.uid and role(principal, store.policy) != "admin"):
-            raise PermissionError("서비스를 확인할 권한이 없습니다.")
-        spec = validate_spec(json.loads(row["revision_spec"]), store.policy)
-        if (row["deleted_at"] is not None or row["revision_status"] != "approved" or row["service_status"] != "approved"
-                or spec != json.loads(row["service_spec"])):
-            raise PreviewUnavailable("현재 승인된 이미지 버전만 미리볼 수 있습니다.")
-        if spec["gpu"] or spec["mode"] != ("job" if action == "platform-preview-cpu" else "service"):
-            raise PreviewUnavailable("요청한 CPU 실행 방식이 아닙니다.")
-        preview = (preview_cpu_job if action == "platform-preview-cpu" else preview_cpu_web)(spec, store.policy, inspector(spec["image"]))
-        # The current approval may have changed during the Docker metadata read.
-        with closing(store.connect()) as db:
-            current = db.execute("SELECT status, spec, deleted_at FROM services WHERE id=?", (row["id"],)).fetchone()
-        if not current or current["deleted_at"] is not None or current["status"] != "approved" or json.loads(current["spec"]) != spec:
-            raise PreviewUnavailable("검사 중 승인된 설정이 변경되었습니다. 다시 시도하세요.")
-        return {"ok": True, "revision": revision, "preview": preview}
     if action == "platform-inspect-image" and set(data) == {"revision"}:
         revision = data["revision"]
         if type(revision) is not int or revision < 1:
@@ -398,7 +313,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
 class Dispatcher:
     """Validate each proxy assertion before opening the protected state database."""
 
-    def __init__(self, path, policy, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, web_stopped=None):
+    def __init__(self, path, policy, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, discord_oauth=None, gpu_enabled=False, legacy_stopped=None):
         import threading
         from platform_state import validate_policy
         self.path = path
@@ -409,14 +324,9 @@ class Dispatcher:
         self.discord_oauth = discord_oauth
         self.gpu_enabled = gpu_enabled
         self.gpu_runtime = None
-        self.cpu_runtime = cpu_runtime
-        self.cpu_enabled = cpu_enabled
         self._store = None
         self._lock = threading.Lock()
-        self._cpu_thread = None
-        self._cpu_stop = threading.Event()
-        self.web_runtime = None
-        self.web_stopped = web_stopped
+        self.legacy_stopped = legacy_stopped
         self.image_worker = None
         self._image_thread = None
         self._gpu_thread = None
@@ -458,43 +368,6 @@ class Dispatcher:
             raise ControlRefused("GPU 사용권 상태를 확인할 수 없습니다.") from exc
         if active:
             raise ControlRefused("GPU 사용권이 활성 상태이거나 복구 대기 중입니다. 사용권을 먼저 확인하세요.")
-
-    def start_cpu_worker(self):
-        """Enable only after explicit policy and trusted identity configuration."""
-        import logging
-        import os
-        import threading
-        from platform_cpu_jobs import CpuJobs, CpuScheduler
-        from platform_cpu_runtime import CpuDockerRuntime
-        from platform_member_storage import configured_member_storage
-        from platform_identity_lookup import AuthentikMembership, read_api_token
-        if not self.policy["cpu_jobs"]["enabled"]:
-            return False
-        try:
-            identity = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
-            storage = configured_member_storage(self.policy)
-            runtime = CpuDockerRuntime(self.policy, identity, storage=storage) if storage is not None else CpuDockerRuntime(self.policy, identity)
-            scheduler = CpuScheduler(CpuJobs(self._get_store()), runtime)
-            scheduler.recover_after_restart()
-        except Exception as error:
-            logging.getLogger("gnuvil.controller").error("CPU worker unavailable: %s", type(error).__name__)
-            return False
-        self.cpu_runtime, self.cpu_enabled = runtime, True
-        def loop():
-            try:
-                while not self._cpu_stop.is_set():
-                    try:
-                        scheduler.tick()
-                    except BlockingIOError:
-                        # An administrator may be inspecting an exit under the same lock.
-                        pass
-                    self._cpu_stop.wait(self.policy["cpu_jobs"]["poll_seconds"])
-            except Exception as error:
-                self.cpu_enabled = False
-                logging.getLogger("gnuvil.controller").error("CPU worker stopped: %s", type(error).__name__)
-        self._cpu_thread = threading.Thread(target=loop, name="cpu-job-worker", daemon=True)
-        self._cpu_thread.start()
-        return True
 
     def start_gpu_worker(self, gpu, gpu_policy, *, project=None, compose=None):
         """Start only with explicit policy, live membership and shared GPU lock."""
@@ -554,23 +427,6 @@ class Dispatcher:
         self._gpu_thread.start()
         return True
 
-    def configure_web_runtime(self):
-        import logging
-        import os
-        from platform_identity_lookup import AuthentikMembership, read_api_token
-        from platform_web_runtime import WebRuntime
-        if os.environ.get("PLATFORM_MEMBER_WEB") != "1":
-            return
-        try:
-            membership = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
-            from platform_member_storage import configured_member_storage
-            storage = configured_member_storage(self.policy)
-            runtime = WebRuntime(self._get_store(), membership, storage=storage)
-            runtime.recover_after_restart()
-            self.web_runtime = runtime
-        except Exception as error:
-            logging.getLogger("gnuvil.controller").error("Member web runtime unavailable: %s", type(error).__name__)
-
     def start_image_worker(self):
         import logging
         import os
@@ -609,21 +465,20 @@ class Dispatcher:
         return True
 
     def dispatch(self, request):
-        from platform_cpu_runtime import RuntimeRefused
+        from platform_sandbox import RuntimeRefused
         try:
             if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
                 raise ValueError("Invalid request")
             authenticate(request["identity"], self.secret, self.policy)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
-                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime, image_worker=self.image_worker, web_runtime=self.web_runtime, web_stopped=self.web_stopped)
+                          discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime,
+                          image_worker=self.image_worker, legacy_stopped=self.legacy_stopped)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
-        except PreviewUnavailable as error:
-            return {"ok": False, "code": "preview_unavailable", "message": str(error)}
+        except FeatureDisabled as error:
+            return {"ok": False, "code": "disabled", "message": str(error)}
         except DeletionBlocked as error:
-            return {"ok": False, "code": "blocked", "message": str(error)}
-        except RetryUnavailable as error:
             return {"ok": False, "code": "blocked", "message": str(error)}
         except ImageMismatch as error:
             return {"ok": False, "code": "image_mismatch", "message": str(error)}

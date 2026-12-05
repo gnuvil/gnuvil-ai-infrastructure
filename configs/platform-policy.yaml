@@ -19,16 +19,6 @@ execution_preview:
   tmpfs_mib: 64
   log_max_mib: 10
   log_max_files: 3
-cpu_jobs:
-  enabled: false
-  min_free_memory_mib: 4096
-  min_free_disk_mib: 10240
-  max_retained_containers: 20
-  poll_seconds: 5
-  max_active: 1
-  max_total_memory_mib: 8192
-  max_queued_per_member: 2
-  max_runtime_seconds: 86400
 gpu_jobs:
   enabled: false
   min_free_memory_mib: 4096

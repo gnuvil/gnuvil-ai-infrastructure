@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import ipaddress
 
-from platform_cpu_runtime import RuntimeRefused
+from platform_sandbox import RuntimeRefused
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
 from service_config import service_spec
