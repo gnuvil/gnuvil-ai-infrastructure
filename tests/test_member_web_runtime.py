@@ -21,7 +21,7 @@ class MemberWebRuntimeTests(unittest.TestCase):
         obj = container()
         obj["Config"]["Labels"] = {LABEL: spec["id"], REVISION: "1", "com.docker.compose.project": project}
         obj["HostConfig"]["NetworkMode"] = network
-        obj["NetworkSettings"] = {"Networks": {network: {"NetworkID": "private-id"}}}
+        obj["NetworkSettings"] = {"Networks": {network: {"NetworkID": "private-id", "IPAddress": "172.20.0.2"}}}
         created = False
         calls = []
 
@@ -40,7 +40,8 @@ class MemberWebRuntimeTests(unittest.TestCase):
                 return json.dumps(obj)
             if args[0] == "network":
                 return json.dumps({"Id": "private-id", "Internal": True, "Driver": "bridge",
-                                   "Labels": {"com.docker.compose.project": project}})
+                                   "Labels": {"com.docker.compose.project": project},
+                                   "IPAM": {"Config": [{"Subnet": "172.20.0.0/24", "Gateway": "172.20.0.1"}]}})
             if args[0] == "start":
                 obj["State"]["Status"] = "running"
                 return CONTAINER_ID
@@ -59,6 +60,11 @@ class MemberWebRuntimeTests(unittest.TestCase):
                 runtime.query(OTHER, spec["id"])
             runtime._start(spec, 1)
             self.assertEqual(runtime.query(MEMBER, spec["id"])["status"], "running")
+            self.assertEqual(runtime.route(OTHER, spec["id"]), f"172.20.0.2:{spec['port']}")
+            obj["Config"]["Labels"][REVISION] = "99"
+            with self.assertRaises(PermissionError):
+                runtime.route(OTHER, spec["id"])
+            obj["Config"]["Labels"][REVISION] = "1"
             runtime._stop(spec)
             self.assertEqual(calls[-1], ("kill", "--signal=TERM", "--", CONTAINER_ID))
             obj["State"]["Status"] = "exited"

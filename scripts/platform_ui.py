@@ -1,12 +1,14 @@
 """Registration and opt-in CPU job portal routes."""
 
+import hmac
 import os
+import re
 from pathlib import Path
 import secrets
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from platform_auth import authenticate
@@ -19,6 +21,10 @@ if not POLICY_PATH.exists():
 POLICY = validate_policy(load_yaml(POLICY_PATH))
 SECRET = os.environ.get("PLATFORM_IDENTITY_TOKEN", "")
 COOKIE = "gnuvil_csrf"
+MEMBER_ROUTE_TOKEN = os.environ.get("PORTAL_MEMBER_ROUTE_TOKEN", "")
+MEMBER_DOMAIN = os.environ.get("PORTAL_MEMBER_DOMAIN", "")
+if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", MEMBER_DOMAIN) or len(MEMBER_DOMAIN) > 200:
+    MEMBER_DOMAIN = ""
 
 
 def nav_state(request):
@@ -589,10 +595,27 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, message=result.get("message", "실행 구성을 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, preview=result["preview"])
 
+    @app.get("/internal/member-web-route", include_in_schema=False)
+    async def member_web_route(request: Request):
+        tokens = request.headers.getlist("x-member-route-token")
+        if len(MEMBER_ROUTE_TOKEN) < 32 or len(tokens) != 1 or not hmac.compare_digest(tokens[0].encode(), MEMBER_ROUTE_TOKEN.encode()):
+            return Response(status_code=403)
+        ids = request.headers.getlist("x-member-service")
+        if len(ids) != 1 or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", ids[0]):
+            return Response(status_code=403)
+        try:
+            result = await call(request, "platform-web-route", {"id": ids[0]})
+        except (PermissionError, OSError, TimeoutError, ValueError):
+            return Response(status_code=403)
+        upstream = result.get("upstream")
+        if not result.get("ok") or not isinstance(upstream, str) or not re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}", upstream):
+            return Response(status_code=403)
+        return Response(status_code=204, headers={"X-Gnuvil-Upstream": upstream, "Cache-Control": "no-store"})
+
     def web_page(request, service_id, result, *, logs=None, status=200):
         csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
         response = templates.TemplateResponse(request=request, name="member_web.html",
-            context={"service_id": service_id, "result": result, "logs": logs, "csrf": csrf}, status_code=status)
+            context={"service_id": service_id, "result": result, "logs": logs, "csrf": csrf, "member_domain": MEMBER_DOMAIN}, status_code=status)
         response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"),
                             samesite="none" if embed_origins else "strict", path="/")
         if embed_origins:

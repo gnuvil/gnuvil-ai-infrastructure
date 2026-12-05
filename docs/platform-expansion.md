@@ -128,3 +128,13 @@ Docker 데이터 디렉터리와 기본 containerd 데이터 디렉터리가 있
 운영자가 준비한 전용 파일 시스템을 `/srv/ai-data/member-services/<서비스 ID>`에 마운트하고, 그 아래에 컨테이너 실행 UID와 GID가 소유하는 모드 `0700`의 `data` 디렉터리를 둔다. 마운트에는 `rw,nosuid,nodev,noexec`가 필요하다. 저장소 목록은 root 전용 모드 `0600`의 `/etc/gnuvil-ai/member-storage.yaml`에 서비스 ID와 최대 MiB의 매핑으로 기록한다. 예를 들어 `member-app: 1024`는 해당 서비스에 최대 1 GiB를 허용한다. 운영자가 사용을 요청하면 컨트롤러 환경에 `PLATFORM_MEMBER_STORAGE=1`을 설정한다.
 
 컨트롤러는 서비스마다 고유한 파일 시스템과 소유권, 실제 용량을 확인하고 그 서비스만 `/data`에 마운트한다. 정책에 없는 서비스는 기존 임시 파일 구성으로 실행된다. 디스크나 파일 시스템 생성은 Proxmox와 호스트 운영 범위이며, 이 코드는 실제 저장소를 자동 생성하거나 삭제하지 않는다. 기존 컨테이너에 저장소 정책을 적용하려면 운영자가 컨테이너를 교체해야 한다. 실제 파일 시스템의 용량 제한과 Docker 바인드 마운트 확인은 운영 통합에서 검증한다.
+
+### 회원 웹 서비스 접속 게이트웨이
+
+회원 앱은 포털 및 Authentik과 다른 등록 가능 도메인에 둔다. 지정한 도메인의 와일드카드 DNS·TLS와 NPM Proxy Host를 설정하면 새 서비스마다 별도의 NPM 호스트를 등록할 필요 없이 `https://member-<서비스 ID>.<회원 앱 도메인>`을 사용할 수 있다. 포털의 `PORTAL_MEMBER_DOMAIN`과 호스트 Nginx의 server_name을 같은 도메인으로 맞춘다.
+
+`services/member-gateway/nginx.conf.example`은 AI VM 호스트에서 실행하는 별도 Nginx 구성이다. `http_auth_request_module`이 포함된 nginx가 필요하다. NPM이 원격이면 AI VM의 내부 IP에 바인딩하고, 방화벽 및 Nginx allow 규칙에서 NPM 통신 주소만 허용한다. NPM에는 실제 요청 Host, 스트리밍과 WebSocket을 전달하도록 구성한다. 모든 회원 서비스 경로에 Authentik forward auth를 적용하고 `X-Authentik-Uid`, `X-Authentik-Groups`, `X-Platform-Identity-Token`을 클라이언트 입력과 관계없이 인증 결과와 신뢰 설정으로 덮어쓴다. TLS는 NPM에서 종료한다.
+
+포털 환경의 `PORTAL_MEMBER_ROUTE_TOKEN`에는 별도의 32자 이상 무작위 토큰을 설정한다. 호스트의 root 전용 Nginx include에는 같은 값의 `proxy_set_header X-Member-Route-Token …;`과 기존 포털의 `proxy_set_header X-Portal-Token …;`을 넣는다. 게이트웨이는 이 헤더와 Authentik 신원으로 로컬 포털에 조회한다. 컨트롤러는 현재 승인 버전·실행 상태·내부 네트워크가 확인된 대상만 반환한다. 앱에는 신원 헤더, 쿠키, Authorization을 전달하지 않고 `Set-Cookie`도 차단하므로 앱 자체의 쿠키 로그인은 이 구성에서 사용할 수 없다. WebSocket은 연결 시 승인되며 열린 연결의 권한 변경은 실시간으로 반영되지 않는다.
+
+실제 NPM, Authentik과 Docker를 연결하는 검증은 운영 환경에서 별도로 진행한다. 설정 적용 전 호스트에서 운영자 권한으로 `nginx -t -c /etc/gnuvil-ai/member-gateway.conf`를 확인한다.

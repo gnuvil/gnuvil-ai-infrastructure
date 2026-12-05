@@ -36,6 +36,24 @@ class PlatformWebTests(unittest.TestCase):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
 
+    def test_gateway_requires_both_proxy_secret_and_member_assertion(self):
+        from unittest.mock import Mock
+        runtime = Mock()
+        runtime.route.return_value = "172.20.0.2:7860"
+        self.dispatcher.web_runtime = runtime
+        path = "/internal/member-web-route"
+        request = {**self.headers, "X-Member-Service": "member-app"}
+        with patch.object(platform_ui, "MEMBER_ROUTE_TOKEN", "g" * 48):
+            self.assertEqual(self.client.get(path, headers=request).status_code, 403)
+            runtime.route.assert_not_called()
+            request["X-Member-Route-Token"] = "g" * 48
+            self.assertEqual(self.client.get(path, headers={**request, "X-Authentik-Groups": "other"}).status_code, 403)
+            runtime.route.assert_not_called()
+            reply = self.client.get(path, headers=request)
+            self.assertEqual(reply.status_code, 204)
+            self.assertEqual(reply.headers["X-Gnuvil-Upstream"], "172.20.0.2:7860")
+            runtime.route.assert_called_once()
+
     def test_local_image_selection_and_registration(self):
         image = 'sha256:' + 'f' * 64
         self.dispatcher.image_lister = lambda: {'ids': [image], 'truncated': False}

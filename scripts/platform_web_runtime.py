@@ -1,6 +1,7 @@
 """Run approved CPU web services on private per-service Docker networks."""
 from contextlib import closing
 from copy import deepcopy
+import ipaddress
 import json
 import logging
 from pathlib import Path
@@ -58,6 +59,45 @@ class WebRuntime(CpuDockerRuntime):
             raise RuntimeRefused("service container identity mismatch")
         return obj
 
+    def route(self, principal, service_id):
+        role(principal, self.policy)
+        if not isinstance(service_id, str) or not SERVICE_ID.fullmatch(service_id):
+            raise PermissionError("서비스 주소를 찾을 수 없습니다.")
+        with closing(self.store.connect()) as db:
+            row = db.execute("""SELECT s.spec, r.id AS revision FROM services s JOIN service_revisions r ON r.id=(
+                SELECT max(id) FROM service_revisions WHERE service_id=s.id AND status='approved' AND spec=s.spec)
+                WHERE s.id=? AND s.status='approved' AND s.deleted_at IS NULL AND r.cpu_verified_at IS NOT NULL""",
+                (service_id,)).fetchone()
+        if not row:
+            raise PermissionError("서비스 주소를 찾을 수 없습니다.")
+        spec = validate_spec(json.loads(row["spec"]), self.policy)
+        if spec["gpu"] or spec["mode"] != "service":
+            raise PermissionError("서비스 주소를 찾을 수 없습니다.")
+        obj = self._container(spec)
+        if not obj or obj["State"]["Status"] != "running" or obj["Config"]["Labels"].get(REVISION) != str(row["revision"]):
+            raise PermissionError("승인된 서비스가 실행 중이 아닙니다.")
+        network, net = self._private_network(obj, "gnuvil-member-" + service_id)
+        address = ipaddress.IPv4Address(obj["NetworkSettings"]["Networks"][network]["IPAddress"])
+        for entry in net["IPAM"]["Config"]:
+            subnet = ipaddress.ip_network(entry["Subnet"])
+            if (subnet.version == 4 and address.is_private and not address.is_loopback and address in subnet
+                    and str(address) != entry.get("Gateway") and address not in (subnet.network_address, subnet.broadcast_address)):
+                return f"{address}:{spec['port']}"
+        raise RuntimeRefused("private container address not verified")
+
+    def _private_network(self, obj, project):
+        network = project + "_isolated"
+        networks = obj["NetworkSettings"]["Networks"]
+        net = json.loads(self.command(("network", "inspect", "--format={{json .}}", "--", network), timeout=2))
+        if (set(networks) != {network} or not net.get("Id") or networks[network].get("NetworkID") not in ("", net["Id"])
+                or obj["HostConfig"]["NetworkMode"] != network
+                or net.get("Internal") is not True or net.get("Driver") != "bridge"
+                or (net.get("Labels") or {}).get("com.docker.compose.project") != project):
+            raise RuntimeRefused("private service network not verified")
+        if obj["State"]["Status"] == "running" and networks[network].get("NetworkID") != net["Id"]:
+            raise RuntimeRefused("running service network ID mismatch")
+        return network, net
+
     def query(self, principal, service_id, *, logs=False):
         _, spec = self._service(principal, service_id)
         if not logs and self.operation == service_id:
@@ -114,7 +154,6 @@ class WebRuntime(CpuDockerRuntime):
         compose = yaml.safe_load(preview["compose"])
         compose.pop("x-gnuvil-preview-only")
         project = compose["name"]
-        network = project + "_isolated"
         service = compose["services"][spec["id"]]
         service.update(runtime="runc", labels={LABEL: spec["id"], REVISION: str(revision)})
         service["security_opt"].append("seccomp=builtin")
@@ -138,13 +177,7 @@ class WebRuntime(CpuDockerRuntime):
             obj = self._container(spec)
         if not obj or obj["Config"]["Labels"].get(REVISION) != str(revision):
             raise RuntimeRefused("service revision not identified")
-        networks = obj["NetworkSettings"]["Networks"]
-        net = json.loads(self.command(("network", "inspect", "--format={{json .}}", "--", network), timeout=3))
-        if (set(networks) != {network} or not net.get("Id") or networks[network].get("NetworkID") not in ("", net["Id"])
-                or obj["HostConfig"]["NetworkMode"] != network
-                or net.get("Internal") is not True or net.get("Driver") != "bridge"
-                or (net.get("Labels") or {}).get("com.docker.compose.project") != project):
-            raise RuntimeRefused("private service network not verified")
+        self._private_network(obj, project)
         normalized = deepcopy(obj)
         normalized["Config"]["Labels"][CPU_LABEL] = str(revision)
         normalized["HostConfig"]["NetworkMode"] = "none"

@@ -20,6 +20,10 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-web-route" and set(data) == {"id"}:
+        if web_runtime is None:
+            raise PermissionError("웹 서비스 게이트웨이가 비활성화되어 있습니다.")
+        return {"ok": True, "upstream": web_runtime.route(principal, data["id"])}
     if action in ("platform-web-status", "platform-web-logs", "platform-web-start", "platform-web-stop") and set(data) == {"id"}:
         if web_runtime is None:
             return {"ok": False, "message": "회원 웹 서비스 실행이 비활성화되어 있습니다."}
