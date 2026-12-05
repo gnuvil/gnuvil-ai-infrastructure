@@ -10,3 +10,7 @@
 !services/portal/static/**
 !scripts/
 !scripts/service_config.py
+
+!configs/
+configs/*
+!configs/platform-policy.yaml
