@@ -1,0 +1,6 @@
+{% macro lease_status(value) -%}
+  {{ {'starting':'시작 중','ready':'사용 중','draining':'작업 마무리 중','stopping':'반환 확인 중','blocked':'차단됨','recovery_required':'운영진 확인 필요'}.get(value, '확인 불가') }}
+{%- endmacro %}
+{% macro work_status(value) -%}
+  {{ {'starting':'시작 확인 중','running':'실행 중','busy':'작업 처리 중','idle':'서비스 유휴','completed':'정상 종료','failed':'오류 종료'}.get(value, '확인 불가') }}
+{%- endmacro %}

@@ -1,6 +1,8 @@
 """Registration and opt-in CPU job portal routes."""
 
+from datetime import datetime, timezone
 import hmac
+from math import ceil
 import os
 import re
 from pathlib import Path
@@ -239,6 +241,22 @@ def configure(app, controller_request, base, origin, embed_origins=()):
     @app.get("/platform/admin", response_class=HTMLResponse)
     async def platform_admin(request: Request):
         return await page(request, section="admin")
+
+    @app.get("/platform/queue-summary", response_class=HTMLResponse)
+    async def platform_queue_summary(request: Request):
+        try:
+            result = await call(request, "platform-gpu-queue", {})
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            result = {}
+        minutes = None
+        active = result.get("active")
+        if active and result.get("available") and active["status"] == "ready" and active.get("expires_at"):
+            expiry = datetime.fromisoformat(active["expires_at"])
+            minutes = max(0, ceil((expiry - datetime.now(timezone.utc)).total_seconds() / 60))
+        return templates.TemplateResponse(request=request, name="gpu_queue_summary.html",
+            context={"queue_summary": result, "minutes_remaining": minutes})
 
     @app.get("/platform/queue", response_class=HTMLResponse)
     async def platform_queue(request: Request):
