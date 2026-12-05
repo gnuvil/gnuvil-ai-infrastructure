@@ -114,6 +114,18 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(self.client.post('/platform/discord/unlink', headers=headers, data={}).status_code, 200)
         self.assertNotIn('sample-user', self.client.get('/platform/settings', headers=self.headers).text)
 
+    def test_invalid_discord_callback_redirects_without_secret_parameters(self):
+        callback = self.client.get("/platform/discord/callback", headers=self.headers,
+                                   params={"code": "fake-sensitive-code", "state": "fake-state"},
+                                   follow_redirects=False)
+        self.assertEqual(callback.status_code, 303)
+        self.assertEqual(callback.headers["location"], "/platform/settings?discord=restart")
+        self.assertEqual(callback.headers["cache-control"], "no-store")
+        self.assertEqual(callback.headers["referrer-policy"], "no-referrer")
+        self.assertNotIn("fake-sensitive-code", callback.text)
+        settings = self.client.get(callback.headers["location"], headers=self.headers)
+        self.assertIn("Discord 연결을 완료하지 못했습니다", settings.text)
+
     def test_member_registration_and_admin_approval(self):
         self.assertEqual(self.client.get("/platform", headers=self.headers).status_code, 200)
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],

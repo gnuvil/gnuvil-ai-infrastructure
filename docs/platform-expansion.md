@@ -156,3 +156,16 @@ GPU 작업 실행기가 활성화되면 대기열에서 ComfyUI와 Image AI Stud
 운영자가 적용을 요청하면 Ansible의 `member_gateway_enabled`를 켜고 `member_gateway_bind`, `member_gateway_npm_ip`, `member_gateway_domain`, `member_gateway_portal_host`를 설정한다. 내장 서비스도 연결하는 경우 `member_gateway_builtin_gpu`를 함께 켠다. 적용 전에 앞 절의 root 전용 인증 include 파일과 포털 설정을 준비한다. 이전에 설치된 게이트웨이는 `member_gateway_enabled: false`로 적용하면 중지된다.
 
 역할은 기존 Nginx 서비스가 있는 경우 이를 유지하고, 전용 `gnuvil-member-gateway.service`를 관리한다. 게이트웨이 설정은 변경 시 검사를 통과해야 저장되며 서비스를 시작하기 전에도 다시 검사한다. NPM Proxy Host, TLS와 방화벽 설정은 운영 환경에 맞게 별도로 연결한다.
+
+### NPM의 Discord 콜백 로그 보호
+
+포털 Proxy Host의 Advanced 서버 설정에서만 `services/portal/npm/discord-callback.conf.example`을 설치한 경로로 include한다. 기존 콜백 위치가 있으면 이 설정과 중복되지 않도록 통합한다. NPM의 포털용 접근 제한을 쓰는 경우 콜백 위치에도 같은 제한을 적용한다. [NPM Proxy Host 템플릿](https://github.com/NginxProxyManager/nginx-proxy-manager/blob/develop/backend/templates/proxy_host.conf)
+
+NPM 컨테이너가 읽는 보호된 디렉터리의 두 include는 운영 설정으로 준비한다.
+
+- `/data/nginx/custom/gnuvil-discord-portal-upstream.conf`에 정상 포털 경로와 동일한 고정 업스트림으로 가는 `proxy_pass`를 둔다. 포털 쪽에는 콜백 쿼리를 전달해야 하므로 `proxy_pass`의 업스트림 주소 뒤에 경로나 물음표를 붙이지 않는다. 이 include에서 기존 비밀값으로 `X-Portal-Token`과 `X-Platform-Identity-Token`을 덮어쓴다. 서비스가 HTTPS라면 기존 포털 연결과 같은 SNI 및 인증서 검증 설정도 적용한다.
+- `/data/nginx/custom/gnuvil-discord-authentik-upstream.conf`에는 현재 사용하는 Authentik outpost의 고정 `/outpost.goauthentik.io/auth/nginx` 주소로 가는 `proxy_pass`를 둔다. Authentik으로 전달하는 `X-Original-URL`은 예제에서 이미 쿼리 없는 콜백 주소로 설정한다. 콜백 실패 시 SSO 재인증 대상으로 전체 콜백 URL을 사용하는 대신 포털 설정으로 이동한다. [Authentik nginx 예제](https://docs.goauthentik.io/add-secure-apps/providers/proxy/server_nginx/)
+
+예제는 해당 위치와 인증 서브요청의 접근·오류 로그를 끈다. 정상 포털 경로의 로깅 설정은 그대로 유지한다. 앞단 CDN, 모니터링, 잘못된 요청이 위치 선택 전에 기록되는 로그는 이 설정의 적용 범위 밖이므로 별도로 확인한다. [Nginx 접근 로그](https://nginx.org/en/docs/http/ngx_http_log_module.html), [Nginx 오류 로그](https://nginx.org/en/docs/ngx_core_module.html#error_log)
+
+운영 검증은 NPM 호스트에서 운영자 권한으로 실행한다. 구성 적용 전에 NPM 컨테이너 안의 `nginx -t`로 검사한다. 적용한 뒤 실제 인증 코드 대신 고유한 테스트 문자열을 콜백의 `code` 값에 사용한다. 로그인 상태와 만료된 로그인 두 경우에서 리다이렉트 `Location`에 문자열이 들어가지 않는지 확인하고, NPM 접근·오류 로그, Docker 로그 및 외부 수집기에서 문자열을 검색한다. 검색 결과는 일치한 파일 이름만 출력하도록 한다. 실제 Discord 연결도 한 번 확인하되 실제 코드나 설정 덤프를 공유하지 않는다. 이 절차는 운영 환경에서 아직 실행하지 않았다.

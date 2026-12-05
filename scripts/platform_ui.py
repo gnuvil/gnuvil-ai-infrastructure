@@ -282,7 +282,10 @@ def configure(app, controller_request, base, origin, embed_origins=()):
 
     @app.get("/platform/settings", response_class=HTMLResponse)
     async def platform_settings(request: Request):
-        return await page(request, section="settings")
+        message = ""
+        if request.query_params.get("discord") == "restart":
+            message = "Discord 연결을 완료하지 못했습니다. 여기서 다시 시작하세요."
+        return await page(request, section="settings", message=message)
 
     @app.post("/platform/notification-settings", response_class=HTMLResponse)
     async def platform_notification_settings(request: Request):
@@ -345,11 +348,12 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             if not result.get("ok"):
                 raise ValueError("Discord connection failed")
         except (PermissionError, ValueError, OSError, TimeoutError):
-            response = HTMLResponse("Discord 연결을 완료하지 못했습니다. 사용자 설정에서 다시 시작하세요.", status_code=400)
+            response = RedirectResponse("/platform/settings?discord=restart", status_code=303)
         else:
             response = RedirectResponse("/platform/settings", status_code=303)
         response.delete_cookie("gnuvil_discord", path="/platform/discord/callback", secure=True, httponly=True, samesite="lax")
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.post("/platform/discord/unlink")
