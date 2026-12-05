@@ -143,13 +143,48 @@
     mode: "0644"
   notify: Reload and restart Gnuvil controller
 
-- name: Install the optional Discord notification unit without starting it
+- name: Install the optional Discord notification unit
   ansible.builtin.template:
     src: gnuvil-ai-discord-bot.service.j2
     dest: /etc/systemd/system/gnuvil-ai-discord-bot.service
     owner: root
     group: root
     mode: "0644"
+  notify: Restart Gnuvil Discord bot
+
+- name: Validate explicit Discord bot service management
+  ansible.builtin.assert:
+    that:
+      - platform_discord_bot_enabled is none or platform_discord_bot_enabled is boolean
+    fail_msg: "Set platform_discord_bot_enabled to true, false, or null."
+
+- name: Check the protected Discord bot token before enabling the service
+  ansible.builtin.stat:
+    path: /etc/gnuvil-ai/discord-bot-token
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: platform_discord_bot_token
+  when: platform_discord_bot_enabled is sameas true
+
+- name: Require a protected token file before enabling the Discord bot
+  ansible.builtin.assert:
+    that:
+      - platform_discord_bot_token.stat.isreg | default(false)
+      - platform_discord_bot_token.stat.uid | default(-1) == 0
+      - platform_discord_bot_token.stat.mode | default('') in ['0400', '0600']
+    fail_msg: "Create a root-owned Discord bot token file with mode 0400 or 0600."
+  when: platform_discord_bot_enabled is sameas true
+
+- name: Apply the declared Discord notification service state
+  ansible.builtin.systemd_service:
+    name: gnuvil-ai-discord-bot.service
+    daemon_reload: true
+    enabled: "{{ platform_discord_bot_enabled }}"
+    state: "{{ 'started' if platform_discord_bot_enabled else 'stopped' }}"
+  when:
+    - platform_discord_bot_enabled is not none
+    - not ansible_check_mode
 
 - name: Create model service lifecycle directories
   ansible.builtin.file:
