@@ -316,6 +316,21 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn('새 설명', updated.text)
         self.assertIn('LOG_LEVEL=info', updated.text)
 
+    def test_admin_audit_shows_decisions_without_private_specs(self):
+        from test_platform_state import ADMIN, MEMBER, SPEC
+        store = self.dispatcher._get_store()
+        store.register(MEMBER, SPEC)
+        store.decide(ADMIN, SPEC["id"], True)
+        path = "/platform/admin/audit"
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 403)
+        admin = {**self.headers, "X-Authentik-Uid": ADMIN.uid, "X-Authentik-Groups": "gnuvil-admins"}
+        page = self.client.get(path, headers=admin)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("서비스 설정 심사", page.text)
+        self.assertIn(SPEC["id"], page.text)
+        self.assertIn(ADMIN.uid, page.text)
+        self.assertNotIn(SPEC["image"], page.text)
+
     def test_pages_and_admin_navigation_require_exact_role(self):
         member = self.client.get('/platform', headers=self.headers)
         self.assertIn('href="/platform/new"', member.text)

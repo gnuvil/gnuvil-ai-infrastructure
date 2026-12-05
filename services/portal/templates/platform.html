@@ -189,6 +189,7 @@
     </section>
     {% endif %}
     {% endif %}
+    {% if section == 'admin' %}<div class="section-links"><a href="/platform/admin/audit">운영 감사 이력 보기</a></div>{% endif %}
     {% if section == 'admin' and resource_policy %}
     {% set limits = resource_policy.resources %}
     {% set cpu = resource_policy.cpu_jobs %}

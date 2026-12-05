@@ -60,6 +60,31 @@ def catalog_detail(store, principal, service_id, *, cpu_available, gpu_enabled, 
     return {"ok": True, "service": item}
 
 
+def admin_audit(store, principal):
+    if role(principal, store.policy) != "admin":
+        raise PermissionError("운영진 권한이 필요합니다.")
+    with closing(store.connect()) as db:
+        rows = db.execute("""SELECT * FROM (
+            SELECT 'revision' AS kind, service_id AS target, id AS object_id, status AS outcome,
+                   decided_by AS actor_uid, decided_at AS recorded_at
+              FROM service_revisions WHERE decided_at IS NOT NULL AND decided_by IS NOT NULL
+            UNION ALL SELECT 'deletion', service_id, id, status, decided_by, decided_at
+              FROM service_deletion_requests WHERE decided_at IS NOT NULL AND decided_by IS NOT NULL
+            UNION ALL SELECT 'cpu_retry', 'CPU', run_id, 'requested', actor_uid, requested_at FROM cpu_retry_events
+            UNION ALL SELECT 'cpu_recovery', 'CPU', run_id, 'recorded', actor_uid, recorded_at FROM cpu_recovery_events
+            UNION ALL SELECT 'gpu_recovery', 'GPU', lease_id, 'recorded', actor_uid, recorded_at FROM gpu_lease_recovery_events
+            UNION ALL SELECT 'gpu_absent', 'GPU', lease_id, 'recorded', actor_uid, recorded_at FROM gpu_idle_recovery_events
+            UNION ALL SELECT 'cpu_cleanup', 'CPU', run_id,
+                CASE WHEN finished_at IS NULL THEN 'requested' ELSE 'finished' END, actor_uid, coalesce(finished_at, requested_at)
+              FROM cpu_run_cleanup
+            UNION ALL SELECT 'gpu_cleanup', 'GPU', lease_id,
+                CASE WHEN finished_at IS NULL THEN 'requested' ELSE 'finished' END, actor_uid, coalesce(finished_at, requested_at)
+              FROM gpu_lease_cleanup
+            ORDER BY recorded_at DESC, kind, object_id DESC LIMIT 50
+        )""").fetchall()
+    return {"ok": True, "items": [dict(row) for row in rows]}
+
+
 def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, web_runtime=None, web_stopped=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
@@ -209,6 +234,8 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                 break
             items.append(item)
         return {"ok": True, "services": items, "truncated": len(rows) > len(items)}
+    if action == "platform-admin-audit" and data == {}:
+        return admin_audit(store, principal)
     if action == "platform-list" and data == {}:
         actor = role(principal, store.policy)
         services = []

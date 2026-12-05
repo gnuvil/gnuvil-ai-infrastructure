@@ -266,6 +266,21 @@ def configure(app, controller_request, base, origin, embed_origins=()):
     async def platform_admin(request: Request):
         return await page(request, section="admin")
 
+    @app.get("/platform/admin/audit", response_class=HTMLResponse)
+    async def platform_admin_audit(request: Request):
+        try:
+            result = await call(request, "platform-admin-audit", {})
+        except PermissionError:
+            return HTMLResponse("운영진 권한이 필요합니다.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            result = {}
+        if not result.get("ok"):
+            if result.get("code") == "forbidden":
+                return HTMLResponse("운영진 권한이 필요합니다.", status_code=403)
+            return HTMLResponse("감사 이력을 불러올 수 없습니다.", status_code=503)
+        return templates.TemplateResponse(request=request, name="platform_audit.html",
+                                          context={"items": result["items"]})
+
     @app.get("/platform/queue-summary", response_class=HTMLResponse)
     async def platform_queue_summary(request: Request):
         try:

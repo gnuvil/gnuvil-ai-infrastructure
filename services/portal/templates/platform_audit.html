@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% set active_page = 'admin' %}
+{% block title %}운영 감사 이력{% endblock %}
+{% block page_name %}운영 감사 이력{% endblock %}
+{% block scripts %}<script src="/static/platform.js" defer></script>{% endblock %}
+{% block content %}
+{% set kinds = {'revision':'서비스 설정 심사','deletion':'서비스 삭제 심사','cpu_retry':'CPU 작업 재시도','cpu_recovery':'CPU 작업 복구','gpu_recovery':'GPU 작업 복구','gpu_absent':'GPU 작업 부재 확인 복구','cpu_cleanup':'CPU 작업 정리','gpu_cleanup':'GPU 작업 정리'} %}
+{% set outcomes = {'approved':'승인','rejected':'거부','cancelled':'취소','requested':'요청','recorded':'처리 완료','finished':'정리 완료'} %}
+<div class="platform">
+  <div class="page-heading"><div><h1>운영 감사 이력</h1><p>서비스 심사, 작업 재시도, 복구와 정리의 최근 처리 기록 50개를 표시합니다.</p></div></div>
+  <div class="section-links"><a href="/platform/admin">← 관리자</a></div>
+  <section class="platform-panel" aria-label="운영 감사 이력">
+    {% for item in items %}
+    <article class="platform-service">
+      <div><strong>{{ kinds[item.kind] }}</strong><p>{{ item.target }} · 번호 {{ item.object_id }} · {{ outcomes[item.outcome] }}</p></div>
+      <small class="break">{{ item.actor_uid }} · <time data-local-time datetime="{{ item.recorded_at }}">{{ item.recorded_at }}</time></small>
+    </article>
+    {% else %}
+    <p>기록된 운영 변경이 없습니다.</p>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}
