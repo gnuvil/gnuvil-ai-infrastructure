@@ -5,7 +5,7 @@
 {% block scripts %}<script src="/static/platform.js" defer></script>{% endblock %}
 {% block content %}
 <div class="platform" data-csrf="{{ csrf }}">
-    <div class="page-heading"><div><h1>{{ {'my':'내 서비스','new':'서비스 등록','admin':'관리자','jobs':'작업 이력','queue':'GPU 작업 큐','settings':'사용자 설정','detail':'검사 결과'}[section] }}</h1><p>{{ {'my':'내가 등록한 서비스와 승인 상태를 관리합니다.','new':'이미지와 실행 방식을 선택해 승인 요청을 보냅니다.','admin':'서비스 승인과 복구가 필요한 CPU 작업을 확인합니다.','jobs':'CPU 작업의 진행 상태와 로그를 확인합니다.','queue':'GPU 사용권과 대기열의 연결 상태를 확인합니다.','settings':'인증된 계정과 개인 설정을 확인합니다.','detail':'요청한 이미지 검사 또는 실행 구성을 확인합니다.'}[section] }}</p></div>{% if section == 'my' %}<a class="nav-button" href="/platform/new">+ 서비스 등록</a>{% endif %}</div>
+    <div class="page-heading"><div><h1>{{ {'my':'내 서비스','new':'서비스 등록','admin':'관리자','jobs':'작업 이력','queue':'GPU 작업 큐','settings':'사용자 설정','detail':'검사 결과'}[section] }}</h1><p>{{ {'my':'내가 등록한 서비스와 승인 상태를 관리합니다.','new':'이미지와 실행 방식을 선택해 승인 요청을 보냅니다.','admin':'서비스 승인, 자원 정책 및 복구 요청을 관리합니다.','jobs':'CPU 작업의 진행 상태와 로그를 확인합니다.','queue':'GPU 사용권과 대기열의 연결 상태를 확인합니다.','settings':'인증된 계정과 개인 설정을 확인합니다.','detail':'요청한 이미지 검사 또는 실행 구성을 확인합니다.'}[section] }}</p></div>{% if section == 'my' %}<a class="nav-button" href="/platform/new">+ 서비스 등록</a>{% endif %}</div>
     {% if message %}<p class="platform-notice" role="status">{{ message }}</p>{% endif %}
     {% if section in ['my', 'new', 'admin', 'jobs'] %}{% if cpu_available %}<p class="platform-warning">CPU 일회성 작업을 요청할 수 있습니다. GPU 작업은 GPU 작업 큐에서 관리할 수 있습니다.</p>{% else %}<p class="platform-warning">CPU 일회성 작업 실행기가 비활성화되어 있습니다.</p>{% endif %}{% endif %}
     {% if section == 'new' %}<div class="section-links"><a href="/platform">← 내 서비스</a></div>{% endif %}
@@ -130,6 +130,26 @@
       </form>
     </section>
     {% endif %}
+    {% endif %}
+    {% if section == 'admin' and resource_policy %}
+    {% set limits = resource_policy.resources %}
+    {% set cpu = resource_policy.cpu_jobs %}
+    {% set gpu = resource_policy.gpu_jobs %}
+    {% set leases = resource_policy.leases %}
+    <section class="platform-panel">
+      <h2>실행기와 자원 정책</h2>
+      <p>Controller에 적용된 값입니다. 현재 호스트 사용량은 <a href="/">대시보드</a>에서 확인할 수 있습니다.</p>
+      <dl class="platform-summary">
+        <div><dt>CPU 실행기</dt><dd>{{ '사용 가능' if cpu_available else ('사용 불가' if cpu.enabled else '정책에서 비활성화') }}</dd></div>
+        <div><dt>GPU 실행기</dt><dd>{{ '사용 가능' if gpu_available else ('사용 불가' if gpu.enabled else '정책에서 비활성화') }} · <a href="/platform/queue">GPU 작업 큐</a></dd></div>
+        <div><dt>작업별 CPU</dt><dd>기본 {{ limits.default_cpus }}개 · 상한 {{ limits.max_cpus }}개</dd></div>
+        <div><dt>작업별 RAM</dt><dd>기본 {{ limits.default_memory_mib }} MiB · 상한 {{ limits.max_memory_mib }} MiB</dd></div>
+        <div><dt>작업별 PID</dt><dd>기본 {{ limits.default_pids }}개 · 상한 {{ limits.max_pids }}개</dd></div>
+        <div><dt>CPU 작업 대기열</dt><dd>동시 {{ cpu.max_active }}개 · 합산 RAM {{ cpu.max_total_memory_mib }} MiB · 회원당 대기 {{ cpu.max_queued_per_member }}개</dd></div>
+        <div><dt>GPU 사용권</dt><dd>기본 {{ leases.default_minutes }}분 · 회당 {{ leases.extension_minutes }}분씩 최대 {{ leases.max_extensions }}회 연장 · 회원당 대기 {{ leases.max_queued_per_member }}개</dd></div>
+        <div><dt>최소 여유 공간</dt><dd>CPU 작업 시작 시 RAM {{ cpu.min_free_memory_mib }} MiB / 디스크 {{ cpu.min_free_disk_mib }} MiB · GPU 작업 시작 시 RAM {{ gpu.min_free_memory_mib }} MiB / 디스크 {{ gpu.min_free_disk_mib }} MiB</dd></div>
+      </dl>
+    </section>
     {% endif %}
     {% if section in ['my', 'admin'] %}
     {% if image_downloads.downloads %}

@@ -185,8 +185,12 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                 services = candidate
             deletion_history = [dict(item) for item in db.execute("""SELECT id, service_id, requested_by, requested_at, reason, status, decided_by, decided_at
                                       FROM service_deletion_requests ORDER BY id DESC LIMIT 40""")] if actor == "admin" else []
-        return {"ok": True, "role": actor, "services": services, "truncated": truncated, "deletion_history": deletion_history,
-                "cpu_runs": CpuJobs(store).history(principal), "cpu_available": cpu_enabled and cpu_runtime is not None}
+        result = {"ok": True, "role": actor, "services": services, "truncated": truncated, "deletion_history": deletion_history,
+                  "cpu_runs": CpuJobs(store).history(principal), "cpu_available": cpu_enabled and cpu_runtime is not None}
+        if actor == "admin":
+            result["resource_policy"] = {key: store.policy[key] for key in ("resources", "cpu_jobs", "gpu_jobs", "leases")}
+            result["gpu_available"] = gpu_enabled and gpu_runtime is not None
+        return result
     if action == "platform-delete-request" and set(data) == {"id", "reason"}:
         return {"ok": True, "request_id": store.request_service_deletion(principal, data["id"], data["reason"])}
     if action == "platform-delete-cancel" and set(data) == {"request_id"}:

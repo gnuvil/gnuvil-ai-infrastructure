@@ -141,6 +141,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
             "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
             "deletion_history": result.get("deletion_history", []),
+            "resource_policy": result.get("resource_policy"), "gpu_available": result.get("gpu_available", False),
             "job_filters": filters, "job_history": history_result,
             "gpu_history": gpu_history, "gpu_filters": gpu_filters, "member_domain": MEMBER_DOMAIN, "jobs_query": urlencode({**filters, **gpu_filters}),
             "gpu_prev": "/platform/jobs?" + urlencode({**filters, **gpu_filters, "gpu_page": gpu_filters["gpu_page"] - 1}) if gpu_filters["gpu_page"] > 1 else None,
