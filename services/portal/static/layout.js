@@ -11,6 +11,29 @@
   }
   applyTheme();
   themeButton.addEventListener('click', () => { theme = {system:'light', light:'dark', dark:'system'}[theme]; applyTheme(); });
+  const account = document.querySelector('[data-avatar-account]');
+  if (account) {
+    const preference = document.getElementById('avatar-preference');
+    const image = account.querySelector('[data-avatar-url]');
+    const key = `gnuvil-avatar:${account.dataset.avatarAccount}`;
+    let mode = 'gravatar';
+    try { if (localStorage.getItem(key) === 'initials') mode = 'initials'; } catch (_) {}
+    const applyAvatar = () => {
+      if (preference) preference.value = mode;
+      if (!image) return;
+      image.hidden = true;
+      if (mode === 'initials') image.removeAttribute('src');
+      else image.src = image.dataset.avatarUrl;
+    };
+    image?.addEventListener('load', () => { image.hidden = mode !== 'gravatar'; });
+    image?.addEventListener('error', () => { image.hidden = true; });
+    preference?.addEventListener('change', () => {
+      mode = preference.value === 'initials' ? 'initials' : 'gravatar';
+      try { localStorage.setItem(key, mode); } catch (_) {}
+      applyAvatar();
+    });
+    applyAvatar();
+  }
   const layout = document.getElementById('app-layout');
   const sidebar = document.getElementById('sidebar');
   const toggle = document.getElementById('menu-toggle');

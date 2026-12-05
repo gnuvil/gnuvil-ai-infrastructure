@@ -36,6 +36,33 @@ class PlatformWebTests(unittest.TestCase):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
 
+    def test_authentik_profile_displays_name_login_and_optional_avatar(self):
+        from hashlib import sha256
+
+        profile = {
+            **self.headers,
+            "X-Authentik-Name": "Beta Tester",
+            "X-Authentik-Username": "beta.login",
+            "X-Authentik-Email": "  BETA@example.com ",
+        }
+        page = self.client.get("/platform/settings", headers=profile)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('<strong title="Beta Tester">Beta Tester</strong>', page.text)
+        self.assertIn('<dt>표시 이름</dt><dd class="break">Beta Tester</dd>', page.text)
+        self.assertIn('<dt>로그인 ID</dt><dd class="break">beta.login</dd>', page.text)
+        self.assertIn('id="avatar-preference"', page.text)
+        self.assertIn('value="initials"', page.text)
+        digest = sha256(b"beta@example.com").hexdigest()
+        self.assertIn(f"https://0.gravatar.com/avatar/{digest}", page.text)
+        self.assertNotIn("BETA@example.com", page.text)
+        self.assertIn("https://0.gravatar.com", page.headers["content-security-policy"])
+
+        duplicate = [*profile.items(), ("X-Authentik-Email", "other@example.com")]
+        self.assertNotIn("data-avatar-url", self.client.get("/platform/settings", headers=duplicate).text)
+        unverified = self.client.get("/", headers={**profile, "X-Platform-Identity-Token": "invalid"})
+        self.assertNotIn("data-avatar-url", unverified.text)
+        self.assertNotIn('<strong title="Beta Tester">Beta Tester</strong>', unverified.text)
+
     def test_storage_status_checks_service_ownership_before_access(self):
         from test_platform_state import ADMIN, MEMBER, SPEC
         store = self.dispatcher._get_store()

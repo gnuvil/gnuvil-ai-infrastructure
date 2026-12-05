@@ -26,7 +26,16 @@
       <a class="nav-link{{ ' is-active' if active_page == 'settings' else '' }}" href="/platform/settings"{% if active_page == 'settings' %} aria-current="page"{% endif %} title="사용자 설정"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">사용자 설정</span></a>
       {% if nav.role == 'admin' %}<a class="nav-link{{ ' is-active' if active_page == 'admin' else '' }}" href="/platform/admin"{% if active_page == 'admin' %} aria-current="page"{% endif %} title="관리자"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">관리자</span></a>{% endif %}
     </nav>
-    <div class="sidebar-foot"><span class="account-icon" aria-hidden="true">{{ (nav.uid or 'G')[:1]|upper }}</span><span class="nav-label account-detail"><strong>{{ nav.uid or '계정 정보 없음' }}</strong><small>{{ '운영진' if nav.role == 'admin' else ('회원' if nav.role == 'member' else '인증 정보 확인 필요') }}</small></span></div>
+    <div class="sidebar-foot"{% if nav.uid %} data-avatar-account="{{ nav.uid }}"{% endif %}>
+      <span class="account-icon" aria-hidden="true">
+        <span>{{ (nav.name or 'G')[:1]|upper }}</span>
+        {% if nav.avatar_url %}<img class="account-avatar-image" data-avatar-url="{{ nav.avatar_url }}" alt="" width="36" height="36" referrerpolicy="no-referrer" hidden>{% endif %}
+      </span>
+      <span class="nav-label account-detail">
+        <strong title="{{ nav.name or '계정 이름 없음' }}">{{ nav.name or '계정 이름 없음' }}</strong>
+        <small>{{ '운영진' if nav.role == 'admin' else ('회원' if nav.role == 'member' else '인증 정보 확인 필요') }}</small>
+      </span>
+    </div>
   </aside>
   <button type="button" class="sidebar-backdrop" id="sidebar-backdrop" aria-label="메뉴 닫기" hidden></button>
   <div class="app-main">

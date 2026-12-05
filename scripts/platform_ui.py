@@ -1,6 +1,7 @@
 """Registration and opt-in CPU job portal routes."""
 
 from datetime import datetime, timezone
+import hashlib
 import hmac
 from math import ceil
 import os
@@ -13,6 +14,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from identity import proxy_profile_field
 from platform_auth import authenticate
 from platform_state import SERVICE_ID, role as principal_role, validate_policy, validate_spec
 from service_config import load_yaml
@@ -22,6 +24,7 @@ if not POLICY_PATH.exists():
     POLICY_PATH = Path(__file__).resolve().parent.parent / "configs/platform-policy.yaml"
 POLICY = validate_policy(load_yaml(POLICY_PATH))
 SECRET = os.environ.get("PLATFORM_IDENTITY_TOKEN", "")
+PROFILE_ENCODING = os.environ.get("PORTAL_IDENTITY_ENCODING", "raw")
 COOKIE = "gnuvil_csrf"
 MEMBER_ROUTE_TOKEN = os.environ.get("PORTAL_MEMBER_ROUTE_TOKEN", "")
 MEMBER_DOMAIN = os.environ.get("PORTAL_MEMBER_DOMAIN", "")
@@ -37,9 +40,17 @@ def nav_state(request):
         return {"role": None, "uid": None}
     try:
         principal = authenticate({key: value[0] for key, value in values.items()}, SECRET, POLICY)
-        return {"role": principal_role(principal, POLICY), "uid": principal.uid}
     except PermissionError:
         return {"role": None, "uid": None}
+    name = proxy_profile_field(request.headers, "name", PROFILE_ENCODING)
+    username = proxy_profile_field(request.headers, "username", PROFILE_ENCODING)
+    email = proxy_profile_field(request.headers, "email", PROFILE_ENCODING).lower()
+    avatar_url = ""
+    if len(email) <= 254 and re.fullmatch(r"[^@\s]+@[^@\s]+", email):
+        digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
+        avatar_url = f"https://0.gravatar.com/avatar/{digest}?s=72&d=404&r=g"
+    return {"role": principal_role(principal, POLICY), "uid": principal.uid,
+            "name": name or username, "username": username, "avatar_url": avatar_url}
 
 
 def configure(app, controller_request, base, origin, embed_origins=()):

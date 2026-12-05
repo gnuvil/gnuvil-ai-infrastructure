@@ -83,7 +83,26 @@
       </section>
       {% endif %}
     {% endif %}
-    {% if section == 'settings' %}<section class="platform-panel"><h2>Authentik 계정</h2><p>계정 정보는 Authentik에서 관리합니다.</p><dl class="platform-summary"><div><dt>사용자 UID</dt><dd class="break">{{ viewer_uid }}</dd></div><div><dt>역할</dt><dd>{{ '운영진' if role == 'admin' else '회원' }}</dd></div></dl></section>
+    {% if section == 'settings' %}
+    <section class="platform-panel">
+      <h2>Authentik 계정</h2>
+      <p>계정 정보는 Authentik에서 관리합니다.</p>
+      <dl class="platform-summary">
+        <div><dt>표시 이름</dt><dd class="break">{{ nav.name or '확인할 수 없음' }}</dd></div>
+        <div><dt>로그인 ID</dt><dd class="break">{{ nav.username or '확인할 수 없음' }}</dd></div>
+        <div><dt>사용자 UID</dt><dd class="break">{{ viewer_uid }}</dd></div>
+        <div><dt>역할</dt><dd>{{ '운영진' if role == 'admin' else '회원' }}</dd></div>
+      </dl>
+      <div class="platform-fields">
+        <label>프로필 사진
+          <select id="avatar-preference" aria-describedby="avatar-preference-help">
+            <option value="gravatar">Gravatar (기본값)</option>
+            <option value="initials">이니셜</option>
+          </select>
+        </label>
+      </div>
+      <p id="avatar-preference-help">Gravatar는 이메일 해시로 사진을 조회합니다. 사진이 없거나 불러오지 못하면 이니셜을 표시합니다. 선택은 이 브라우저에 저장됩니다.</p>
+    </section>
     <section class="platform-panel"><h2>Discord 계정</h2>
       {% if discord.link %}<p>연결됨: <strong>{{ discord.link.username }}</strong> (ID {{ discord.link.discord_id }})</p><form action="/platform/discord/unlink" method="post" class="platform-actions"><button class="secondary" type="submit">연결 해제</button></form>
       {% elif discord.configured %}<p>Discord 계정을 연결해 향후 알림을 받을 수 있습니다.</p><div class="platform-actions"><button type="button" id="discord-connect">Discord 계정 연결</button></div><p id="discord-connect-status" role="status"></p>

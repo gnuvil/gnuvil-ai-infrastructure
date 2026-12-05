@@ -102,6 +102,8 @@ CPU 작업 이력은 DB에서 사용자 권한에 따라 조회하며 서비스 
 
 승인된 CPU 웹 서비스는 이미지 ID와 내부 포트, 네트워크 격리와 자원 제한을 포함한 검토용 Compose 구성을 표시할 수 있다. 내부 네트워크는 외부와 분리되고 호스트 포트를 공개하지 않으며 인증 프록시도 연결하지 않는다. 이 미리보기는 배포나 서비스 접속 기능이 아니며 직접 실행해서는 안 된다. GPU 웹 서비스 실행에는 아래에 설명한 별도 관리 포트와 운영진 허용이 필요하다.
 
+사용자 설정에서 Authentik 표시 이름과 로그인 ID를 확인할 수 있다. 사이드바 사진은 기본적으로 Authentik 이메일의 SHA-256 해시로 Gravatar에서 조회한다. 원본 이메일은 브라우저에 전달하지 않는다. 이니셜을 선택하면 이 브라우저에서 해당 계정의 Gravatar 사진을 조회하지 않는다.
+
 ## Discord 계정 연결
 
 Discord OAuth Authorization Code와 PKCE(S256), `identify` 범위를 사용한다. 포털은 검증된 Authentik UID에 10분간 유효한 일회성 state와 브라우저 전용 HttpOnly·Secure 쿠키를 연결한다. Controller는 state·쿠키·현재 UID·발급자와 만료를 함께 확인하고, 재사용과 다른 브라우저·계정의 콜백을 거부한다. Discord User ID는 회원 간 중복 연결할 수 없다. 연결 해제 시 진행 중인 요청도 취소한다. Discord 토큰이나 Client Secret은 DB·포털에 저장하지 않으며, API 오류는 일반 오류로 처리한다. 별도 Discord Bot은 DM을 발송하고, 선택적 HTTP 수신기를 통해 사용권 버튼을 처리한다.
