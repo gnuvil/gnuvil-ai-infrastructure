@@ -100,16 +100,27 @@ def canonical_repo_digest(reference):
 def assess_image(spec, policy, metadata):
     """Compare locally reported digest/platform; never infer CPU or CUDA support."""
     spec = validate_spec(spec, policy)
+    return _assess_metadata(spec["image"], metadata)
+
+
+def inspect_registration_image(image, policy, inspector):
+    """Expose only safe metadata for an immutable local image ID."""
+    if not policy["images"]["allow_local"] or not isinstance(image, str) or not LOCAL_IMAGE.fullmatch(image):
+        raise ValueError("서버에 준비된 전체 sha256 이미지 ID를 입력하세요.")
+    return _assess_metadata(image, inspector(image))
+
+
+def _assess_metadata(image, metadata):
     if not isinstance(metadata, dict):
         raise ImageMismatch("이미지 메타데이터를 확인할 수 없습니다.")
     image_id = metadata.get("Id")
     if not isinstance(image_id, str) or not IMAGE_ID.fullmatch(image_id):
         raise ImageMismatch("이미지 다이제스트를 확인할 수 없습니다.")
-    if LOCAL_IMAGE.fullmatch(spec["image"]):
-        if image_id != spec["image"]:
+    if LOCAL_IMAGE.fullmatch(image):
+        if image_id != image:
             raise ImageMismatch("로컬 이미지 ID가 등록된 명세와 일치하지 않습니다.")
     else:
-        ref, digest = spec["image"].rsplit("@", 1)
+        ref, digest = image.rsplit("@", 1)
         repo = ref.rsplit(":", 1)[0]
         reported = metadata.get("RepoDigests")
         if not isinstance(reported, list) or not all(isinstance(item, str) for item in reported):
@@ -139,7 +150,7 @@ def assess_image(spec, policy, metadata):
             raise ImageMismatch("이미지의 포트 정보를 확인할 수 없습니다.")
         ports.append(value)
     # Image-declared paths are untrusted; return only their count.
-    return {"image": spec["image"], "image_id": image_id, "os": "linux", "architecture": "amd64",
+    return {"image": image, "image_id": image_id, "os": "linux", "architecture": "amd64",
             "variant": variant or None, "size_bytes": size, "exposed_ports": sorted(ports),
             "declared_volume_count": len(volumes), "image_healthcheck_declared": bool(config.get("Healthcheck")),
             "cpu_instruction_compatibility": "unknown", "cuda_sm70_compatibility": "unknown"}
@@ -169,7 +180,7 @@ def deployment_plan(spec, policy, inspection):
     blockers = ["이미지 검사만으로 CPU 작업 실행 권한이나 호스트 자원이 보장되지 않습니다.",
                 "이미지의 Ivy Bridge 명령어 호환성은 실제 환경에서 확인해야 합니다."]
     if spec["mode"] == "service":
-        blockers.append("인증된 프록시 연결과 서비스 준비 상태 검증이 아직 구현되지 않았습니다.")
+        blockers.append("웹 접속에는 게이트웨이 구성과 실제 서비스 준비 상태 확인이 필요합니다.")
     if spec["gpu"]:
         blockers.append("GPU 작업 실행에는 승인 버전의 V100 sm_70 호환성 확인이 필요합니다.")
     if inspection["declared_volume_count"]:

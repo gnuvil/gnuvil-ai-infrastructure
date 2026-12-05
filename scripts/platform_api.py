@@ -8,7 +8,7 @@ from platform_auth import authenticate
 from platform_compose import PreviewUnavailable, preview_cpu_job, preview_cpu_web
 from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
 from platform_state import DeletionBlocked, role, validate_spec
-from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, list_local_image_ids
+from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
@@ -126,6 +126,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         if not store.policy["images"]["allow_local"]:
             raise PreviewUnavailable("로컬 이미지 등록이 비활성화되어 있습니다.")
         return {"ok": True, **image_lister()}
+    if action == "platform-registration-image" and set(data) == {"image"}:
+        inspection = inspect_registration_image(data["image"], store.policy, inspector)
+        return {"ok": True, "inspection": inspection}
     if action == "platform-catalog" and data == {}:
         # Approved service descriptions are visible to members; private specs,
         # environment variables, images, revisions and job details are not.

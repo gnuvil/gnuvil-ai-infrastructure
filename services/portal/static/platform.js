@@ -27,7 +27,10 @@
     const label = document.querySelector('#local-images-label');
     const select = document.querySelector('#local-images-select');
     select.addEventListener('change', () => {
-      if (select.value) localButton.closest('form').querySelector('input[name=image]').value = select.value;
+      if (!select.value) return;
+      const input = localButton.form.elements.image;
+      input.value = select.value;
+      input.dispatchEvent(new Event('input'));
     });
     localButton.addEventListener('click', async () => {
       localButton.disabled = true;
@@ -50,6 +53,52 @@
     const updateMode = () => { port.hidden = mode.value === 'job'; };
     mode.addEventListener('change', updateMode);
     updateMode();
+  }
+  const inspectButton = document.querySelector('#inspect-registration-image');
+  if (inspectButton) {
+    const {image, port: portInput} = inspectButton.form.elements;
+    const status = document.querySelector('#registration-image-status');
+    const portsLabel = document.querySelector('#registration-image-ports');
+    const portsSelect = portsLabel.querySelector('select');
+    const showPorts = () => { portsLabel.hidden = mode.value !== 'service' || portsSelect.options.length < 2; };
+    mode.addEventListener('change', showPorts);
+    portsSelect.addEventListener('change', () => {
+      if (portsSelect.value) portInput.value = portsSelect.value;
+    });
+    image.addEventListener('input', () => {
+      portsSelect.replaceChildren();
+      showPorts();
+      status.textContent = '';
+    });
+    inspectButton.addEventListener('click', async () => {
+      const imageId = image.value.trim();
+      if (!/^sha256:[a-f0-9]{64}$/.test(imageId)) {
+        status.textContent = '서버에 준비된 전체 sha256 이미지 ID를 입력하세요.';
+        return;
+      }
+      inspectButton.disabled = true;
+      portsSelect.replaceChildren();
+      showPorts();
+      status.textContent = '로컬 이미지 정보를 확인하는 중입니다.';
+      try {
+        const response = await fetch('/platform/registration-image', {
+          method:'POST', body:new URLSearchParams({image:imageId}), headers:{'X-CSRF-Token':root.dataset.csrf}
+        });
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw new Error(result.message);
+        if (image.value.trim() !== imageId) return;
+        const data = result.inspection;
+        const ports = data.exposed_ports.filter(port => port.endsWith('/tcp')).map(port => port.split('/')[0]);
+        portsSelect.replaceChildren(new Option('포트 후보 선택', ''), ...ports.map(port => new Option(port, port)));
+        showPorts();
+        const size = (data.size_bytes / 1048576).toFixed(1);
+        status.textContent = `linux/amd64 · ${size} MiB · 선언된 볼륨 ${data.declared_volume_count}개 · Health Check ${data.image_healthcheck_declared ? '선언됨' : '없음'} · Ivy Bridge 및 V100 호환성은 별도 확인 필요`;
+      } catch (error) {
+        if (image.value.trim() === imageId) status.textContent = error.message || '로컬 이미지 정보를 확인할 수 없습니다.';
+      } finally {
+        inspectButton.disabled = false;
+      }
+    });
   }
   const duration = ms => { const seconds = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds % 3600 / 60)}분 ${seconds % 60}초`; };
   if (window.gnuvilLeaseTimer) clearInterval(window.gnuvilLeaseTimer);
@@ -76,9 +125,10 @@
       if (submitter?.dataset.confirm && !window.confirm(submitter.dataset.confirm)) return;
       const body = new URLSearchParams(new FormData(form));
       if (submitter && submitter.name) body.append(submitter.name, submitter.value);
+      const action = submitter?.hasAttribute('formaction') ? submitter.formAction : form.action;
       for (const button of form.querySelectorAll('button')) button.disabled = true;
       try {
-        const response = await fetch(form.action, {method:'POST', body, headers:{'X-CSRF-Token':root.dataset.csrf}});
+        const response = await fetch(action, {method:'POST', body, headers:{'X-CSRF-Token':root.dataset.csrf}});
         const html = await response.text();
         if (response.headers.get('content-type')?.includes('text/html')) {
           const destination = response.headers.get('X-Portal-Page');

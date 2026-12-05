@@ -214,6 +214,23 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.post("/platform/registration-image")
+    async def platform_registration_image(request: Request):
+        headers = {"Cache-Control": "no-store"}
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"image"}:
+                raise ValueError("이미지 ID를 확인하세요.")
+            result = await call(request, "platform-registration-image", fields)
+        except PermissionError:
+            return JSONResponse({"ok": False, "message": "회원 인증을 확인하세요."}, status_code=403, headers=headers)
+        except (ValueError, UnicodeError):
+            return JSONResponse({"ok": False, "message": "이미지 ID를 확인하세요."}, status_code=400, headers=headers)
+        except (OSError, TimeoutError):
+            return JSONResponse({"ok": False, "message": "이미지 정보를 불러올 수 없습니다."}, status_code=503, headers=headers)
+        return JSONResponse(result, status_code=200 if result.get("ok") else 400, headers=headers)
+
     @app.get("/platform/jobs", response_class=HTMLResponse)
     async def platform_jobs(request: Request):
         return await page(request, section="jobs")
