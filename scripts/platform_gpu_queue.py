@@ -1,9 +1,10 @@
 """Member-facing GPU queue views and controls, independent of its runtime."""
 from contextlib import closing
 import json
+import re
 import sqlite3
 
-from platform_state import role
+from platform_state import role, timestamp, utcnow
 
 
 class GpuQueueUnavailable(Exception):
@@ -18,8 +19,10 @@ class GpuQueue:
         actor = role(principal, self.store.policy)
         with closing(self.store.connect()) as db:
             rows = db.execute("""SELECT l.id, l.owner_uid, l.service_id, l.status, l.requested_minutes,
-                       l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, s.spec
-                       FROM leases l JOIN services s ON s.id=l.service_id
+                       l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, s.spec,
+                       w.work_status, w.checked_at, w.exit_code,
+                       (w.lease_id IS NOT NULL) AS has_workload
+                       FROM leases l JOIN services s ON s.id=l.service_id LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
                        WHERE l.status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')
                        ORDER BY CASE WHEN l.status='queued' THEN 1 ELSE 0 END, l.id LIMIT 102""").fetchall()
         active, waiting = None, []
@@ -31,8 +34,10 @@ class GpuQueue:
                     'status': row['status'], 'requested_minutes': row['requested_minutes'],
                     'created_at': row['created_at'], 'started_at': row['started_at'],
                     'expires_at': row['expires_at'], 'extensions': row['extensions'],
-                    'can_manage': can_manage, 'own': own}
+                    'can_manage': can_manage, 'own': own, 'has_workload': bool(row['has_workload']),
+                    'work_status': row['work_status'], 'work_checked_at': row['checked_at']}
             if can_manage: item['reason'] = row['reason']
+            if can_manage: item['exit_code'] = row['exit_code']
             if actor == 'admin': item['owner_uid'] = row['owner_uid']
             if row['status'] == 'queued': waiting.append(item)
             else: active = item
@@ -44,7 +49,7 @@ class GpuQueue:
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
         try:
-            return self.store.request_lease(principal, service_id, service_id, minutes)
+            return self.store.request_lease(principal, service_id, service_id, minutes, allowed_modes={"job"})
         except sqlite3.IntegrityError as exc:
             raise ValueError('이미 해당 서비스에 대한 대기 또는 사용권이 있습니다.') from exc
 
@@ -52,6 +57,34 @@ class GpuQueue:
         if type(lease_id) is not int or lease_id < 1:
             raise ValueError('사용권 번호를 확인하세요.')
         self.store.cancel(principal, lease_id)
+
+    def owned(self, principal, lease_id):
+        actor = role(principal, self.store.policy)
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError('사용권 번호를 확인하세요.')
+        with closing(self.store.connect()) as db:
+            row = db.execute('SELECT id, owner_uid, service_id FROM leases WHERE id=?', (lease_id,)).fetchone()
+        if not row or (row['owner_uid'] != principal.uid and actor != 'admin'):
+            raise PermissionError('작업을 볼 권한이 없습니다.')
+        return dict(row)
+
+    def history(self, principal, page):
+        actor = role(principal, self.store.policy)
+        if type(page) is not int or not 1 <= page <= 10000:
+            raise ValueError('작업 이력 페이지를 확인하세요.')
+        query = '''SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
+                          l.ended_at, l.reason, w.exit_code, (w.lease_id IS NOT NULL) AS has_workload
+                   FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id'''
+        params = []
+        if actor != 'admin':
+            query += ' WHERE l.owner_uid=?'
+            params.append(principal.uid)
+        with closing(self.store.connect()) as db:
+            rows = db.execute(query + ' ORDER BY l.id DESC LIMIT 21 OFFSET ?', (*params, (page - 1) * 20)).fetchall()
+        items = [dict(row) for row in rows[:20]]
+        if actor != 'admin':
+            for item in items: item.pop('owner_uid')
+        return {'items': items, 'page': page, 'has_next': len(rows) > 20}
 
     def extend(self, principal, lease_id):
         if type(lease_id) is not int or lease_id < 1:
@@ -66,3 +99,60 @@ class GpuQueue:
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
         self.store.release(principal, lease_id)
+
+    def recover(self, principal, lease_id, runtime):
+        """Resolve a confirmed exited GPU job without signalling or deleting it."""
+        from platform_cpu_runtime import RuntimeRefused
+        from service_runtime import ControlRefused
+        if role(principal, self.store.policy) != 'admin':
+            raise PermissionError('운영진 권한이 필요합니다.')
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError('사용권 번호를 확인하세요.')
+        if runtime is None:
+            raise GpuQueueUnavailable('GPU 작업 실행기가 연결되지 않았습니다.')
+        try:
+            with runtime.exclusive():
+                with closing(self.store.connect()) as db:
+                    row = db.execute('''SELECT l.*, b.spec AS bound_spec, w.container_id FROM leases l
+                        JOIN gpu_lease_bindings b ON b.lease_id=l.id
+                        LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id WHERE l.id=?''', (lease_id,)).fetchone()
+                if not row or row['status'] != 'recovery_required' or not row['reason']:
+                    raise GpuQueueUnavailable('복구 대기 중인 사용권이 아닙니다.')
+                lease = {'id': lease_id, 'service_id': row['service_id'], 'spec': json.loads(row['bound_spec']),
+                         'container_id': row['container_id']}
+                observation = runtime.recovery_observation(lease)
+                if (not isinstance(observation, dict) or set(observation) != {'container_id', 'started_at', 'image_id', 'gpu_uuid', 'exit_code'}
+                        or not isinstance(observation['container_id'], str) or not re.fullmatch(r'[a-f0-9]{64}', observation['container_id'])
+                        or not isinstance(observation['image_id'], str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', observation['image_id'])
+                        or not isinstance(observation['gpu_uuid'], str) or not re.fullmatch(r'GPU-[a-fA-F0-9-]{36}', observation['gpu_uuid'])
+                        or not isinstance(observation['started_at'], str)
+                        or type(observation['exit_code']) is not int or not 0 <= observation['exit_code'] <= 255):
+                    raise GpuQueueUnavailable('작업 종료 상태를 확인할 수 없습니다.')
+                if runtime.gpu_idle() is not True:
+                    raise GpuQueueUnavailable('GPU 반환을 확인할 수 없습니다. 작업은 복구 대기 상태로 유지됩니다.')
+                code, now = observation['exit_code'], timestamp(utcnow())
+                with self.store.transaction() as db:
+                    current = db.execute('SELECT status, reason FROM leases WHERE id=?', (lease_id,)).fetchone()
+                    if not current or current['status'] != 'recovery_required' or current['reason'] != row['reason']:
+                        raise GpuQueueUnavailable('사용권 상태가 변경되었습니다. 다시 확인하세요.')
+                    old = db.execute('SELECT container_id, started_at, image_id, gpu_uuid FROM gpu_lease_workloads WHERE lease_id=?', (lease_id,)).fetchone()
+                    identity = tuple(observation[key] for key in ('container_id', 'started_at', 'image_id', 'gpu_uuid'))
+                    if old and tuple(old) != identity:
+                        raise GpuQueueUnavailable('작업 식별 정보가 변경되었습니다.')
+                    if not old:
+                        db.execute('''INSERT INTO gpu_lease_workloads
+                            (lease_id, container_id, started_at, image_id, gpu_uuid, work_status, checked_at, exit_code)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)''', (lease_id, *identity, 'completed' if code == 0 else 'failed', now, code))
+                    else:
+                        db.execute('UPDATE gpu_lease_workloads SET work_status=?, checked_at=?, exit_code=? WHERE lease_id=?',
+                                   ('completed' if code == 0 else 'failed', now, code, lease_id))
+                    db.execute("UPDATE leases SET status=?, ended_at=?, reason='recovered_exit' WHERE id=?",
+                               ('completed' if code == 0 else 'failed', now, lease_id))
+                    db.execute('''INSERT INTO gpu_lease_recovery_events
+                        (lease_id, actor_uid, recorded_at, previous_reason, container_id, exit_code) VALUES (?, ?, ?, ?, ?, ?)''',
+                        (lease_id, principal.uid, now, row['reason'], observation['container_id'], code))
+                return code
+        except (BlockingIOError, ControlRefused) as exc:
+            raise GpuQueueUnavailable('다른 GPU 제어가 진행 중입니다. 잠시 후 다시 시도하세요.') from exc
+        except (RuntimeRefused, ValueError, KeyError, TypeError) as exc:
+            raise GpuQueueUnavailable('작업 종료와 GPU 반환을 확인할 수 없습니다. 운영자가 상태를 확인해야 합니다.') from exc

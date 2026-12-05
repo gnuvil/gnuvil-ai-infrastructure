@@ -193,6 +193,8 @@ class SchedulerTests(unittest.TestCase):
     def test_v11_migration_does_not_invent_gpu_evidence(self):
         with self.store.transaction() as db:
             db.execute("DROP TABLE gpu_compatibility_checks")
+            db.execute("DROP TABLE gpu_lease_recovery_events")
+            db.execute("DROP TABLE gpu_lease_workloads")
             db.execute("PRAGMA user_version=11")
         store = Store(self.store.path, POLICY)
         scheduler = Scheduler(store, self.runtime)
@@ -249,10 +251,12 @@ class SchedulerTests(unittest.TestCase):
             db.execute("DROP TABLE discord_links")
             db.execute("DROP TABLE discord_interaction_receipts")
             db.execute("DROP TABLE gpu_compatibility_checks")
+            db.execute("DROP TABLE gpu_lease_recovery_events")
+            db.execute("DROP TABLE gpu_lease_workloads")
             db.execute("PRAGMA user_version=7")
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
             row = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.first,)).fetchone()
             self.assertEqual(tuple(row), ("failed", "legacy_approval_unverified"))
             active = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.second,)).fetchone()

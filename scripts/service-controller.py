@@ -172,6 +172,7 @@ class Controller:
         self.sampler_stop = threading.Event()
         if start_sampler:
             self.platform.start_cpu_worker()
+            self.platform.start_gpu_worker(gpu, self.policy)
             threading.Thread(target=self.sample, daemon=True, name="host-sampler").start()
 
     def refresh(self):
@@ -364,17 +365,20 @@ class Controller:
             if action == IDLE_STOP:
                 seconds = self.idle_shutdowns[key]
                 stopped = gpu.control_registered_service(self.project, spec, self.policy, self.compose, "stop",
-                                                          gpu_service=gpu_service, min_idle_seconds=seconds)
+                                                          gpu_service=gpu_service, min_idle_seconds=seconds,
+                                                          guard=(lambda: self.platform.guard_builtin_gpu("stop")) if gpu_service else None)
                 if stopped:
                     with self.state_lock:
                         self.notice = (f"{service['name']} 서비스가 유휴 시간 기준에 따라 종료되었습니다.", time.monotonic())
                     LOG.info("idle shutdown completed: service=%s threshold_seconds=%d", key, seconds)
             elif gpu_service and action != "stop":
                 started = gpu.transition(self.project, service["gpu_service"], self.policy, self.compose,
-                                         safe=True, confirm_switch=confirm)
+                                         safe=True, confirm_switch=confirm,
+                                         guard=lambda: self.platform.guard_builtin_gpu(action))
             else:
                 started = gpu.control_registered_service(self.project, spec, self.policy, self.compose, action,
-                                                         gpu_service=gpu_service)
+                                                         gpu_service=gpu_service,
+                                                         guard=(lambda: self.platform.guard_builtin_gpu(action)) if gpu_service else None)
             if action in {"start", "switch"} and started and spec["mode"] == "service":
                 try:
                     ids = gpu.container_ids(self.project, spec["targets"][0], running=True)
@@ -417,7 +421,7 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
-            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-local-images", "platform-gpu-queue", "platform-gpu-request", "platform-gpu-cancel", "platform-gpu-extend", "platform-gpu-release", "platform-notification-settings", "platform-notification-update", "platform-discord-status", "platform-discord-begin", "platform-discord-finish", "platform-discord-unlink", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-preview-cpu", "platform-preview-web", "platform-cpu-submit", "platform-cpu-cancel", "platform-cpu-retry", "platform-cpu-logs", "platform-cpu-attest", "platform-gpu-attest", "platform-cpu-recover", "platform-cpu-history", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
+            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-local-images", "platform-gpu-queue", "platform-gpu-history", "platform-gpu-logs", "platform-gpu-recover", "platform-gpu-request", "platform-gpu-cancel", "platform-gpu-extend", "platform-gpu-release", "platform-notification-settings", "platform-notification-update", "platform-discord-status", "platform-discord-begin", "platform-discord-finish", "platform-discord-unlink", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-preview-cpu", "platform-preview-web", "platform-cpu-submit", "platform-cpu-cancel", "platform-cpu-retry", "platform-cpu-logs", "platform-cpu-attest", "platform-gpu-attest", "platform-cpu-recover", "platform-cpu-history", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
                 result = self.server.controller.platform.dispatch(request)
             elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
                 result = {"ok": True, "data": self.server.controller.history(request["seconds"])}

@@ -236,6 +236,8 @@ class PlatformWebTests(unittest.TestCase):
             self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
         self.assertEqual(self.client.get('/platform/jobs?page=0', headers=self.headers).status_code, 400)
         self.assertEqual(self.client.get('/platform/jobs?status=invalid', headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get('/platform/jobs?gpu_page=0', headers=self.headers).status_code, 400)
+        self.assertIn('GPU 작업 이력', self.client.get('/platform/jobs', headers=self.headers).text)
 
     def test_gpu_queue_requests_and_cancellation_with_mock_scheduler(self):
         disabled = self.client.get('/platform/queue', headers=self.headers)

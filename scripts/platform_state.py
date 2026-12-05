@@ -27,7 +27,7 @@ class Principal:
 
 def validate_policy(policy):
     """Reject malformed policy before it can weaken validation or queue limits."""
-    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview", "cpu_jobs"}:
+    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview", "cpu_jobs", "gpu_jobs"}:
         raise ValueError("잘못된 플랫폼 정책입니다.")
     roles, images, resources, leases = (policy[key] for key in ("roles", "images", "resources", "leases"))
     if (not isinstance(roles, dict) or set(roles) != {"member_group", "admin_group"}
@@ -68,6 +68,14 @@ def validate_policy(policy):
     bounded_int(cpu_jobs["max_total_memory_mib"], 64, 1048576, "max_total_memory_mib")
     bounded_int(cpu_jobs["max_queued_per_member"], 1, 100, "max_queued_per_member")
     bounded_int(cpu_jobs["max_runtime_seconds"], 60, 604800, "max_runtime_seconds")
+    gpu_jobs = policy["gpu_jobs"]
+    if (not isinstance(gpu_jobs, dict) or set(gpu_jobs) != {"enabled", "min_free_memory_mib", "min_free_disk_mib", "max_retained_containers", "poll_seconds"}
+            or type(gpu_jobs["enabled"]) is not bool):
+        raise ValueError("잘못된 GPU 작업 정책입니다.")
+    bounded_int(gpu_jobs["min_free_memory_mib"], 1024, 1048576, "min_free_memory_mib")
+    bounded_int(gpu_jobs["min_free_disk_mib"], 1024, 1048576, "min_free_disk_mib")
+    bounded_int(gpu_jobs["max_retained_containers"], 1, 1000, "max_retained_containers")
+    bounded_int(gpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
     if not isinstance(leases, dict) or set(leases) != fields:
         raise ValueError("잘못된 사용권 정책입니다.")
@@ -172,7 +180,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -319,6 +327,20 @@ class Store:
                     cpu_evidence TEXT NOT NULL, gpu_evidence TEXT NOT NULL
                 )""")
                 db.execute("PRAGMA user_version=12")
+                version = 12
+            if version == 12:
+                db.execute("""CREATE TABLE gpu_lease_workloads (
+                    lease_id INTEGER PRIMARY KEY REFERENCES leases(id), container_id TEXT NOT NULL UNIQUE,
+                    started_at TEXT NOT NULL, image_id TEXT NOT NULL, gpu_uuid TEXT NOT NULL,
+                    work_status TEXT NOT NULL DEFAULT 'starting' CHECK(work_status IN ('starting','running','completed','failed')),
+                    checked_at TEXT, exit_code INTEGER
+                )""")
+                db.execute("""CREATE TABLE gpu_lease_recovery_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, lease_id INTEGER NOT NULL UNIQUE REFERENCES leases(id),
+                    actor_uid TEXT NOT NULL, recorded_at TEXT NOT NULL, previous_reason TEXT NOT NULL,
+                    container_id TEXT NOT NULL, exit_code INTEGER NOT NULL
+                )""")
+                db.execute("PRAGMA user_version=13")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -532,7 +554,7 @@ class Store:
             db.execute("UPDATE service_deletion_requests SET status=?, decided_by=?, decided_at=? WHERE id=?",
                        ('approved' if approved else 'rejected', principal.uid, now, request_id))
 
-    def request_lease(self, principal, service_id, gpu_group, minutes, purpose=""):
+    def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None):
         role(principal, self.policy)
         settings = self.policy["leases"]
         if type(minutes) is not int or minutes not in settings["durations_minutes"]:
@@ -545,6 +567,8 @@ class Store:
             service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
             if not service or service["deleted_at"] is not None or service["status"] != "approved" or not json.loads(service["spec"])["gpu"]:
                 raise ValueError("승인된 GPU 서비스가 아닙니다.")
+            if allowed_modes is not None and json.loads(service["spec"])["mode"] not in allowed_modes:
+                raise ValueError("현재는 GPU 일회성 작업만 요청할 수 있습니다.")
             if service["owner_uid"] != principal.uid and role(principal, self.policy) != "admin":
                 raise PermissionError("서비스 소유자 또는 관리자만 요청할 수 있습니다.")
             # Until group mapping is defined by a trusted policy, each service is its own group.

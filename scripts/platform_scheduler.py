@@ -7,6 +7,7 @@ perform only graceful operations, and positively identify the managed workload.
 from contextlib import closing
 from datetime import datetime, timedelta
 import json
+import re
 
 from platform_state import timestamp, utcnow, validate_spec
 
@@ -107,7 +108,19 @@ class Scheduler:
                            (timestamp(utcnow()), lease["id"]))
                 return
             try:
-                self.runtime.start(lease)
+                proof = self.runtime.start(lease)
+                if getattr(self.runtime, "requires_persisted_proof", False):
+                    if (not isinstance(proof, dict) or set(proof) != {"container_id", "started_at", "image_id", "gpu_uuid"}
+                            or not isinstance(proof["container_id"], str) or not re.fullmatch(r"[a-f0-9]{64}", proof["container_id"])
+                            or not isinstance(proof["image_id"], str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", proof["image_id"])
+                            or not isinstance(proof["gpu_uuid"], str) or not re.fullmatch(r"GPU-[a-fA-F0-9-]{36}", proof["gpu_uuid"])
+                            or not isinstance(proof["started_at"], str)):
+                        raise ValueError("invalid workload identity")
+                    started = datetime.fromisoformat(proof["started_at"].replace("Z", "+00:00"))
+                    if started.tzinfo is None or started.utcoffset() is None:
+                        raise ValueError("invalid workload start time")
+                    db.execute("INSERT INTO gpu_lease_workloads(lease_id, container_id, started_at, image_id, gpu_uuid) VALUES (?, ?, ?, ?, ?)",
+                               (lease["id"], proof["container_id"], proof["started_at"], proof["image_id"], proof["gpu_uuid"]))
             except Exception:
                 db.execute("UPDATE leases SET status='recovery_required', reason='start failed; inspect workload and GPU' WHERE id=?",
                            (lease["id"],))
@@ -133,9 +146,23 @@ class Scheduler:
                     else:
                         expires = now + timedelta(minutes=row["requested_minutes"])
                         self._update(lease_id, state, "ready", started_at=timestamp(now), expires_at=timestamp(expires))
+                elif readiness in {"completed", "failed"}:
+                    if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                        self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
+                    elif self.runtime.gpu_idle() is True:
+                        self._update(lease_id, state, readiness, "workload exited", started_at=timestamp(now), ended_at=timestamp(now))
                 elif readiness != "starting":
                     self._update(lease_id, state, "recovery_required", "readiness uncertain or failed")
             elif state == "ready":
+                if hasattr(self.runtime, "work_result"):
+                    result = self.runtime.work_result(row["service_id"], lease_id)
+                    if result in {"completed", "failed"}:
+                        if self.runtime.gpu_idle() is True:
+                            self._update(lease_id, state, result, "workload exited", ended_at=timestamp(now))
+                        return
+                    if result != "running":
+                        self._update(lease_id, state, "recovery_required", "workload status could not be verified")
+                        return
                 if datetime.fromisoformat(row["expires_at"]) <= now:
                     # A concurrent extension is serialized with this transition;
                     # recheck the current expiry under the same write transaction.
@@ -154,7 +181,11 @@ class Scheduler:
                 if self.runtime.stop(row["service_id"], lease_id) is not True:
                     self._update(lease_id, state, "recovery_required", "graceful stop could not be verified")
                 elif self.runtime.gpu_idle() is True:
-                    self._update(lease_id, state, "completed", row["reason"] or "lease ended", ended_at=timestamp(now))
+                    outcome = self.runtime.work_result(row["service_id"], lease_id) if hasattr(self.runtime, "work_result") else "completed"
+                    if outcome not in {"completed", "failed"}:
+                        self._update(lease_id, state, "recovery_required", "workload exit could not be verified")
+                    else:
+                        self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
                 else:
                     self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
         except Exception:

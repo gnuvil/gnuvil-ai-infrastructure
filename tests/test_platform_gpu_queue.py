@@ -9,6 +9,7 @@ from test_platform_api import SECRET, req
 from platform_api import Dispatcher, handle
 from platform_gpu_queue import GpuQueueUnavailable
 from platform_state import Store, timestamp, utcnow
+from service_runtime import ControlRefused
 
 
 class GpuQueueTests(unittest.TestCase):
@@ -16,7 +17,7 @@ class GpuQueueTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.store = Store(Path(self.tmp.name) / 'state.db', POLICY)
-        self.store.register(MEMBER, {**SPEC, 'environment': {'PRIVATE': 'dont-share'}})
+        self.store.register(MEMBER, {**SPEC, 'mode': 'job', 'port': None, 'environment': {'PRIVATE': 'dont-share'}})
         self.store.decide(ADMIN, SPEC['id'], True)
         attest_gpu(self.store, SPEC['id'])
         self.request = req('platform-gpu-request', {'id': SPEC['id'], 'minutes': 60}, uid=MEMBER.uid)
@@ -26,6 +27,14 @@ class GpuQueueTests(unittest.TestCase):
             handle(self.store, self.request, SECRET)
         with self.store.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM leases').fetchone()[0], 0)
+
+    def test_web_service_is_not_accepted_by_job_only_runtime(self):
+        web = {**SPEC, 'id': 'gpu-web'}
+        self.store.register(OTHER, web)
+        self.store.decide(ADMIN, web['id'], True)
+        attest_gpu(self.store, web['id'])
+        with self.assertRaises(ValueError):
+            handle(self.store, req('platform-gpu-request', {'id': web['id'], 'minutes': 60}, uid=OTHER.uid), SECRET, gpu_enabled=True)
 
     def test_request_queue_privacy_and_cancel_while_unavailable(self):
         lease = handle(self.store, self.request, SECRET, gpu_enabled=True)['lease_id']
@@ -58,5 +67,38 @@ class GpuQueueTests(unittest.TestCase):
         dispatcher = Dispatcher(Path(self.tmp.name) / 'other.db', POLICY, SECRET)
         self.assertFalse(dispatcher.dispatch(req('platform-gpu-queue', {}))['available'])
         self.assertEqual(dispatcher.dispatch(self.request)['code'], 'gpu_unavailable')
+
+    def test_history_paginates_and_never_exposes_other_members(self):
+        with self.store.transaction() as db:
+            for uid in [MEMBER.uid] * 21 + [OTHER.uid]:
+                db.execute("""INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at)
+                              VALUES (?, ?, ?, 60, '', 'completed', ?)""", (uid, SPEC['id'], SPEC['id'], timestamp(utcnow())))
+        first = handle(self.store, req('platform-gpu-history', {'page': 1}, uid=MEMBER.uid), SECRET)
+        second = handle(self.store, req('platform-gpu-history', {'page': 2}, uid=MEMBER.uid), SECRET)
+        self.assertTrue(first['has_next'])
+        self.assertEqual((len(first['items']), len(second['items'])), (20, 1))
+        self.assertNotIn(OTHER.uid, str(first))
+        admin = handle(self.store, req('platform-gpu-history', {'page': 1}, uid=ADMIN.uid, groups='gnuvil-admins'), SECRET)
+        self.assertIn(OTHER.uid, str(admin))
+        with self.assertRaises(ValueError):
+            handle(self.store, req('platform-gpu-history', {'page': True}, uid=MEMBER.uid), SECRET)
+
+    def test_legacy_portal_control_is_fenced_from_active_lease(self):
+        dispatcher = Dispatcher(self.store.path, POLICY, SECRET)
+        dispatcher.guard_builtin_gpu('start')
+        lease = handle(self.store, self.request, SECRET, gpu_enabled=True)['lease_id']
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='starting' WHERE id=?", (lease,))
+        for action in ('start', 'switch', 'stop'):
+            with self.subTest(action=action), self.assertRaises(ControlRefused):
+                dispatcher.guard_builtin_gpu(action)
+
+    def test_enabled_scheduler_disables_builtin_portal_start_but_can_stop_idle_legacy_service(self):
+        from copy import deepcopy
+        policy = deepcopy(POLICY)
+        policy['gpu_jobs']['enabled'] = True
+        dispatcher = Dispatcher(self.store.path, policy, SECRET)
+        with self.assertRaises(ControlRefused): dispatcher.guard_builtin_gpu('start')
+        dispatcher.guard_builtin_gpu('stop')
 
 if __name__ == '__main__': unittest.main()

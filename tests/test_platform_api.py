@@ -76,6 +76,49 @@ class PlatformApiTests(unittest.TestCase):
         self.assertFalse(enabled.cpu_enabled)
         self.assertFalse(Path(self.temp.name, 'missing.db').exists())
 
+    def test_gpu_worker_is_disabled_by_default_and_missing_identity_fails_closed(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        dispatcher = Dispatcher(Path(self.temp.name) / 'disabled-gpu.db', POLICY, SECRET)
+        self.assertFalse(dispatcher.start_gpu_worker(None, {}))
+        policy = deepcopy(POLICY)
+        policy['gpu_jobs']['enabled'] = True
+        enabled = Dispatcher(Path(self.temp.name) / 'missing-gpu.db', policy, SECRET)
+        with patch('platform_identity_lookup.read_api_token', side_effect=OSError('unavailable')):
+            self.assertFalse(enabled.start_gpu_worker(None, {}))
+        self.assertFalse(enabled.gpu_enabled)
+        self.assertFalse(Path(self.temp.name, 'missing-gpu.db').exists())
+
+    def test_gpu_worker_recovers_then_retries_shared_lock_contention(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from service_runtime import ControlRefused
+        policy = deepcopy(POLICY)
+        policy['gpu_jobs']['enabled'] = True
+        policy['gpu_jobs']['poll_seconds'] = 2
+        dispatcher = Dispatcher(Path(self.temp.name) / 'gpu-worker.db', policy, SECRET)
+        retried, recovered = threading.Event(), threading.Event()
+        class Scheduler:
+            def __init__(self, *args): self.calls = 0
+            def recover_after_restart(self): recovered.set()
+            def tick(self):
+                self.calls += 1
+                if self.calls == 1: raise ControlRefused('lock busy')
+                retried.set()
+        with patch('platform_identity_lookup.read_api_token', return_value='x' * 48), \
+             patch('platform_identity_lookup.AuthentikMembership'), \
+             patch('platform_gpu_runtime.GpuDockerRuntime'), \
+             patch('platform_scheduler.Scheduler', Scheduler):
+            self.assertTrue(dispatcher.start_gpu_worker(None, {}))
+            try:
+                self.assertTrue(recovered.wait(2))
+                self.assertTrue(retried.wait(4))
+                self.assertTrue(dispatcher.gpu_enabled)
+            finally:
+                dispatcher._gpu_stop.set()
+                dispatcher._gpu_thread.join(timeout=2)
+            self.assertFalse(dispatcher.gpu_enabled)
+
     def test_cpu_worker_retries_lock_contention(self):
         from copy import deepcopy
         from unittest.mock import patch

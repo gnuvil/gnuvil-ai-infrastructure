@@ -13,7 +13,7 @@ from platform_discord import DiscordLinks, DiscordUnavailable
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
 
-def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
@@ -21,7 +21,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
     if action == "platform-gpu-queue" and data == {}:
-        return {"ok": True, **GpuQueue(store, available=gpu_enabled).snapshot(principal)}
+        return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled).snapshot(principal)}
     if action == "platform-gpu-request" and set(data) == {"id", "minutes"}:
         return {"ok": True, "lease_id": GpuQueue(store, available=gpu_enabled).request(principal, data["id"], data["minutes"])}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
@@ -32,6 +32,15 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-release" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).release(principal, data["lease_id"])
         return {"ok": True}
+    if action == "platform-gpu-logs" and set(data) == {"lease_id"}:
+        lease = GpuQueue(store, available=gpu_enabled).owned(principal, data["lease_id"])
+        if gpu_runtime is None:
+            raise GpuQueueUnavailable("GPU 작업 로그를 확인할 수 없습니다.")
+        return {"ok": True, "lease_id": lease["id"], "logs": gpu_runtime.logs(lease["service_id"], lease["id"])}
+    if action == "platform-gpu-history" and set(data) == {"page"}:
+        return {"ok": True, "logs_available": gpu_runtime is not None, **GpuQueue(store).history(principal, data["page"])}
+    if action == "platform-gpu-recover" and set(data) == {"lease_id"}:
+        return {"ok": True, "exit_code": GpuQueue(store, available=gpu_enabled).recover(principal, data["lease_id"], gpu_runtime)}
     if action == "platform-discord-status" and data == {}:
         return {"ok": True, "configured": discord_oauth is not None, "link": DiscordLinks(store, discord_oauth).status(principal)}
     if action == "platform-discord-begin" and data == {}:
@@ -225,12 +234,15 @@ class Dispatcher:
         self.image_lister = image_lister
         self.discord_oauth = discord_oauth
         self.gpu_enabled = gpu_enabled
+        self.gpu_runtime = None
         self.cpu_runtime = cpu_runtime
         self.cpu_enabled = cpu_enabled
         self._store = None
         self._lock = threading.Lock()
         self._cpu_thread = None
         self._cpu_stop = threading.Event()
+        self._gpu_thread = None
+        self._gpu_stop = threading.Event()
 
     def _get_store(self):
         import os
@@ -248,6 +260,26 @@ class Dispatcher:
                     raise OSError("State database cannot be a symlink")
                 self._store = Store(db_path, self.policy)
             return self._store
+
+    def guard_builtin_gpu(self, action):
+        """Called while the same host GPU lock is held; CLI does not call it."""
+        import os
+        from service_runtime import ControlRefused
+        if action not in {"start", "stop", "switch"}:
+            raise ControlRefused("GPU 제어 요청을 확인할 수 없습니다.")
+        if action != "stop" and self.policy["gpu_jobs"]["enabled"]:
+            raise ControlRefused("GPU 사용권 실행기가 활성화되어 있습니다. 사용권 대기열을 이용하세요.")
+        if not os.path.lexists(self.path) and not self.policy["gpu_jobs"]["enabled"]:
+            return
+        try:
+            store = self._get_store()
+            with closing(store.connect()) as db:
+                active = db.execute("""SELECT 1 FROM leases WHERE status IN
+                    ('starting','ready','draining','stopping','blocked','recovery_required') LIMIT 1""").fetchone()
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            raise ControlRefused("GPU 사용권 상태를 확인할 수 없습니다.") from exc
+        if active:
+            raise ControlRefused("GPU 사용권이 활성 상태이거나 복구 대기 중입니다. 사용권을 먼저 확인하세요.")
 
     def start_cpu_worker(self):
         """Enable only after explicit policy and trusted identity configuration."""
@@ -284,6 +316,52 @@ class Dispatcher:
         self._cpu_thread.start()
         return True
 
+    def start_gpu_worker(self, gpu, gpu_policy):
+        """Start only with explicit policy, live membership and shared GPU lock."""
+        import logging
+        import os
+        import threading
+        from platform_gpu_runtime import GpuDockerRuntime
+        from platform_identity_lookup import AuthentikMembership, read_api_token
+        from platform_scheduler import Scheduler
+        from service_runtime import ControlRefused
+        if not self.policy["gpu_jobs"]["enabled"]:
+            return False
+        try:
+            identity = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
+            store = self._get_store()
+            runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy)
+            scheduler = Scheduler(store, runtime)
+        except Exception as error:
+            logging.getLogger("gnuvil.controller").error("GPU worker unavailable: %s", type(error).__name__)
+            return False
+        self.gpu_runtime, self.gpu_enabled = runtime, False
+        def loop():
+            try:
+                while not self._gpu_stop.is_set():
+                    try:
+                        scheduler.recover_after_restart()
+                        break
+                    except (BlockingIOError, ControlRefused):
+                        self._gpu_stop.wait(self.policy["gpu_jobs"]["poll_seconds"])
+                if self._gpu_stop.is_set():
+                    return
+                self.gpu_enabled = True
+                while not self._gpu_stop.is_set():
+                    try:
+                        scheduler.tick()
+                    except (BlockingIOError, ControlRefused):
+                        # An administrator may be using the same GPU lock.
+                        pass
+                    self._gpu_stop.wait(self.policy["gpu_jobs"]["poll_seconds"])
+            except Exception as error:
+                logging.getLogger("gnuvil.controller").error("GPU worker stopped: %s", type(error).__name__)
+            finally:
+                self.gpu_enabled = False
+        self._gpu_thread = threading.Thread(target=loop, name="gpu-job-worker", daemon=True)
+        self._gpu_thread.start()
+        return True
+
     def dispatch(self, request):
         from platform_cpu_runtime import RuntimeRefused
         try:
@@ -292,7 +370,7 @@ class Dispatcher:
             authenticate(request["identity"], self.secret, self.policy)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
-                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled)
+                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except PreviewUnavailable as error:

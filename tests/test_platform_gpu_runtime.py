@@ -1,0 +1,255 @@
+"""GPU job runtime using mocked Docker and nvidia-smi; never launches containers."""
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from unittest.mock import Mock, patch
+import unittest
+
+from test_platform_state import POLICY, SPEC, MEMBER, ADMIN, attest_gpu
+from test_platform_api import SECRET, req
+from platform_api import handle
+from test_platform_image import metadata
+from test_platform_cpu_runtime import container, IMAGE_ID, CONTAINER_ID
+from platform_cpu_runtime import RuntimeRefused
+from platform_gpu_runtime import GpuDockerRuntime, GPU_LABEL
+from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
+from platform_scheduler import Scheduler
+from platform_state import Store, validate_spec
+
+GPU = 'GPU-12345678-1234-1234-1234-123456789abc'
+STARTED = '2026-01-01T00:00:00.000000000Z'
+JOB = validate_spec({**SPEC, 'id': 'gpu-job', 'mode': 'job', 'gpu': True, 'port': None, 'environment': {}}, POLICY)
+
+
+class FakeGpu:
+    def __init__(self): self.capability, self.idle = '7.0', True
+    def gpu_lock(self): return nullcontext()
+    def gpu_idle(self, limit): return self.idle
+    def run(self, args, **kwargs): return f'{GPU}, {self.capability}\n'
+
+
+class FakeCommand:
+    def __init__(self):
+        self.calls, self.created = [], False
+        self.obj = container()
+        self.obj['Config']['Labels'] = {GPU_LABEL: '1', 'com.docker.compose.project': 'gnuvil-gpu-lease-1'}
+        self.obj['HostConfig']['DeviceRequests'] = [{'Driver': 'nvidia', 'Count': 0, 'DeviceIDs': [GPU], 'Capabilities': [['gpu']], 'Options': {}}]
+    def __call__(self, args, **kwargs):
+        self.calls.append((args, kwargs))
+        if args[0] == 'info':
+            return json.dumps({'DockerRootDir': '/tmp', 'SecurityOptions': ['name=seccomp,profile=default'],
+                               'MemoryLimit': True, 'SwapLimit': True, 'CPUCfsQuota': True, 'PidsLimit': True})
+        if args[0] == 'ps':
+            query = ' '.join(args)
+            if '--all' in args:
+                if GPU_LABEL in query and 'com.docker.compose.project=' in query:
+                    return CONTAINER_ID if self.created else ''
+                if 'label=' in query:
+                    return CONTAINER_ID if self.created else ''
+            return CONTAINER_ID if self.created and self.obj['State'].get('Status') == 'running' else ''
+        if args[0] == 'compose': self.created = True; return ''
+        if args[:2] == ('container', 'inspect'): return json.dumps(self.obj)
+        if args[0] == 'start':
+            self.obj['State'] = {'Status': 'running', 'StartedAt': STARTED, 'ExitCode': 0}
+            return CONTAINER_ID
+        if args[0] == 'logs': return 'result\n<script>text</script>\x1b'
+        raise AssertionError(args)
+
+
+class GpuRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(Path(self.tmp.name) / 'state.db', POLICY)
+        self.store.register(MEMBER, JOB)
+        self.store.decide(ADMIN, JOB['id'], True)
+        attest_gpu(self.store, JOB['id'])
+        self.lease = self.store.request_lease(MEMBER, JOB['id'], JOB['id'], 60)
+        mem = Path(self.tmp.name) / 'meminfo'
+        mem.write_text('MemAvailable: 16777216 kB\n')
+        cpu = Path(self.tmp.name) / 'cpuinfo'
+        cpu.write_text('processor: 0\nflags: fpu avx sse\n')
+        self.command, self.gpu = FakeCommand(), FakeGpu()
+        self.runtime = GpuDockerRuntime(POLICY, Mock(is_current_member=lambda uid: True), self.store, self.gpu,
+                                        {'idle_memory_mib': 64}, command=self.command, inspector=lambda _: metadata(JOB),
+                                        meminfo=mem, cpuinfo=cpu)
+        self.disk = patch('platform_gpu_runtime.shutil.disk_usage', return_value=Mock(free=30 * 1024**3))
+        self.disk.start()
+        self.addCleanup(self.disk.stop)
+        self.scheduler = Scheduler(self.store, self.runtime)
+        self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def row(self):
+        with self.store.connect() as db:
+            return dict(db.execute('SELECT * FROM leases WHERE id=?', (self.lease,)).fetchone())
+
+    def test_scheduler_starts_attested_job_and_observes_exit(self):
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row()['status'], 'starting')
+        with self.store.connect() as db:
+            proof = db.execute('SELECT * FROM gpu_lease_workloads').fetchone()
+            self.assertEqual((proof['container_id'], proof['image_id'], proof['gpu_uuid']), (CONTAINER_ID, IMAGE_ID, GPU))
+        create = next((args, kw) for args, kw in self.command.calls if args[0] == 'compose')
+        import yaml
+        spec = yaml.safe_load(create[1]['input_text'])['services'][JOB['id']]
+        self.assertEqual(spec['image'], IMAGE_ID)
+        self.assertEqual(spec['network_mode'], 'none')
+        self.assertEqual(spec['deploy']['resources']['reservations']['devices'][0]['device_ids'], [GPU])
+        self.assertNotIn('ports', spec)
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual(self.row()['status'], 'ready')
+        snapshot = GpuQueue(self.store, available=True).snapshot(MEMBER)
+        self.assertEqual(snapshot['active']['work_status'], 'running')
+        self.assertTrue(snapshot['active']['work_checked_at'])
+        self.command.obj['State']['Status'] = 'exited'
+        self.command.obj['State']['ExitCode'] = 0
+        self.scheduler.tick(self.now + timedelta(seconds=2))
+        self.assertEqual(self.row()['status'], 'completed')
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT exit_code FROM gpu_lease_workloads').fetchone()[0], 0)
+        self.assertFalse(any(args[0] in {'kill', 'stop', 'rm', 'pull'} for args, _ in self.command.calls))
+
+    @unittest.skipUnless(shutil.which('docker'), 'Docker CLI is unavailable')
+    def test_compose_config_validates_pinned_gpu_device_without_daemon(self):
+        self.scheduler.tick(self.now)
+        create = next(kw for args, kw in self.command.calls if args[0] == 'compose')
+        result = subprocess.run(['docker', 'compose', '--file', '-', '--profile', 'member-' + JOB['id'], 'config', '--format', 'json'],
+                                input=create['input_text'], text=True, capture_output=True, cwd=self.tmp.name,
+                                env={**os.environ, 'COMPOSE_DISABLE_ENV_FILE': '1'}, timeout=15, check=True)
+        service = json.loads(result.stdout)['services'][JOB['id']]
+        self.assertEqual(service['image'], IMAGE_ID)
+        self.assertEqual(service['deploy']['resources']['reservations']['devices'][0]['device_ids'], [GPU])
+        self.assertEqual(service['network_mode'], 'none')
+        self.assertNotIn('ports', service)
+
+    def test_wrong_gpu_or_unverified_isolation_cannot_start(self):
+        self.gpu.capability = '8.0'
+        with self.assertRaises(RuntimeRefused): self.runtime.gpu_idle()
+        self.gpu.capability = '7.0'
+        self.command.obj['HostConfig']['Privileged'] = True
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.row()['status'], 'recovery_required')
+        self.assertFalse(any(args[0] == 'start' for args, _ in self.command.calls))
+
+    def test_device_or_bind_access_blocks_gpu_idle_even_without_gpu_processes(self):
+        self.command.created = True
+        self.command.obj['State'] = {'Status': 'running', 'StartedAt': STARTED}
+        self.command.obj['HostConfig']['DeviceRequests'] = None
+        for change in ({'Mounts': [{'Type': 'bind', 'Source': '/dev', 'Destination': '/hostdev'}]},
+                       {'HostConfig.DeviceCgroupRules': ['c 195:* rwm']}):
+            self.command.obj['Mounts'] = []
+            self.command.obj['HostConfig']['DeviceCgroupRules'] = None
+            if 'Mounts' in change:
+                self.command.obj['Mounts'] = change['Mounts']
+            else:
+                self.command.obj['HostConfig']['DeviceCgroupRules'] = change['HostConfig.DeviceCgroupRules']
+            with self.subTest(change=change):
+                self.assertFalse(self.runtime.gpu_idle())
+
+    def test_another_gpu_reservation_requires_recovery(self):
+        self.scheduler.tick(self.now)
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        with patch.object(self.runtime, '_running_gpu_containers', return_value={CONTAINER_ID, 'b' * 64}):
+            self.scheduler.tick(self.now + timedelta(seconds=2))
+        self.assertEqual(self.row()['status'], 'recovery_required')
+        self.assertFalse(any(args[0] in {'kill', 'stop', 'rm'} for args, _ in self.command.calls))
+
+    def test_cli_restart_or_gpu_override_requires_recovery(self):
+        self.scheduler.tick(self.now)
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.command.obj['State']['StartedAt'] = '2026-01-01T00:05:00Z'
+        self.scheduler.tick(self.now + timedelta(seconds=2))
+        self.assertEqual(self.row()['status'], 'recovery_required')
+        self.assertFalse(any(args[0] in {'kill', 'stop', 'rm'} for args, _ in self.command.calls))
+
+    def test_early_exit_failure_releases_gpu_without_forcing_stop(self):
+        self.scheduler.tick(self.now)
+        self.command.obj['State']['Status'] = 'exited'
+        self.command.obj['State']['ExitCode'] = 3
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.assertEqual(self.row()['status'], 'failed')
+        self.assertFalse(any(args[0] in {'kill', 'stop', 'rm'} for args, _ in self.command.calls))
+
+    def test_expired_busy_job_is_not_forced_to_stop(self):
+        self.scheduler.tick(self.now)
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.scheduler.tick(self.now + timedelta(minutes=61))
+        self.scheduler.tick(self.now + timedelta(minutes=62))
+        self.assertEqual(self.row()['status'], 'draining')
+        self.assertFalse(any(args[0] in {'kill', 'stop', 'rm'} for args, _ in self.command.calls))
+
+    def test_failed_job_during_drain_is_not_reported_as_completed(self):
+        self.scheduler.tick(self.now)
+        self.scheduler.tick(self.now + timedelta(seconds=1))
+        self.scheduler.tick(self.now + timedelta(minutes=61))
+        self.command.obj['State']['Status'] = 'exited'
+        self.command.obj['State']['ExitCode'] = 9
+        self.scheduler.tick(self.now + timedelta(minutes=62))
+        self.scheduler.tick(self.now + timedelta(minutes=63))
+        self.assertEqual(self.row()['status'], 'failed')
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT exit_code FROM gpu_lease_workloads').fetchone()[0], 9)
+
+    def test_logs_require_lease_owner_and_verified_container(self):
+        self.scheduler.tick(self.now)
+        payload = req('platform-gpu-logs', {'lease_id': self.lease}, uid=MEMBER.uid)
+        result = handle(self.store, payload, SECRET, gpu_runtime=self.runtime)
+        self.assertIn('result', result['logs'])
+        self.assertNotIn('\x1b', result['logs'])
+        with self.assertRaises(PermissionError):
+            handle(self.store, req('platform-gpu-logs', {'lease_id': self.lease}, uid='other'), SECRET, gpu_runtime=self.runtime)
+        self.command.obj['Config']['Labels'][GPU_LABEL] = '999'
+        with self.assertRaises(RuntimeRefused):
+            handle(self.store, payload, SECRET, gpu_runtime=self.runtime)
+
+    def test_v12_migration_does_not_invent_workload_identity(self):
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='starting' WHERE id=?", (self.lease,))
+            db.execute('DROP TABLE gpu_lease_recovery_events')
+            db.execute('DROP TABLE gpu_lease_workloads')
+            db.execute('PRAGMA user_version=12')
+        reopened = Store(self.store.path, POLICY)
+        scheduler = Scheduler(reopened, self.runtime)
+        scheduler.recover_after_restart()
+        with reopened.connect() as db:
+            self.assertEqual(db.execute('SELECT status FROM leases').fetchone()[0], 'recovery_required')
+            self.assertEqual(db.execute('SELECT count(*) FROM gpu_lease_workloads').fetchone()[0], 0)
+
+    def test_recovery_requires_admin_exited_container_and_idle_gpu(self):
+        self.scheduler.tick(self.now)
+        self.scheduler.recover_after_restart()
+        queue = GpuQueue(self.store)
+        with self.assertRaises(PermissionError): queue.recover(MEMBER, self.lease, self.runtime)
+        with self.assertRaises(GpuQueueUnavailable): queue.recover(ADMIN, self.lease, self.runtime)
+        self.command.obj['State']['Status'] = 'exited'
+        self.command.obj['State']['ExitCode'] = 3
+        self.gpu.idle = False
+        with self.assertRaises(GpuQueueUnavailable): queue.recover(ADMIN, self.lease, self.runtime)
+        self.assertEqual(self.row()['status'], 'recovery_required')
+        self.gpu.idle = True
+        self.assertEqual(queue.recover(ADMIN, self.lease, self.runtime), 3)
+        self.assertEqual(self.row()['status'], 'failed')
+        with self.store.connect() as db:
+            event = db.execute('SELECT actor_uid, exit_code FROM gpu_lease_recovery_events').fetchone()
+            self.assertEqual(tuple(event), (ADMIN.uid, 3))
+        self.assertFalse(any(args[0] in {'kill', 'stop', 'rm'} for args, _ in self.command.calls))
+
+    def test_recovery_can_identify_unique_lost_exited_container(self):
+        self.scheduler.tick(self.now)
+        with self.store.transaction() as db:
+            db.execute('DELETE FROM gpu_lease_workloads')
+            db.execute("UPDATE leases SET status='recovery_required', reason='start uncertain' WHERE id=?", (self.lease,))
+        self.command.obj['State']['Status'] = 'exited'
+        self.command.obj['State']['ExitCode'] = 0
+        self.assertEqual(GpuQueue(self.store).recover(ADMIN, self.lease, self.runtime), 0)
+        with self.store.connect() as db:
+            row = db.execute('SELECT container_id, exit_code FROM gpu_lease_workloads').fetchone()
+            self.assertEqual(tuple(row), (CONTAINER_ID, 0))
+        self.assertEqual(self.row()['status'], 'completed')
+
+if __name__ == '__main__': unittest.main()

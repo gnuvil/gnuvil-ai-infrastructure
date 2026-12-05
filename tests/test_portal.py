@@ -307,15 +307,39 @@ class GPUTransitionTests(unittest.TestCase):
         self.lock = patch.object(gpu, "LOCK_PATH", Path(self.temp.name) / "gpu.lock")
         self.lock.start()
         self.addCleanup(self.lock.stop)
+        lease_patch = patch.object(gpu, "active_lease_containers", return_value=[])
+        lease_patch.start()
+        self.addCleanup(lease_patch.stop)
         self.policy = {"services": {"chat": {"mode": "service", "probe_url": "http://127.0.0.1:9001"}, "image": "service"},
                        "stop_timeout_seconds": 1, "idle_timeout_seconds": 1, "idle_memory_mib": 64}
         self.config = {"services": {"chat": {"image": "chat:1"}, "image": {"image": "image:1"}}}
+
+    def test_running_lease_blocks_cli_without_stopping_it(self):
+        with patch.object(gpu, "active_lease_containers", return_value=["a" * 64]), \
+             patch.object(gpu, "stop_managed_services") as stop:
+            with self.assertRaises(RuntimeError):
+                gpu.transition("test", "chat", self.policy, self.config)
+        stop.assert_not_called()
 
     def test_start_from_idle_uses_same_transition(self):
         with patch.object(gpu, "active_containers", return_value=[]), patch.object(gpu, "check_images"), \
              patch.object(gpu, "gpu_idle", return_value=True), patch.object(gpu, "start_service") as start:
             gpu.transition("test", "chat", self.policy, self.config, safe=True)
         start.assert_called_once()
+
+    def test_portal_guard_runs_inside_gpu_lock_and_cli_remains_independent(self):
+        def guard():
+            with self.assertRaises(runtime.ControlRefused):
+                with gpu.gpu_lock():
+                    self.fail('guard must hold the GPU lock')
+            raise runtime.ControlRefused('active lease')
+        with patch.object(gpu, 'active_containers', return_value=[]), patch.object(gpu, 'check_images'), \
+             patch.object(gpu, 'gpu_idle', return_value=True), patch.object(gpu, 'start_service') as start:
+            with self.assertRaises(runtime.ControlRefused):
+                gpu.transition('test', 'chat', self.policy, self.config, safe=True, guard=guard)
+            start.assert_not_called()
+            gpu.transition('test', 'chat', self.policy, self.config)
+            start.assert_called_once()
 
     def test_duplicate_start_does_not_restart(self):
         with patch.object(gpu, "active_containers", side_effect=lambda project, targets: ["id"] if "chat" in targets else []), \
@@ -545,7 +569,8 @@ class ControllerTests(unittest.TestCase):
             self.controller.operation_lock.acquire()
             self.controller.execute("comfyui", controller_module.IDLE_STOP, False)
         self.assertEqual(stop.call_args.args[-1], "stop")
-        self.assertEqual(stop.call_args.kwargs, {"gpu_service": True, "min_idle_seconds": 14400})
+        self.assertEqual({key: value for key, value in stop.call_args.kwargs.items() if key != 'guard'}, {"gpu_service": True, "min_idle_seconds": 14400})
+        self.assertTrue(callable(stop.call_args.kwargs['guard']))
 
     def test_long_operation_does_not_block_snapshot_or_queue_more_work(self):
         entered, release = threading.Event(), threading.Event()
