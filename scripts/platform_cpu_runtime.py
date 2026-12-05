@@ -302,6 +302,32 @@ class CpuDockerRuntime:
             return {"id": run["container_id"], "state": "exited", "exit_code": state["ExitCode"]}
         raise RuntimeRefused("container state is unknown")
 
+    def cleanup_present(self, run):
+        container_id = run["container_id"]
+        if not isinstance(container_id, str) or not CONTAINER_ID.fullmatch(container_id):
+            raise RuntimeRefused("recorded container identity missing")
+        project = "gnuvil-cpu-run-" + str(run["id"])
+        filters = ("id=" + container_id, "label=" + LABEL + "=" + str(run["id"]),
+                   "label=com.docker.compose.project=" + project)
+        candidates = [self.command(("ps", "--all", "--quiet", "--no-trunc", "--filter", selector), timeout=1.5).splitlines()
+                      for selector in filters]
+        if not any(candidates):
+            return False
+        if any(ids != [container_id] for ids in candidates):
+            raise RuntimeRefused("recorded job does not match current resources")
+        obj = self._owned(run)
+        state = obj["State"]
+        if ((obj["Config"]["Labels"] or {}).get("com.docker.compose.project") != project
+                or state.get("Status") != "exited" or state.get("ExitCode") != run["exit_code"]):
+            raise RuntimeRefused("job exit must match its recorded result")
+        return True
+
+    def remove_exited(self, run):
+        if self.cleanup_present(run):
+            container_id = run["container_id"]
+            if self.command(("container", "rm", "--", container_id), timeout=3).strip() != container_id:
+                raise RuntimeRefused("container removal not confirmed")
+
     def logs(self, run):
         self._owned(run)
         text = self.command(("logs", "--tail", "200", "--", run["container_id"]), timeout=3, max_output=65536, combine_stderr=True)

@@ -106,7 +106,11 @@ class CpuJobs:
                    (SELECT recorded_at FROM cpu_recovery_events WHERE run_id=cpu_runs.id) AS recovered_at,
                    (SELECT count(*) FROM cpu_retry_events WHERE run_id=cpu_runs.id) AS retry_count,
                    (SELECT requested_at FROM cpu_retry_events WHERE run_id=cpu_runs.id ORDER BY id DESC LIMIT 1) AS last_retry_at,
-                   (SELECT actor_uid FROM cpu_retry_events WHERE run_id=cpu_runs.id ORDER BY id DESC LIMIT 1) AS last_retry_by FROM cpu_runs"""
+                   (SELECT actor_uid FROM cpu_retry_events WHERE run_id=cpu_runs.id ORDER BY id DESC LIMIT 1) AS last_retry_by,
+                   (SELECT requested_at FROM cpu_run_cleanup WHERE run_id=cpu_runs.id) AS cleanup_requested_at,
+                   (SELECT finished_at FROM cpu_run_cleanup WHERE run_id=cpu_runs.id) AS cleaned_at,
+                   (container_id IS NOT NULL AND status IN ('completed','failed') AND exit_code IS NOT NULL AND ended_at IS NOT NULL)
+                       AS cleanup_allowed FROM cpu_runs"""
         if clauses: query += " WHERE " + " AND ".join(clauses)
         with closing(self.store.connect()) as db:
             rows = db.execute(query + " ORDER BY id DESC LIMIT 21 OFFSET ?", (*params, (page - 1) * 20)).fetchall()
@@ -126,6 +130,38 @@ class CpuJobs:
         if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
             raise PermissionError("작업을 볼 권한이 없습니다.")
         return dict(row)
+
+    def cleanup(self, principal, run_id, runtime):
+        from platform_cpu_runtime import RuntimeRefused
+
+        if role(principal, self.store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if type(run_id) is not int or run_id < 1:
+            raise ValueError("작업 번호를 확인하세요.")
+        if runtime is None:
+            raise RecoveryUnavailable("CPU 작업 실행기를 확인할 수 없습니다.")
+        try:
+            with runtime.exclusive():
+                with closing(self.store.connect()) as db:
+                    run = db.execute("""SELECT r.*, c.requested_at AS cleanup_requested_at, c.finished_at AS cleaned_at
+                        FROM cpu_runs r LEFT JOIN cpu_run_cleanup c ON c.run_id=r.id WHERE r.id=?""", (run_id,)).fetchone()
+                if not run or run["status"] not in {"completed", "failed"} or not run["ended_at"] or type(run["exit_code"]) is not int:
+                    raise RecoveryUnavailable("종료가 확인된 CPU 작업만 정리할 수 있습니다.")
+                if run["cleaned_at"]:
+                    return
+                if not run["cleanup_requested_at"]:
+                    if not runtime.cleanup_present(run):
+                        raise RecoveryUnavailable("정리할 컨테이너를 확인할 수 없습니다.")
+                    with self.store.transaction() as db:
+                        db.execute("INSERT INTO cpu_run_cleanup(run_id,actor_uid,requested_at) VALUES (?,?,?)",
+                                   (run_id, principal.uid, timestamp(utcnow())))
+                runtime.remove_exited(run)
+                with self.store.transaction() as db:
+                    db.execute("UPDATE cpu_run_cleanup SET finished_at=? WHERE run_id=?", (timestamp(utcnow()), run_id))
+        except BlockingIOError as exc:
+            raise RecoveryUnavailable("다른 CPU 작업이 처리 중입니다. 잠시 후 다시 시도하세요.") from exc
+        except (RuntimeRefused, ValueError, KeyError, TypeError) as exc:
+            raise RecoveryUnavailable("종료된 컨테이너를 확인하거나 정리할 수 없습니다.") from exc
 
     def cancel(self, principal, run_id):
         actor_role = role(principal, self.store.policy)

@@ -552,6 +552,25 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, message=result.get("message", "작업을 취소할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, message="대기 중인 CPU 작업을 취소했습니다.")
 
+    @app.post("/platform/cpu-cleanup", response_class=HTMLResponse)
+    async def platform_cpu_cleanup(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            run_id = fields.get("run_id", "")
+            if set(fields) != {"run_id", "confirm"} or fields["confirm"] != "yes" or not re.fullmatch(r"[1-9][0-9]{0,17}", run_id):
+                raise ValueError("Invalid cleanup request")
+            result = await call(request, "platform-cpu-cleanup", {"run_id": int(run_id), "confirmed": True})
+        except PermissionError:
+            return HTMLResponse("운영진 권한을 확인하세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, section="jobs", message="정리 요청을 확인하세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("정리 결과를 확인할 수 없습니다. 작업 이력을 새로고침하세요.", status_code=503)
+        return await page(request, section="jobs", message="종료된 CPU 컨테이너를 정리했습니다." if result.get("ok")
+                          else result.get("message", "컨테이너 정리에 실패했습니다."),
+                          status=200 if result.get("ok") else 403 if result.get("code") == "forbidden" else 400)
+
     @app.post("/platform/cpu-recover", response_class=HTMLResponse)
     async def platform_cpu_recover(request: Request):
         try:

@@ -61,6 +61,7 @@ class PlatformStateTests(unittest.TestCase):
             db.execute('DROP TABLE IF EXISTS member_web_operations')
             db.execute('DROP TABLE IF EXISTS gpu_lease_cleanup')
             db.execute('DROP TABLE IF EXISTS gpu_idle_recovery_events')
+            db.execute('DROP TABLE IF EXISTS cpu_run_cleanup')
             db.execute("PRAGMA user_version=8")
         store = Store(self.store.path, POLICY)
         initial = store.notification_preferences(MEMBER)
@@ -201,7 +202,7 @@ class PlatformStateTests(unittest.TestCase):
             stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
         self.assertEqual(len(stores), 4)
         with self.store.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 19)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 20)
 
     def test_unknown_database_version_rejected(self):
         with self.store.connect() as db:

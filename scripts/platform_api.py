@@ -214,6 +214,12 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             raise PreviewUnavailable("CPU 작업 실행기가 설정되지 않았습니다.")
         CpuJobs(store).retry(principal, data["run_id"])
         return {"ok": True}
+    if action == "platform-cpu-cleanup" and set(data) == {"run_id", "confirmed"} and data["confirmed"] is True:
+        try:
+            CpuJobs(store).cleanup(principal, data["run_id"], cpu_runtime)
+        except RecoveryUnavailable as exc:
+            raise PreviewUnavailable(str(exc)) from exc
+        return {"ok": True}
     if action == "platform-cpu-recover" and set(data) == {"run_id"}:
         if role(principal, store.policy) != "admin":
             raise PermissionError("운영진 권한이 필요합니다.")

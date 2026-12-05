@@ -97,10 +97,11 @@ class ButtonTests(unittest.TestCase):
             db.execute('DROP TABLE IF EXISTS member_web_operations')
             db.execute('DROP TABLE IF EXISTS gpu_lease_cleanup')
             db.execute('DROP TABLE IF EXISTS gpu_idle_recovery_events')
+            db.execute('DROP TABLE IF EXISTS cpu_run_cleanup')
             db.execute('PRAGMA user_version=10')
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 19)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
             self.assertEqual(db.execute('SELECT discord_id FROM discord_links').fetchone()[0], self.discord)
             self.assertEqual(db.execute('SELECT status FROM leases').fetchone()[0], 'ready')
             self.assertEqual(db.execute('SELECT count(*) FROM discord_interaction_receipts').fetchone()[0], 0)

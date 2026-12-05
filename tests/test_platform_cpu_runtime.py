@@ -13,7 +13,7 @@ from test_platform_image import metadata
 import platform_cpu_runtime
 from platform_cpu_runtime import CpuDockerRuntime, RuntimeRefused, LABEL, STORAGE_LABEL
 from platform_state import Store, validate_spec
-from platform_cpu_jobs import CpuJobs, CpuScheduler
+from platform_cpu_jobs import CpuJobs, CpuScheduler, RecoveryUnavailable
 
 JOB = validate_spec({**SPEC, 'mode': 'job', 'gpu': False, 'port': None, 'environment': {}}, POLICY)
 IMAGE_ID = 'sha256:' + 'f' * 64
@@ -96,6 +96,48 @@ class RuntimeTests(unittest.TestCase):
         service = yaml.safe_load(create["input_text"])["services"][JOB["id"]]
         self.assertEqual(service["volumes"][0]["source"], source)
         self.assertEqual(service["network_mode"], "none")
+
+    def test_admin_cleanup_preserves_result_and_retries_lost_removal_response(self):
+        store = Store(Path(self.tmp.name) / "cleanup.db", POLICY)
+        store.register(MEMBER, JOB)
+        store.decide(ADMIN, JOB["id"], True)
+        store.attest_cpu_compatibility(ADMIN, 1, "Ivy Bridge compatibility verified")
+        jobs = CpuJobs(store)
+        run_id = jobs.submit(MEMBER, JOB["id"], "cpu-cleanup-test-request")
+        with store.transaction() as db:
+            db.execute("""UPDATE cpu_runs SET status='completed', ended_at='2026-01-01T00:00:00Z',
+                          container_id=?, exit_code=0 WHERE id=?""", (CONTAINER_ID, run_id))
+        obj = container()
+        obj["Config"]["Labels"] = {LABEL: str(run_id), "com.docker.compose.project": f"gnuvil-cpu-run-{run_id}"}
+        obj["State"] = {"Status": "running", "ExitCode": 0}
+        exists, removals = True, 0
+
+        def docker(args, **kwargs):
+            nonlocal exists, removals
+            if args[0] == "ps":
+                return CONTAINER_ID if exists else ""
+            if args[:2] == ("container", "inspect"):
+                return json.dumps(obj)
+            if args[:2] == ("container", "rm"):
+                self.assertEqual(args, ("container", "rm", "--", CONTAINER_ID))
+                exists = False
+                removals += 1
+                raise RuntimeRefused("response lost")
+            self.fail(args)
+
+        self.runtime.command = docker
+        with self.assertRaises(PermissionError):
+            jobs.cleanup(MEMBER, run_id, self.runtime)
+        with self.assertRaises(RecoveryUnavailable):
+            jobs.cleanup(ADMIN, run_id, self.runtime)
+        self.assertEqual(removals, 0)
+        obj["State"]["Status"] = "exited"
+        with self.assertRaises(RecoveryUnavailable):
+            jobs.cleanup(ADMIN, run_id, self.runtime)
+        jobs.cleanup(ADMIN, run_id, self.runtime)
+        row = jobs.search_history(MEMBER, {"service": "", "status": "", "from": "", "to": "", "page": 1})["items"][0]
+        self.assertEqual((removals, row["status"], row["exit_code"]), (1, "completed", 0))
+        self.assertIsNotNone(row["cleaned_at"])
 
     def test_scheduler_runtime_records_exit_without_real_docker(self):
         from datetime import datetime, timedelta, timezone
