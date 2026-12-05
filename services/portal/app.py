@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import secrets
 import time
-from urllib.parse import parse_qs
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -86,7 +85,7 @@ async def snapshot():
             previous = _cache or {}
             data = {"connected": False, "stale": True, "operation": None,
                     "metrics": previous.get("metrics", {}), "collected_at": previous.get("collected_at"), "services": {
-                key: {"state": "unknown", "reason": "서버와 연결되지 않았습니다. 운영자에게 문의하세요.", "can_stop": False}
+                key: {"state": "unknown", "reason": "서버와 연결되지 않았습니다. 운영자에게 문의하세요."}
                 for key in SETTINGS["services"]
             }}
         _cache, _cache_until = data, time.monotonic() + 2
@@ -138,7 +137,8 @@ async def platform_controller_request(payload):
     return await controller_request(payload)
 
 
-configure_platform(app, platform_controller_request, BASE, SETTINGS["public_origin"], EMBED_ORIGINS)
+configure_platform(app, platform_controller_request, BASE, SETTINGS["public_origin"], EMBED_ORIGINS,
+                   display_name=lambda request: (trusted_identity(request.headers) or {}).get("name"))
 
 
 def usage_percent(used, total=100):
@@ -160,9 +160,8 @@ def render(request, template, data, *, message=None, catalog=None):
         except (TypeError, ValueError):
             pass
     services = []
-    active_gpu = data.get("active_gpu")
     for key, definition in SETTINGS["services"].items():
-        state = data["services"].get(key, {"state": "unknown", "reason": "상태를 확인할 수 없습니다.", "can_stop": False})
+        state = data["services"].get(key, {"state": "unknown", "reason": "상태를 확인할 수 없습니다."})
         uptime = None
         try:
             started = datetime.fromisoformat(state.get("started_at", "").replace("Z", "+00:00"))
@@ -171,8 +170,7 @@ def render(request, template, data, *, message=None, catalog=None):
                 uptime = f"{seconds // 3600}시간 {(seconds % 3600) // 60}분" if seconds >= 3600 else f"{seconds // 60}분 {seconds % 60}초"
         except (ValueError, TypeError, OverflowError):
             pass
-        services.append({**definition, **state, "id": key, "uptime": uptime,
-                         "needs_confirm": "gpu_service" in definition and (active_gpu is None or any(other != definition["gpu_service"] for other in active_gpu))})
+        services.append({**definition, **state, "id": key, "uptime": uptime})
     categories = {}
     for service in services:
         categories.setdefault(service["category"], []).append(service)
@@ -313,43 +311,3 @@ async def model_action(request: Request, action: str):
         return JSONResponse({"detail": "올바르지 않은 요청입니다."}, status_code=400)
     except (OSError, TimeoutError):
         return JSONResponse({"detail": "Controller에 연결할 수 없습니다."}, status_code=503)
-
-
-@app.post("/services/{service}/{action}", response_class=HTMLResponse)
-async def control(request: Request, service: str, action: str):
-    global _cache_until
-    if service not in SETTINGS["services"] or action not in {"start", "stop", "switch"}:
-        return JSONResponse({"detail": "허용되지 않은 서비스 또는 요청입니다."}, status_code=400)
-    try:
-        raw = b""
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > 1024:
-                return JSONResponse({"detail": "요청이 너무 큽니다."}, status_code=413)
-        if request.headers.get("content-type", "").split(";")[0] == "application/x-www-form-urlencoded":
-            form = parse_qs(raw.decode(), strict_parsing=True) if raw else {}
-            if set(form) - {"confirm"} or form.get("confirm", ["false"]) not in [["true"], ["false"]]:
-                raise ValueError("Invalid form")
-            payload = {"confirm": form.get("confirm") == ["true"]}
-        else:
-            payload = json.loads(raw or b"{}")
-        if not isinstance(payload, dict) or set(payload) - {"confirm"} or type(payload.get("confirm", False)) is not bool:
-            raise ValueError("Invalid confirmation")
-        if action in {"start", "switch"}:
-            data = await snapshot()
-            state = data["services"].get(service, {})
-            if state.get("state") in {"stopped", "error", "unknown"} and not state.get("can_start", False):
-                return render(request, "dashboard.html", data,
-                              message=state.get("start_reason") or "현재 서비스를 시작할 수 없습니다.")
-        command = {"action": action, "service": service, "confirm": payload.get("confirm", False)}
-        actor = trusted_identity(request.headers)
-        if actor:
-            command["actor"] = actor
-        result = await controller_request(command)
-        message = result.get("message", "요청을 처리할 수 없습니다.")
-    except ValueError:
-        return JSONResponse({"detail": "올바르지 않은 요청입니다."}, status_code=400)
-    except (OSError, TimeoutError):
-        message = "Controller에 연결할 수 없습니다. 실제 서비스 상태를 확인한 뒤 다시 시도해 주세요."
-    _cache_until = 0
-    return render(request, "dashboard.html", await snapshot(), message=message)

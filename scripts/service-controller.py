@@ -31,22 +31,10 @@ module_spec = importlib.util.spec_from_file_location("gpu_switch", ROOT / "scrip
 gpu = importlib.util.module_from_spec(module_spec)
 module_spec.loader.exec_module(gpu)
 LOG = logging.getLogger("gnuvil.controller")
-IDLE_STOP = "idle-stop"
 IDLE_RETRY_SECONDS = 60
 HISTORY_RANGES = {600, 1800, 3600, 21600, 86400, 604800}
 HISTORY_INTERVAL = 10
 DOCKER_CGROUP = re.compile(r"(?:^|/)(?:docker-|docker/)([0-9a-f]{64})(?:\.scope|/|$)")
-
-
-def valid_actor(actor):
-    if actor is None:
-        return True
-    if not isinstance(actor, dict) or set(actor) != {"uid", "name", "username"}:
-        return False
-    return (bool(actor["uid"]) and bool(actor["name"])
-            and all(isinstance(v, str) and len(v) <= 256
-                    and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in v)
-                    for v in actor.values()))
 
 
 def external_gpu_containers(registered_ids, *, run=None, proc_root=Path("/proc")):
@@ -164,8 +152,6 @@ class Controller:
         self.operation = None
         self.errors = {}
         self.notice = None
-        self.started_by = {}
-        self.last_control = {}
         self.cache = None
         self.cache_time = 0
         self.cpu_sample = None
@@ -248,8 +234,7 @@ class Controller:
             now = time.monotonic()
             if now < self.idle_retry_at.get(key, 0):
                 continue
-            result = self.queue_operation(key, IDLE_STOP, False)
-            if result["ok"]:
+            if self.queue_idle_stop(key):
                 self.idle_retry_at[key] = now + IDLE_RETRY_SECONDS
                 break
 
@@ -260,29 +245,6 @@ class Controller:
             except Exception:
                 LOG.warning("host sampling failed")
             self.sampler_stop.wait(2)
-
-    def start_block_reason(self, key, states, active_gpu):
-        service = self.portal["services"][key]
-        if "gpu_service" not in service:
-            return ""
-        if active_gpu is None:
-            return "GPU 서비스 상태를 확인할 수 없어 시작할 수 없습니다."
-        for other in active_gpu:
-            if other == service["gpu_service"]:
-                continue
-            definition = next((value for value in self.portal["services"].values()
-                               if value.get("gpu_service") == other), {})
-            label = definition.get("name", other)
-            spec = portal_spec({"gpu_service": other}, self.policy)
-            if spec["mode"] == "job":
-                return f"{label} 작업이 실행 중이어서 전환할 수 없습니다."
-            if not (spec.get("probe_url") or spec.get("probe_socket")):
-                return f"{label}의 안전한 종료를 확인할 수 없어 전환할 수 없습니다."
-            other_state = next((states[other_key] for other_key, value in self.portal["services"].items()
-                                if value.get("gpu_service") == other), {})
-            if not other_state.get("can_stop", False):
-                return f"{label}이 작업 중이거나 작업 상태를 확인할 수 없어 전환할 수 없습니다."
-        return ""
 
     def snapshot(self):
         with self.cache_lock:
@@ -301,114 +263,63 @@ class Controller:
                 states[key]["state"] = "error"
                 states[key]["can_stop"] = False
             if self.operation:
-                key, action = self.operation
-                stopping = action in {"stop", IDLE_STOP}
-                phase = "stopping" if stopping else "starting"
-                if not stopping and portal_spec(self.portal["services"][key], self.policy)["mode"] == "job" and states[key]["state"] == "busy":
-                    phase = "busy"
-                group = self.portal["services"][key].get("gpu_service")
+                group = self.portal["services"][self.operation].get("gpu_service")
                 for card, state in states.items():
-                    if card == key or (group and self.portal["services"][card].get("gpu_service") == group):
-                        state.update(state=phase, can_stop=False,
-                                     reason="일회성 작업이 실행 중입니다. 완료될 때까지 기다려 주세요." if phase == "busy" else "요청을 처리하고 있습니다. 잠시 기다려 주세요.")
+                    if card == self.operation or (group and self.portal["services"][card].get("gpu_service") == group):
+                        state.update(state="stopping", can_stop=False,
+                                     reason="유휴 서비스를 안전하게 종료하고 있습니다.")
             for key, state in states.items():
                 instance_id = state.pop("_instance_id", None)
                 instance_started_at = state.pop("_instance_started_at", None)
                 companion_activities = state.pop("_companion_activities", {})
                 if key in companion_activities:
                     state["activity"] = companion_activities[key]
-                group = self.portal["services"][key].get("gpu_service", key)
                 if instance_id and isinstance(instance_started_at, str) and not snapshot["stale"]:
                     try:
                         datetime.fromisoformat(instance_started_at.replace("Z", "+00:00"))
                         state["started_at"] = instance_started_at
                     except ValueError:
                         pass
-                if group in self.last_control:
-                    state["last_control"] = self.last_control[group]
-                started = self.started_by.get(group)
-                if (started and instance_id == started["instance_id"] and instance_started_at == started["started_at"]
-                        and not snapshot["stale"]):
-                    state["started_by"] = started["actor"]
-                reason = self.start_block_reason(key, states, snapshot.get("active_gpu"))
-                state["start_reason"] = reason
-                state["can_start"] = state["state"] in {"stopped", "error"} and not reason and self.operation is None
+                # Shutdown eligibility stays inside the controller: the web has no stop button.
+                state.pop("can_stop", None)
             snapshot["services"] = states
             snapshot["operation"] = self.operation
             snapshot["notice"] = self.notice[0] if self.notice and time.monotonic() - self.notice[1] < 15 else None
         return snapshot
 
-    def submit(self, key, action, confirm, actor=None):
-        if key not in self.portal["services"] or action not in {"start", "stop", "switch"} or type(confirm) is not bool or not valid_actor(actor):
-            raise ValueError("등록되지 않은 서비스 또는 허용되지 않은 요청입니다.")
-        with self.state_lock:
-            group = self.portal["services"][key].get("gpu_service", key)
-            self.last_control[group] = {"action": action, "actor": actor}
-        LOG.info("operation requested: service=%s action=%s actor_uid=%s", key, action,
-                 actor["uid"] if actor else "unknown")
-        return self.queue_operation(key, action, confirm, actor) if actor else self.queue_operation(key, action, confirm)
-
-    def queue_operation(self, key, action, confirm, actor=None):
+    def queue_idle_stop(self, key):
+        """The only controller-initiated change outside the lease scheduler: a safe idle stop."""
         if not self.operation_lock.acquire(blocking=False):
-            with self.state_lock:
-                if self.operation == (key, action):
-                    return {"ok": True, "message": "이미 같은 요청을 처리하고 있습니다."}
-            return {"ok": False, "message": "다른 서비스 제어가 진행 중입니다. 잠시 후 다시 시도하세요."}
+            return False
         with self.state_lock:
-            self.operation = (key, action)
+            self.operation = key
             self.errors.pop(key, None)
             self.notice = None
-        self.worker.submit(self.execute, key, action, confirm, actor)
-        return {"ok": True, "message": "요청을 접수했습니다. 진행 상태가 자동으로 갱신됩니다."}
+        self.worker.submit(self.idle_stop, key)
+        return True
 
-    def execute(self, key, action, confirm, actor=None):
+    def idle_stop(self, key):
         try:
             service = self.portal["services"][key]
             spec = portal_spec(service, self.policy)
             gpu_service = "gpu_service" in service
-            if action == IDLE_STOP:
-                seconds = self.idle_shutdowns[key]
-                stopped = gpu.control_registered_service(self.project, spec, self.policy, self.compose, "stop",
-                                                          gpu_service=gpu_service, min_idle_seconds=seconds,
-                                                          guard=(lambda: self.platform.guard_builtin_gpu("stop")) if gpu_service else None)
-                if stopped:
-                    with self.state_lock:
-                        self.notice = (f"{service['name']} 서비스가 유휴 시간 기준에 따라 종료되었습니다.", time.monotonic())
-                    LOG.info("idle shutdown completed: service=%s threshold_seconds=%d", key, seconds)
-            elif gpu_service and action != "stop":
-                started = gpu.transition(self.project, service["gpu_service"], self.policy, self.compose,
-                                         safe=True, confirm_switch=confirm,
-                                         guard=lambda: self.platform.guard_builtin_gpu(action))
-            else:
-                started = gpu.control_registered_service(self.project, spec, self.policy, self.compose, action,
-                                                         gpu_service=gpu_service,
-                                                         guard=(lambda: self.platform.guard_builtin_gpu(action)) if gpu_service else None)
-            if action in {"start", "switch"} and started and spec["mode"] == "service":
-                try:
-                    ids = gpu.container_ids(self.project, spec["targets"][0], running=True)
-                    if len(ids) == 1:
-                        raw = gpu.run((*gpu.DOCKER, "inspect", "--format", "{{.State.StartedAt}}", ids[0])).strip()
-                        datetime.fromisoformat(raw.replace("Z", "+00:00"))
-                        with self.state_lock:
-                            self.started_by[service.get("gpu_service", key)] = {"instance_id": ids[0], "actor": actor,
-                                                                                 "started_at": raw}
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    LOG.warning("service start attribution unavailable: service=%s", key)
-            LOG.info("operation completed: service=%s action=%s actor_uid=%s", key, action,
-                     actor["uid"] if actor else "unknown")
-        except ControlRefused as error:
-            if action != IDLE_STOP:
+            seconds = self.idle_shutdowns[key]
+            stopped = gpu.stop_registered_service(
+                self.project, spec, self.policy,
+                gpu_service=gpu_service, min_idle_seconds=seconds,
+                guard=self.platform.guard_idle_stop if gpu_service else None)
+            if stopped:
                 with self.state_lock:
-                    self.notice = (str(error), time.monotonic())
-            LOG.info("operation refused: service=%s action=%s actor_uid=%s", key, action,
-                     actor["uid"] if actor else "unknown")
+                    self.notice = (f"{service['name']} 서비스가 유휴 시간 기준에 따라 종료되었습니다.", time.monotonic())
+                LOG.info("idle shutdown completed: service=%s threshold_seconds=%d", key, seconds)
+        except ControlRefused:
+            LOG.info("idle shutdown refused: service=%s", key)
         except Exception as error:
             # Never serialize subprocess stderr, paths or probe bodies to a browser.
-            message = str(error) if isinstance(error, RuntimeError) else "제어 작업에 실패했습니다. 운영자가 Controller 로그를 확인해야 합니다."
+            message = str(error) if isinstance(error, RuntimeError) else "유휴 종료에 실패했습니다. 운영자가 Controller 로그를 확인해야 합니다."
             with self.state_lock:
                 self.errors[key] = message
-            LOG.warning("operation failed: service=%s action=%s actor_uid=%s type=%s", key, action,
-                        actor["uid"] if actor else "unknown", type(error).__name__)
+            LOG.warning("idle shutdown failed: service=%s type=%s", key, type(error).__name__)
         finally:
             with self.state_lock:
                 self.operation = None
@@ -445,10 +356,6 @@ class Handler(socketserver.StreamRequestHandler):
                         raise ValueError("모델 삭제 전 llama.cpp를 종료하세요.")
                     controller.models.delete(request["name"])
                 result = {"ok": True}
-            elif isinstance(request, dict) and set(request) == {"action", "service", "confirm"}:
-                result = self.server.controller.submit(request["service"], request["action"], request["confirm"])
-            elif isinstance(request, dict) and set(request) == {"action", "service", "confirm", "actor"}:
-                result = self.server.controller.submit(request["service"], request["action"], request["confirm"], request["actor"])
             else:
                 raise ValueError("Invalid action")
         except (ValueError, ControlRefused) as error:

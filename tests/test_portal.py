@@ -1,11 +1,13 @@
 """Safety regressions: no Docker daemon, GPU, models or host changes required."""
 
 import asyncio
+from contextlib import closing
 from copy import deepcopy
 import importlib.util
 import io
 import http.client
 import socket
+import sqlite3
 import json
 from pathlib import Path
 import subprocess
@@ -83,7 +85,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_studio_supports_loopback_gateway_and_has_a_lifecycle_probe(self):
         studio = load_yaml(ROOT / "services/studio/compose.yaml")["services"]["studio"]
-        self.assertEqual(studio["ports"], ["127.0.0.1:8190:8000", "${GNUVIL_GPU_PROXY_BIND:-192.168.50.14}:8190:8000"])
+        self.assertEqual(studio["ports"], ["127.0.0.1:8190:8000", "${GNUVIL_GPU_PROXY_BIND:-127.0.0.2}:8190:8000"])
         self.assertEqual(self.portal["services"]["studio"]["url"], "https://ai-studio.gnuvil.org")
         self.assertEqual(service_spec("comfyui", self.policy["services"]["comfyui"])["companion_probe_sockets"],
                          ["/run/gnuvil-studio/lifecycle.sock"])
@@ -441,6 +443,50 @@ class GPUTransitionTests(unittest.TestCase):
                 thread.join()
 
 
+class MaintenanceLeaseGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name) / "platform.sqlite3"
+        patched = patch.object(gpu, "PLATFORM_STATE", self.state)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def lease(self, status):
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS leases (id INTEGER PRIMARY KEY, status TEXT)")
+            db.execute("DELETE FROM leases")
+            db.execute("INSERT INTO leases VALUES (7, ?)", (status,))
+            db.commit()
+
+    def test_no_platform_state_or_idle_queue_allows_maintenance(self):
+        gpu.refuse_lease_conflict(starting=True)
+        for status in ("queued", "completed", "failed", "cancelled"):
+            self.lease(status)
+            gpu.refuse_lease_conflict(starting=True)
+            gpu.refuse_lease_conflict(starting=False)
+
+    def test_running_lease_blocks_both_switch_and_off(self):
+        for status in ("starting", "ready", "draining", "stopping"):
+            self.lease(status)
+            for starting in (True, False):
+                with self.subTest(status=status, starting=starting), self.assertRaises(runtime.ControlRefused):
+                    gpu.refuse_lease_conflict(starting=starting)
+
+    def test_stuck_lease_allows_only_stopping(self):
+        for status in ("blocked", "recovery_required"):
+            self.lease(status)
+            gpu.refuse_lease_conflict(starting=False)
+            with self.assertRaises(runtime.ControlRefused):
+                gpu.refuse_lease_conflict(starting=True)
+
+    def test_unreadable_state_fails_closed(self):
+        self.state.write_bytes(b"not a database" * 100)
+        for starting in (True, False):
+            with self.assertRaises(runtime.ControlRefused):
+                gpu.refuse_lease_conflict(starting=starting)
+
+
 class ControllerTests(unittest.TestCase):
     def setUp(self):
         policy = gpu.read_policy()
@@ -497,11 +543,22 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.controller.history(invalid)
 
-    def test_unknown_service_arbitrary_action_and_bad_confirmation_rejected(self):
-        for key, action, confirm in (("../../etc/passwd", "start", False), ("gpu-smoke", "exec", False),
-                                     ("gpu-smoke", "idle-stop", False), ("gpu-smoke", "start", "yes")):
-            with self.assertRaises(ValueError):
-                self.controller.submit(key, action, confirm)
+    def test_socket_protocol_has_no_direct_start_stop_or_switch(self):
+        actor = {"uid": "u1", "name": "홍길동", "username": "hong"}
+        for action in ("start", "stop", "switch", "idle-stop"):
+            for payload in ({"action": action, "service": "gpu-smoke", "confirm": False},
+                            {"action": action, "service": "comfyui", "confirm": True, "actor": actor}):
+                handler = object.__new__(controller_module.Handler)
+                handler.request = Mock()
+                handler.rfile, handler.wfile = io.BytesIO(json.dumps(payload).encode() + b"\n"), io.BytesIO()
+                handler.server = Mock(controller=self.controller)
+                with patch.object(controller_module.gpu, "transition") as transition, \
+                     patch.object(controller_module.gpu, "stop_registered_service") as stop:
+                    handler.handle()
+                self.assertFalse(json.loads(handler.wfile.getvalue())["ok"], payload)
+                transition.assert_not_called()
+                stop.assert_not_called()
+        self.assertFalse(hasattr(self.controller, "submit"))
 
     def test_external_gpu_processes_are_mapped_to_actual_docker_cgroups(self):
         registered, external = "a" * 64, "b" * 64
@@ -525,83 +582,54 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(controller_module.external_gpu_containers(set(), run=Mock(return_value="")),
                          {"containers": [], "unknown_processes": 0})
 
-    def test_successful_start_attribution_survives_duplicate_but_not_new_instance(self):
-        actor = {"uid": "u1", "name": "홍길동", "username": "hong"}
-        self.controller.cache = {"services": {key: {"state": "ready", "reason": "", "can_stop": True,
-                                                         "_instance_id": "container-a", "_instance_started_at": "2026-11-29T00:00:00Z"}
-                                               for key in self.controller.portal["services"]},
-                                 "metrics": {}, "active_gpu": []}
-        self.controller.cache_time = time.monotonic()
-        with patch.object(controller_module.gpu, "transition", side_effect=[True, False]), \
-             patch.object(controller_module.gpu, "container_ids", return_value=["container-a"]), \
-             patch.object(controller_module.gpu, "run", return_value="2026-11-29T00:00:00Z"):
-            for user in (actor, {"uid": "u2", "name": "다른 사람", "username": "other"}):
-                self.controller.operation_lock.acquire()
-                self.controller.execute("comfyui", "start", False, user)
-        self.assertEqual(self.controller.snapshot()["services"]["comfyui"]["started_by"], actor)
-        self.controller.cache["services"]["comfyui"]["_instance_id"] = "container-b"
-        self.assertNotIn("started_by", self.controller.snapshot()["services"]["comfyui"])
-        self.controller.cache["services"]["comfyui"].update(_instance_id="container-a", _instance_started_at="2026-11-30T00:00:00Z")
-        self.assertNotIn("started_by", self.controller.snapshot()["services"]["comfyui"])
-
-    def test_untrusted_actor_schema_rejected(self):
-        for actor in ({"uid": "u\n1", "name": "x", "username": "y"}, {"uid": "1"}, {"uid": 1, "name": "x", "username": ""}):
-            with self.assertRaises(ValueError):
-                self.controller.submit("comfyui", "start", False, actor)
-
     def test_idle_shutdown_schedules_only_an_opted_in_ready_service_at_threshold(self):
         self.assertNotIn("gpu-smoke", self.controller.idle_shutdowns)
         self.controller.idle_shutdowns = {"comfyui": 14400}
         ready = {"state": "ready", "can_stop": True, "idle_seconds": 14400}
         states = {"comfyui": ready, "gpu-smoke": ready}
-        with patch.object(self.controller, "queue_operation", return_value={"ok": True}) as queue:
+        with patch.object(self.controller, "queue_idle_stop", return_value=True) as queue:
             for state in ({**ready, "state": "busy"}, {**ready, "can_stop": False},
                           {**ready, "idle_seconds": 14399}, {**ready, "idle_seconds": None}):
                 self.controller.schedule_idle_shutdown({**states, "comfyui": state})
             queue.assert_not_called()
             self.controller.schedule_idle_shutdown(states)
             self.controller.schedule_idle_shutdown(states)
-            queue.assert_called_once_with("comfyui", controller_module.IDLE_STOP, False)
+            queue.assert_called_once_with("comfyui")
 
     def test_automatic_shutdown_uses_the_shared_stop_path_with_the_idle_threshold(self):
         self.controller.idle_shutdowns = {"comfyui": 14400}
-        with patch.object(controller_module.gpu, "control_registered_service", return_value=True) as stop:
+        with patch.object(controller_module.gpu, "stop_registered_service", return_value=True) as stop:
             self.controller.operation_lock.acquire()
-            self.controller.execute("comfyui", controller_module.IDLE_STOP, False)
-        self.assertEqual(stop.call_args.args[-1], "stop")
-        self.assertEqual({key: value for key, value in stop.call_args.kwargs.items() if key != 'guard'}, {"gpu_service": True, "min_idle_seconds": 14400})
-        self.assertTrue(callable(stop.call_args.kwargs['guard']))
+            self.controller.idle_stop("comfyui")
+        self.assertEqual({key: value for key, value in stop.call_args.kwargs.items() if key != "guard"},
+                         {"gpu_service": True, "min_idle_seconds": 14400})
+        self.assertEqual(stop.call_args.kwargs["guard"], self.controller.platform.guard_idle_stop)
 
     def test_long_operation_does_not_block_snapshot_or_queue_more_work(self):
         entered, release = threading.Event(), threading.Event()
         def work(*args, **kwargs):
             entered.set()
             release.wait(2)
-        with patch.object(controller_module.gpu, "transition", side_effect=work):
+        self.controller.idle_shutdowns = {"gpu-smoke": 60}
+        with patch.object(controller_module.gpu, "stop_registered_service", side_effect=work):
             try:
-                self.assertTrue(self.controller.submit("gpu-smoke", "start", False)["ok"])
+                self.assertTrue(self.controller.queue_idle_stop("gpu-smoke"))
                 self.assertTrue(entered.wait(1))
-                self.assertTrue(self.controller.submit("gpu-smoke", "start", False)["ok"])
-                self.assertFalse(self.controller.submit("gpu-smoke", "stop", False)["ok"])
-                self.assertEqual(self.controller.snapshot()["services"]["gpu-smoke"]["state"], "starting")
+                self.assertFalse(self.controller.queue_idle_stop("gpu-smoke"))
+                self.assertEqual(self.controller.snapshot()["services"]["gpu-smoke"]["state"], "stopping")
             finally:
                 release.set()
                 self.controller.worker.shutdown()
 
-    def test_running_job_is_busy_while_worker_waits_for_exit(self):
-        with self.controller.state_lock:
-            self.controller.operation = ("gpu-smoke", "start")
-        self.controller.cache = {"services": {key: {"state": "busy", "reason": "job", "can_stop": False} for key in self.controller.portal["services"]}, "metrics": {}}
-        self.controller.cache_time = time.monotonic()
-        self.assertEqual(self.controller.snapshot()["services"]["gpu-smoke"]["state"], "busy")
-
-    def test_stale_stop_does_not_stop_other_service(self):
+    def test_idle_stop_does_nothing_when_the_service_is_already_gone(self):
+        self.controller.idle_shutdowns = {"comfyui": 60}
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(controller_module.gpu, "LOCK_PATH", Path(directory) / "lock"), \
              patch.object(controller_module.gpu, "active_containers", return_value=[]), \
+             patch.object(self.controller.platform, "guard_idle_stop"), \
              patch.object(controller_module.gpu, "stop_targets") as stop:
             self.controller.operation_lock.acquire()
-            self.controller.execute("gpu-smoke", "stop", False)
+            self.controller.idle_stop("comfyui")
         stop.assert_not_called()
 
     def test_shared_gpu_cards_are_sampled_once_and_show_the_same_operation(self):
@@ -612,11 +640,11 @@ class ControllerTests(unittest.TestCase):
             self.controller.refresh()
         targets = [tuple(call.args[3]["targets"]) for call in inspect.call_args_list]
         self.assertEqual(len(targets), len(set(targets)))
-        self.controller.operation = ("second-card", "stop")
+        self.controller.operation = "second-card"
         states = self.controller.snapshot()["services"]
         for key in ("second-card", "comfyui"):
             self.assertEqual(states[key]["state"], "stopping")
-            self.assertFalse(states[key]["can_stop"])
+            self.assertNotIn("can_stop", states[key])
 
     def test_sample_time_is_stable_until_new_collection_and_retained_when_stale(self):
         with patch.object(controller_module, "container_state", return_value={"state": "stopped", "reason": "", "can_stop": False}), \
@@ -633,26 +661,23 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(stale["metrics"]["cpu_percent"], 42)
         self.assertEqual(stale["services"]["gpu-smoke"]["state"], "unknown")
 
-    def test_unsafe_switch_is_disabled_from_actual_gpu_state(self):
-        self.controller.cache = {"services": {
-            "gpu-smoke": {"state": "stopped", "reason": "", "can_stop": False},
-            "comfyui": {"state": "ready", "reason": "", "can_stop": False},
-        }, "metrics": {}, "active_gpu": ["comfyui"]}
-        self.controller.cache_time = time.monotonic()
-        state = self.controller.snapshot()["services"]["gpu-smoke"]
-        self.assertFalse(state["can_start"])
-        self.assertIn("작업 상태", state["start_reason"])
-
-    def test_safety_refusal_does_not_change_container_state_to_error(self):
+    def test_snapshot_offers_no_start_or_stop_eligibility(self):
         self.controller.cache = {"services": {key: {"state": "stopped", "reason": "", "can_stop": False}
                                               for key in self.controller.portal["services"]}, "metrics": {}, "active_gpu": []}
         self.controller.cache_time = time.monotonic()
-        with patch.object(controller_module.gpu, "transition", side_effect=runtime.ControlRefused("안전한 종료 확인 불가")):
+        for state in self.controller.snapshot()["services"].values():
+            self.assertFalse({"can_start", "can_stop", "start_reason", "started_by", "last_control"} & state.keys())
+
+    def test_safety_refusal_does_not_change_container_state_to_error(self):
+        self.controller.cache = {"services": {key: {"state": "ready", "reason": "", "can_stop": True}
+                                              for key in self.controller.portal["services"]}, "metrics": {}, "active_gpu": []}
+        self.controller.cache_time = time.monotonic()
+        self.controller.idle_shutdowns = {"comfyui": 60}
+        with patch.object(controller_module.gpu, "stop_registered_service",
+                          side_effect=runtime.ControlRefused("안전한 종료 확인 불가")):
             self.controller.operation_lock.acquire()
-            self.controller.execute("gpu-smoke", "start", True)
-        snapshot = self.controller.snapshot()
-        self.assertEqual(snapshot["services"]["gpu-smoke"]["state"], "stopped")
-        self.assertEqual(snapshot["notice"], "안전한 종료 확인 불가")
+            self.controller.idle_stop("comfyui")
+        self.assertEqual(self.controller.snapshot()["services"]["comfyui"]["state"], "ready")
 
     def test_restart_reconstructs_container_state(self):
         with patch.object(controller_module, "container_state", return_value={"state": "busy", "reason": "job", "can_stop": False}), \
@@ -662,12 +687,14 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.snapshot()["services"]["gpu-smoke"]["state"], "busy")
 
     def test_failed_command_does_not_leak_stderr(self):
-        with patch.object(controller_module.gpu, "transition", side_effect=subprocess.CalledProcessError(1, "docker", stderr="SECRET_TOKEN")):
+        self.controller.idle_shutdowns = {"comfyui": 60}
+        with patch.object(controller_module.gpu, "stop_registered_service",
+                          side_effect=subprocess.CalledProcessError(1, "docker", stderr="SECRET_TOKEN")):
             self.controller.operation_lock.acquire()
-            self.controller.execute("gpu-smoke", "start", False)
+            self.controller.idle_stop("comfyui")
         snapshot = self.controller.snapshot()
         self.assertNotIn("SECRET_TOKEN", json.dumps(snapshot))
-        self.assertEqual(snapshot["services"]["gpu-smoke"]["state"], "error")
+        self.assertEqual(snapshot["services"]["comfyui"]["state"], "error")
 
     def test_unix_protocol_rejects_extra_fields_and_non_newline(self):
         for payload in (b'{"action":"snapshot","command":"id"}\n', b'{"action":"snapshot"}', b'x' * 4097):
@@ -685,7 +712,6 @@ class UnixTransportTests(unittest.TestCase):
             path = str(Path(directory) / "controller.sock")
             controller = Mock()
             controller.snapshot.return_value = {"services": {}, "metrics": {}}
-            controller.submit.return_value = {"ok": True, "message": "accepted"}
             try:
                 server = controller_module.Server(path, controller)
             except PermissionError:
@@ -697,8 +723,7 @@ class UnixTransportTests(unittest.TestCase):
                     response = asyncio.run(web.controller_request({"action": "snapshot"}))
                     self.assertEqual(response, {"ok": True, "data": {"services": {}, "metrics": {}}})
                     response = asyncio.run(web.controller_request({"action": "start", "service": "gpu-smoke", "confirm": False}))
-                    self.assertTrue(response["ok"])
-                controller.submit.assert_called_once_with("gpu-smoke", "start", False)
+                    self.assertFalse(response["ok"])
             finally:
                 server.shutdown()
                 server.server_close()
@@ -748,7 +773,7 @@ class WebTests(unittest.TestCase):
         # Fresh locks per isolated TestClient event loop.
         web._cache_lock = asyncio.Lock()
         self.headers = {"X-Portal-Token": "a" * 48}
-        self.data = {"services": {"gpu-smoke": {"state": "stopped", "reason": "", "can_stop": False, "can_start": True, "start_reason": ""}},
+        self.data = {"services": {"gpu-smoke": {"state": "stopped", "reason": ""}},
                      "metrics": {}, "operation": None, "active_gpu": []}
         self.mock = patch.object(web, "controller_request", side_effect=self.respond)
         self.request = self.mock.start()
@@ -847,22 +872,25 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.get("/", headers={"X-Portal-Token": "wrong"}).status_code, 403)
 
     def test_csrf_missing_or_cross_origin_rejected(self):
-        self.assertEqual(self.client.post("/services/gpu-smoke/start", headers=self.headers).status_code, 403)
+        body = {"name": "test.gguf", "confirm": True}
+        self.assertEqual(self.client.post("/models/delete", headers=self.headers, json=body).status_code, 403)
         headers = self.csrf_headers()
         headers["Origin"] = "https://evil.example"
-        self.assertEqual(self.client.post("/services/gpu-smoke/start", headers=headers).status_code, 403)
+        self.assertEqual(self.client.post("/models/delete", headers=headers, json=body).status_code, 403)
 
-    def test_service_actions_and_form_submission(self):
+    def test_portal_has_no_direct_service_control(self):
         headers = self.csrf_headers()
-        self.assertEqual(self.client.post("/services/gpu-smoke/start", headers=headers, data={"confirm": "false"}).status_code, 200)
-        self.assertIn({"action": "start", "service": "gpu-smoke", "confirm": False}, [call.args[0] for call in self.request.call_args_list])
-
-    def test_unknown_service_and_bad_action_and_bad_body_rejected(self):
-        headers = self.csrf_headers()
-        for url in ("/services/unknown/start", "/services/gpu-smoke/exec"):
-            self.assertEqual(self.client.post(url, headers=headers).status_code, 400)
-        self.assertEqual(self.client.post("/services/gpu-smoke/start", headers=headers, json={"command": "id"}).status_code, 400)
-        self.assertNotIn("command", str(self.request.call_args))
+        self.request.reset_mock()
+        for action in ("start", "stop", "switch"):
+            for service in ("gpu-smoke", "comfyui", "studio", "llamacpp"):
+                response = self.client.post(f"/services/{service}/{action}", headers=headers, json={"confirm": True})
+                self.assertIn(response.status_code, (404, 405))
+        self.request.assert_not_called()
+        self.assertFalse([route.path for route in web.app.routes if "{action}" in route.path and route.path.startswith("/services")])
+        for page in ("/", "/services", "/services/comfyui"):
+            html = self.client.get(page, headers=self.headers).text
+            self.assertNotIn("hx-post", html)
+            self.assertNotIn("/start", html)
 
     def test_gpu_absence_and_controller_failure_render_unknown_not_fake_values(self):
         with patch.object(web, "controller_request", side_effect=OSError("SECRET_PATH")):
@@ -884,15 +912,14 @@ class WebTests(unittest.TestCase):
     def test_activity_card_separates_summary_users_and_unknown_work(self):
         self.data["active_gpu"] = ["comfyui"]
         self.data["services"]["comfyui"] = {
-            "state": "busy", "reason": "진행 중인 작업이 있습니다.", "can_stop": False,
-            "started_at": "2026-11-29T00:00:00Z", "started_by": {"name": "홍길동"},
+            "state": "busy", "reason": "진행 중인 작업이 있습니다.",
+            "started_at": "2026-11-29T00:00:00Z",
             "activity": {"active_users": [{"uid": "1", "name": "홍길동", "running": 1, "queued": 0},
                                           {"uid": "2", "name": "김민수", "running": 0, "queued": 2}],
                          "unknown_running": 0, "unknown_queued": 1},
         }
         response = self.client.get("/", headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("시작 요청자", response.text)
         self.assertIn("가동 시간", response.text)
         self.assertIn("실행 1 · 대기 3", response.text)
         self.assertIn("홍길동", response.text)
@@ -948,16 +975,11 @@ class WebTests(unittest.TestCase):
 
     def test_large_body_and_forged_confirmation_rejected(self):
         headers = self.csrf_headers()
-        self.assertEqual(self.client.post("/services/gpu-smoke/start", headers=headers, content="x" * 2048).status_code, 413)
-        self.assertEqual(self.client.post("/services/gpu-smoke/start", headers=headers, data={"confirm": "yes"}).status_code, 400)
-        self.assertEqual(self.client.post("/services/gpu-smoke/start", headers=headers, json={"confirm": 1}).status_code, 400)
-        self.assertTrue(all(call.args[0]["action"] == "snapshot" for call in self.request.call_args_list))
-
-    def test_confirm_required_if_active_gpu_is_not_exposed_in_portal(self):
-        self.data["active_gpu"] = ["unlisted-gpu"]
-        response = self.client.get("/services", headers=self.headers)
-        self.assertIn("hx-confirm=", response.text)
-        self.assertIn('name="confirm" value="true"', response.text)
+        self.request.reset_mock()
+        self.assertEqual(self.client.post("/models/delete", headers=headers, content="x" * 4096).status_code, 400)
+        self.assertEqual(self.client.post("/models/delete", headers=headers, json={"name": "a.gguf", "confirm": "yes"}).status_code, 400)
+        self.assertEqual(self.client.post("/models/delete", headers=headers, json={"name": "a.gguf", "confirm": 1}).status_code, 400)
+        self.assertFalse([call for call in self.request.call_args_list if call.args[0]["action"] == "model-delete"])
 
     def test_collected_time_uses_host_timestamp_in_korea_time(self):
         self.data["collected_at"] = "2026-11-26T01:02:03+00:00"
@@ -969,18 +991,6 @@ class WebTests(unittest.TestCase):
         response = self.client.get("/", headers=self.headers)
         self.assertIn("수집 시각 확인 불가", response.text)
         self.assertNotIn("<time ", response.text)
-
-    def test_blocked_switch_has_no_active_form_and_sends_no_control_request(self):
-        self.data["active_gpu"] = ["comfyui"]
-        self.data["services"]["gpu-smoke"].update(can_start=False, start_reason="ComfyUI의 안전한 종료를 확인할 수 없어 전환할 수 없습니다.")
-        headers = self.csrf_headers()
-        response = self.client.get("/services", headers=self.headers)
-        self.assertIn("전환 불가", response.text)
-        self.assertNotIn('hx-post="/services/gpu-smoke/start"', response.text)
-        response = self.client.post("/services/gpu-smoke/start", headers=headers, json={"confirm": True})
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("안전한 종료", response.text)
-        self.assertTrue(all(call.args[0]["action"] == "snapshot" for call in self.request.call_args_list))
 
     def test_spinner_renders_only_while_starting_or_stopping(self):
         for state in ("starting", "stopping", "ready", "stopped", "busy"):

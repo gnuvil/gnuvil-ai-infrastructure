@@ -132,8 +132,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             return {"ok": True}
     if action == "platform-gpu-queue" and data == {}:
         return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)}
-    if action == "platform-gpu-request" and set(data) == {"id", "minutes"}:
-        return {"ok": True, "lease_id": GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).request(principal, data["id"], data["minutes"])}
+    if action == "platform-gpu-request" and set(data) in ({"id", "minutes"}, {"id", "minutes", "name"}):
+        queue = GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ()))
+        return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"))}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
@@ -438,14 +439,14 @@ class Dispatcher:
                 self._store = Store(db_path, self.policy)
             return self._store
 
-    def guard_builtin_gpu(self, action):
-        """Called while the same host GPU lock is held; CLI does not call it."""
+    def guard_idle_stop(self):
+        """Idle shutdown never touches a leased or unverifiable GPU workload.
+
+        Called while the shared host GPU lock is held. There is no matching
+        start guard: only the lease scheduler starts GPU services for members.
+        """
         import os
         from service_runtime import ControlRefused
-        if action not in {"start", "stop", "switch"}:
-            raise ControlRefused("GPU 제어 요청을 확인할 수 없습니다.")
-        if action != "stop" and self.policy["gpu_jobs"]["enabled"]:
-            raise ControlRefused("GPU 사용권 실행기가 활성화되어 있습니다. 사용권 대기열을 이용하세요.")
         if not os.path.lexists(self.path) and not self.policy["gpu_jobs"]["enabled"]:
             return
         try:

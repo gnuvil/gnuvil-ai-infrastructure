@@ -42,7 +42,7 @@ def nav_state(request):
         return {"role": None, "uid": None}
 
 
-def configure(app, controller_request, base, origin, embed_origins=()):
+def configure(app, controller_request, base, origin, embed_origins=(), display_name=lambda request: None):
     templates = Jinja2Templates(directory=base / "templates")
     templates.env.globals["nav_state"] = nav_state
 
@@ -320,6 +320,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
                     raise ValueError("사용 시간을 확인하세요.")
                 data = {"id": fields["id"], "minutes": int(value)}
+                if name := display_name(request):
+                    data["name"] = name[:48]
             elif action == "gpu-recover-absent" and set(fields) == {"lease_id", "confirm"} and fields["confirm"] == "yes":
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")

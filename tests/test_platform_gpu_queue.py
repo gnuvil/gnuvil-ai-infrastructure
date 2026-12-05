@@ -119,22 +119,51 @@ class GpuQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             handle(self.store, req("platform-gpu-history", {**filters, "from": "2026-01-02"}, uid=MEMBER.uid), SECRET)
 
-    def test_legacy_portal_control_is_fenced_from_active_lease(self):
+    def test_idle_shutdown_is_fenced_from_active_lease(self):
         dispatcher = Dispatcher(self.store.path, POLICY, SECRET)
-        dispatcher.guard_builtin_gpu('start')
+        dispatcher.guard_idle_stop()
+        lease = handle(self.store, self.request, SECRET, gpu_enabled=True)['lease_id']
+        dispatcher.guard_idle_stop()  # Waiting members do not pin an unleased service.
+        for status in ('starting', 'ready', 'draining', 'stopping', 'blocked', 'recovery_required'):
+            with self.store.transaction() as db:
+                db.execute("UPDATE leases SET status=? WHERE id=?", (status, lease))
+            with self.subTest(status=status), self.assertRaises(ControlRefused):
+                dispatcher.guard_idle_stop()
+
+    def test_no_direct_builtin_start_guard_remains(self):
+        # The scheduler is the only start path, whether or not it is enabled.
+        self.assertFalse(hasattr(Dispatcher, 'guard_builtin_gpu'))
+
+    def test_members_see_holder_names_not_account_ids(self):
+        named = req('platform-gpu-request', {'id': SPEC['id'], 'minutes': 60, 'name': '홍길동'}, uid=MEMBER.uid)
+        handle(self.store, named, SECRET, gpu_enabled=True)
+        view = handle(self.store, req('platform-gpu-queue', {}, uid=OTHER.uid), SECRET)
+        self.assertEqual(view['waiting'][0]['holder_name'], '홍길동')
+        self.assertNotIn(MEMBER.uid, str(view))
+
+    def test_unusable_holder_names_are_ignored_not_stored(self):
+        for index, name in enumerate(('', ' ', 'x' * 49, 'bad\nname', 7)):
+            with self.subTest(name=name):
+                request = req('platform-gpu-request', {'id': SPEC['id'], 'minutes': 60, 'name': name}, uid=MEMBER.uid)
+                lease = handle(self.store, request, SECRET, gpu_enabled=True)['lease_id']
+                view = handle(self.store, req('platform-gpu-queue', {}, uid=MEMBER.uid), SECRET)
+                self.assertIsNone(view['waiting'][0]['holder_name'])
+                handle(self.store, req('platform-gpu-cancel', {'lease_id': lease}, uid=MEMBER.uid), SECRET)
+
+    def test_snapshot_explains_why_extension_is_unavailable(self):
         lease = handle(self.store, self.request, SECRET, gpu_enabled=True)['lease_id']
         with self.store.transaction() as db:
-            db.execute("UPDATE leases SET status='starting' WHERE id=?", (lease,))
-        for action in ('start', 'switch', 'stop'):
-            with self.subTest(action=action), self.assertRaises(ControlRefused):
-                dispatcher.guard_builtin_gpu(action)
-
-    def test_enabled_scheduler_disables_builtin_portal_start_but_can_stop_idle_legacy_service(self):
-        from copy import deepcopy
-        policy = deepcopy(POLICY)
-        policy['gpu_jobs']['enabled'] = True
-        dispatcher = Dispatcher(self.store.path, policy, SECRET)
-        with self.assertRaises(ControlRefused): dispatcher.guard_builtin_gpu('start')
-        dispatcher.guard_builtin_gpu('stop')
+            db.execute("UPDATE leases SET status='ready', expires_at=? WHERE id=?",
+                       (timestamp(utcnow() + timedelta(minutes=60)), lease))
+        view = lambda: handle(self.store, req('platform-gpu-queue', {}, uid=MEMBER.uid), SECRET)['active']['extend_block']
+        self.assertIsNone(view())
+        self.store.register(OTHER, {**SPEC, 'id': 'other-job', 'mode': 'job', 'port': None})
+        self.store.decide(ADMIN, 'other-job', True)
+        attest_gpu(self.store, 'other-job')
+        handle(self.store, req('platform-gpu-request', {'id': 'other-job', 'minutes': 60}, uid=OTHER.uid), SECRET, gpu_enabled=True)
+        self.assertEqual(view(), 'waiting')
+        with self.assertRaisesRegex(ValueError, '대기 중이어서'):
+            handle(self.store, req('platform-gpu-extend', {'lease_id': lease, 'expected_extensions': 0}, uid=MEMBER.uid),
+                   SECRET, gpu_enabled=True)
 
 if __name__ == '__main__': unittest.main()

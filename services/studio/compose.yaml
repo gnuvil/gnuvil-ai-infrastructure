@@ -29,7 +29,7 @@ services:
       LOCAL_AI_IDLE_FREE_SECONDS: "0"
     ports:
       - "127.0.0.1:8190:8000"
-      - "${GNUVIL_GPU_PROXY_BIND:-192.168.50.14}:8190:8000"
+      - "${GNUVIL_GPU_PROXY_BIND:-127.0.0.2}:8190:8000"
     volumes:
       - /srv/ai-data/state/studio:/data/state
       - /srv/ai-data/outputs/studio:/data/outputs

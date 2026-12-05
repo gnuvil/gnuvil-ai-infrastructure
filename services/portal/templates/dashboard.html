@@ -63,7 +63,7 @@
       {% for group in active %}
         {% set candidates = services|selectattr('gpu_service', 'defined')|selectattr('gpu_service', 'equalto', group)|list %}
         {% set service = candidates|selectattr('activity', 'defined')|first or candidates|first %}
-        {% if service %}<div class="gpu-work-card"><div class="gpu-work-summary"><strong>{{ service.name }}</strong> · {{ states.get(service.state, '확인 불가') }}{% if service.started_at %}<p>시작 요청자 {{ service.started_by.name if service.started_by else '사용자 미확인' }} · 가동 시간 {{ service.uptime or '확인 불가' }}</p>{% endif %}</div>
+        {% if service %}<div class="gpu-work-card"><div class="gpu-work-summary"><strong>{{ service.name }}</strong> · {{ states.get(service.state, '확인 불가') }}{% if service.started_at %}<p>가동 시간 {{ service.uptime or '확인 불가' }}</p>{% endif %}</div>
         {% if service.activity and not stale %}
         {% set totals = namespace(running=service.activity.get('unknown_running', 0), queued=service.activity.get('unknown_queued', 0), requests=service.activity.get('unknown_active_requests', 0)) %}
         {% for person in service.activity.active_users %}
@@ -111,22 +111,12 @@
         <span class="category">{{ service.category }} · {{ 'GPU' if service.gpu_service is defined else 'CPU' }}</span>
         <h3><a href="/services/{{ service.id }}">{{ service.name }}</a></h3><p class="description">{{ service.description }}</p>
         {% if service.started_at %}
-        <dl class="service-facts">
-          <div><dt>시작 요청자</dt><dd>{{ service.started_by.name if service.started_by else '사용자 미확인' }}</dd></div>
-          <div><dt>가동 시간</dt><dd>{{ service.uptime or '확인 불가' }}</dd></div>
-        </dl>
+        <dl class="service-facts"><div><dt>가동 시간</dt><dd>{{ service.uptime or '확인 불가' }}</dd></div></dl>
         {% endif %}
-        {% if service.last_control %}<p class="recent-control"><span>최근 제어</span> {{ service.last_control.actor.name if service.last_control.actor else '사용자 미확인' }} · {{ {'start': '시작', 'stop': '종료', 'switch': '전환'}.get(service.last_control.action, service.last_control.action) }}</p>{% endif %}
-        <p class="service-reason" role="status">{{ (service.start_reason if service.state in ['stopped', 'error'] and service.start_reason else service.reason) or ('시작할 수 있습니다.' if service.state == 'stopped' else '서비스가 준비되었습니다.') }}</p>
+        <p class="service-reason" role="status">{{ service.reason or ('GPU 사용권을 신청하면 순서에 맞춰 시작합니다.' if service.state == 'stopped' else '서비스가 실행 중입니다. 접속은 사용권 소유자만 가능합니다.') }}</p>
         <div class="card-actions">
           {% if service.url %}{% if service.state in ['ready', 'busy'] %}<a class="button primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">서비스 접속</a>{% else %}<button class="button primary" disabled>서비스 접속</button>{% endif %}{% endif %}
-          {% if service.state in ['stopped', 'error'] %}
-          {% if service.can_start %}<form hx-post="/services/{{ service.id }}/start{% if view|default('all') == 'services' %}?view=services{% if focus_service %}&amp;service_id={{ focus_service }}{% endif %}{% endif %}" hx-target="#dashboard" hx-swap="outerHTML" hx-sync="#dashboard:drop" hx-disabled-elt="find button"{% if service.needs_confirm %} hx-confirm="다른 GPU 서비스를 안전하게 종료한 뒤 전환합니다. 진행할까요? 작업 중이거나 안전한 종료를 확인할 수 없으면 전환하지 않습니다."{% endif %}>
-            <input type="hidden" name="confirm" value="{{ 'true' if service.needs_confirm else 'false' }}"><button id="start-{{ service.id }}" class="button secondary"{% if not data.connected or data.operation %} disabled{% endif %}>{{ '전환하여 시작' if service.needs_confirm else '시작' }}</button>
-          </form>{% else %}<button class="button secondary" disabled>{{ '전환 불가' if service.start_reason and service.needs_confirm else '시작 불가' }}</button>{% endif %}
-          {% elif service.can_stop %}
-          <form hx-post="/services/{{ service.id }}/stop{% if view|default('all') == 'services' %}?view=services{% if focus_service %}&amp;service_id={{ focus_service }}{% endif %}{% endif %}" hx-target="#dashboard" hx-swap="outerHTML" hx-sync="#dashboard:drop" hx-disabled-elt="find button" hx-confirm="이 서비스를 안전하게 종료할까요? 진행 중인 작업이 있으면 종료하지 않습니다."><button id="stop-{{ service.id }}" class="button secondary"{% if data.operation %} disabled{% endif %}>종료</button></form>
-          {% else %}<button class="button secondary" disabled>{{ '작업 완료 대기' if service.state == 'busy' else ('시작 중' if service.state == 'starting' else ('종료 중' if service.state == 'stopping' else '제어 제한')) }}</button>{% endif %}
+          {% if service.gpu_service is defined %}<a class="button secondary" href="/platform/queue?service=builtin:{{ service.gpu_service }}">GPU 사용 신청</a>{% endif %}
         </div>
       </article>
     {% else %}<p class="empty-state">아직 등록된 서비스가 없습니다. 운영자가 서비스 설정을 추가하면 이곳에 표시됩니다.</p>{% endfor %}
@@ -143,7 +133,7 @@
     {% endfor %}
     </div></details>{% endif %}
   </section>
-  <aside class="usage-note"><strong>GPU 서비스 전환</strong><p>작업 중이거나 작업 상태를 확인할 수 없으면 종료·전환할 수 없습니다.</p></aside>
+  <aside class="usage-note"><strong>GPU 사용 방식</strong><p>모든 GPU 서비스는 하나의 대기열을 거칩니다. 사용권 차례가 되면 서비스가 자동으로 시작되고, 만료나 반환 뒤에는 진행 중인 작업을 마친 후 종료합니다.</p></aside>
   {% endif %}
   <p class="refresh-note" id="refresh-status" role="status">3초마다 자동 갱신</p>
 </div>

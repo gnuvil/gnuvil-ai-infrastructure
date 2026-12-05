@@ -29,6 +29,47 @@ def attest_gpu(store, service_id):
     store.attest_gpu_compatibility(ADMIN, revision, 'Ivy Bridge AVX dependencies reviewed', 'V100 sm_70 CUDA support verified')
 
 
+class LeaseFairnessTests(unittest.TestCase):
+    def ready_lease(self, policy):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = Store(Path(folder.name) / "state.db", policy)
+        for owner, service in ((MEMBER, "member-app"), (OTHER, "other-app"), (MEMBER, "second-app")):
+            store.register(owner, {**SPEC, "id": service})
+            store.decide(ADMIN, service, True)
+            attest_gpu(store, service)
+        lease = store.request_lease(MEMBER, "member-app", "member-app", 60)
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with store.transaction() as db:
+            db.execute("UPDATE leases SET status='ready', started_at=?, expires_at=? WHERE id=?",
+                       (timestamp(now), timestamp(now + timedelta(minutes=60)), lease))
+        return store, lease, now
+
+    def test_own_queued_request_does_not_block_extension(self):
+        store, lease, now = self.ready_lease(POLICY)
+        store.request_lease(MEMBER, "second-app", "second-app", 60)
+        store.extend(MEMBER, lease, expected_extensions=0, now=now)
+
+    def test_waiting_member_blocks_extension_unless_policy_allows_it(self):
+        store, lease, now = self.ready_lease(POLICY)
+        store.request_lease(OTHER, "other-app", "other-app", 60)
+        with self.assertRaisesRegex(ValueError, "대기 중이어서"):
+            store.extend(MEMBER, lease, expected_extensions=0, now=now)
+        relaxed = deepcopy(POLICY)
+        relaxed["leases"]["extend_while_others_wait"] = True
+        store, lease, now = self.ready_lease(relaxed)
+        store.request_lease(OTHER, "other-app", "other-app", 60)
+        store.extend(MEMBER, lease, expected_extensions=0, now=now)
+
+    def test_fairness_setting_is_optional_boolean_and_defaults_off(self):
+        legacy = deepcopy(POLICY)
+        del legacy["leases"]["extend_while_others_wait"]
+        self.assertFalse(validate_policy(legacy)["leases"]["extend_while_others_wait"])
+        legacy["leases"]["extend_while_others_wait"] = "yes"
+        with self.assertRaises(ValueError):
+            validate_policy(legacy)
+
+
 class PlatformStateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -205,7 +246,7 @@ class PlatformStateTests(unittest.TestCase):
             stores = list(pool.map(lambda _: Store(path, POLICY), range(4)))
         self.assertEqual(len(stores), 4)
         with self.store.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 22)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 23)
 
     def test_unknown_database_version_rejected(self):
         with self.store.connect() as db:

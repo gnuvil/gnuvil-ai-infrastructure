@@ -41,4 +41,6 @@ leases:
   default_minutes: 60
   extension_minutes: 30
   max_extensions: 2
+  # false: nobody can extend while another member is waiting for the GPU.
+  extend_while_others_wait: false
   max_queued_per_member: 2

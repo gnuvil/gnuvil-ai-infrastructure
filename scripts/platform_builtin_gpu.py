@@ -10,7 +10,7 @@ from platform_state import role, timestamp, utcnow
 from service_config import service_spec
 from service_runtime import ControlRefused, hold_drain_services, http_ready, lifecycle_probes, probe
 
-NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp"}
+NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "gpu-smoke": "GPU 진단 (gpu-smoke)"}
 
 
 class BuiltinRuntime(GpuDockerRuntime):
@@ -99,8 +99,14 @@ class BuiltinRuntime(GpuDockerRuntime):
         spec = self._spec(lease["builtin"])
         if self.gpu_idle() is not True or self.gpu.active_containers(self.project, spec["targets"]):
             raise RuntimeRefused("built-in start would overlap another workload")
-        self.gpu.run((*self.gpu.COMPOSE, "up", "--detach", "--no-deps", "--no-build", "--pull", "never", *spec["targets"]))
-        return self._proof(lease["builtin"])
+        command = (*self.gpu.COMPOSE, "up", "--detach", "--no-deps", "--no-build", "--pull", "never")
+        job = spec["mode"] == "job"
+        if job:
+            # An exited container from an earlier lease must not be resumed.
+            command = (*command, "--force-recreate")
+        self.gpu.run((*command, *spec["targets"]))
+        # A short job may already have exited by the time it is identified.
+        return self._proof(lease["builtin"], running=not job)
 
     def lease_workload_matches(self, service_id, lease_id):
         row = self._binding(lease_id)
@@ -120,6 +126,9 @@ class BuiltinRuntime(GpuDockerRuntime):
             return super().readiness(service_id, lease_id)
         proof = self._owned_builtin(row)
         spec = self._spec(row["service"])
+        if spec["mode"] == "job":
+            result = self.work_result(service_id, lease_id)
+            return "ready" if result == "running" else result
         primary = self._inspect(proof["targets"][row["service"]][0])
         if primary["State"]["Status"] == "exited":
             return self.work_result(service_id, lease_id)
@@ -140,8 +149,12 @@ class BuiltinRuntime(GpuDockerRuntime):
         if row is None:
             return super().work_result(service_id, lease_id)
         proof = self._owned_builtin(row)
+        job = self._spec(row["service"])["mode"] == "job"
         states = [self._inspect(values[0])["State"] for values in proof["targets"].values()]
         if all(state["Status"] == "running" for state in states):
+            if job:
+                self._record(lease_id, "running")
+                return "running"
             active = [probe(item) for item in lifecycle_probes(self._spec(row["service"]))]
             if any(not item["ready"] for item in active):
                 raise RuntimeRefused("built-in activity cannot be verified")
@@ -149,7 +162,9 @@ class BuiltinRuntime(GpuDockerRuntime):
             return "running"
         if not all(state["Status"] == "exited" and type(state.get("ExitCode")) is int for state in states):
             raise RuntimeRefused("built-in group exited partially")
-        code = next((state["ExitCode"] for state in states if state["ExitCode"] not in {0, 130, 143}), 0)
+        # Services exit with a signal code when stopped; a job must report success itself.
+        clean = {0} if job else {0, 130, 143}
+        code = next((state["ExitCode"] for state in states if state["ExitCode"] not in clean), 0)
         status = "failed" if code else "completed"
         self._record(lease_id, status, code)
         return status
@@ -159,7 +174,11 @@ class BuiltinRuntime(GpuDockerRuntime):
         if row is None:
             return super().drain(service_id, lease_id)
         self._owned_builtin(row)
-        return "idle" if hold_drain_services(lifecycle_probes(self._spec(row["service"]))) else "busy"
+        spec = self._spec(row["service"])
+        if spec["mode"] == "job":
+            # Jobs are never signalled: wait for the container to finish by itself.
+            return "busy" if self.work_result(service_id, lease_id) == "running" else "idle"
+        return "idle" if hold_drain_services(lifecycle_probes(spec)) else "busy"
 
     def stop(self, service_id, lease_id):
         row = self._binding(lease_id)
@@ -167,6 +186,11 @@ class BuiltinRuntime(GpuDockerRuntime):
             return super().stop(service_id, lease_id)
         spec = self._spec(row["service"])
         self._owned_builtin(row)
+        if spec["mode"] == "job":
+            if self.work_result(service_id, lease_id) == "running":
+                return False
+            self.gpu.wait_until(self.gpu_idle, self.gpu_policy["idle_timeout_seconds"], "GPU return not verified")
+            return True
         if not hold_drain_services(lifecycle_probes(spec)):
             return False
         proof = self._owned_builtin(row)

@@ -79,7 +79,8 @@ def validate_policy(policy):
     bounded_int(gpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
     warning = bounded_int(gpu_jobs.get("drain_warning_seconds", 900), 30, 86400, "drain_warning_seconds")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
-    if not isinstance(leases, dict) or set(leases) != fields:
+    if (not isinstance(leases, dict) or set(leases) not in (fields, fields | {"extend_while_others_wait"})
+            or type(leases.get("extend_while_others_wait", False)) is not bool):
         raise ValueError("잘못된 사용권 정책입니다.")
     durations = leases["durations_minutes"]
     if (not isinstance(durations, list) or not durations
@@ -92,6 +93,7 @@ def validate_policy(policy):
     bounded_int(leases["max_queued_per_member"], 1, 100, "max_queued_per_member")
     normalized = deepcopy(policy)
     normalized["gpu_jobs"]["drain_warning_seconds"] = warning
+    normalized["leases"].setdefault("extend_while_others_wait", False)
     return normalized
 
 
@@ -216,6 +218,11 @@ def gpu_drain_overdue(lease, warning_seconds, now):
     return now >= threshold
 
 
+def others_waiting(db, owner_uid):
+    """One GPU, one FIFO line: an extension would push back everyone queued."""
+    return db.execute("SELECT 1 FROM leases WHERE status='queued' AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
+
+
 def extend_ready_lease(db, row, policy, expected_extensions, now):
     if type(expected_extensions) is not int or expected_extensions < 0:
         raise ValueError("사용권의 현재 연장 횟수를 확인하세요.")
@@ -228,6 +235,8 @@ def extend_ready_lease(db, row, policy, expected_extensions, now):
     expires = datetime.fromisoformat(row["expires_at"])
     if expires <= now:
         raise ValueError("이미 만료된 사용권입니다.")
+    if not policy["leases"]["extend_while_others_wait"] and others_waiting(db, row["owner_uid"]):
+        raise ValueError("다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요.")
     new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
     db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))
     db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
@@ -251,7 +260,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22):
+            if version not in range(24):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -526,6 +535,13 @@ class Store:
                         WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1;
                     END""")
                 db.execute("PRAGMA user_version=22")
+                version = 22
+            if version == 22:
+                # Display only: members coordinate by name, never by account ID.
+                db.execute("""CREATE TABLE IF NOT EXISTS lease_owner_names (
+                    lease_id INTEGER PRIMARY KEY REFERENCES leases(id), name TEXT NOT NULL
+                )""")
+                db.execute("PRAGMA user_version=23")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -810,6 +826,15 @@ class Store:
             db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
                        (cursor.lastrowid, revision["id"], revision["spec"]))
             return cursor.lastrowid
+
+    def record_lease_owner_name(self, principal, lease_id, name):
+        """Remember how to show the requester to other members. Never used for authorization."""
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 48
+                or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)):
+            return
+        with self.transaction() as db:
+            db.execute("""INSERT OR IGNORE INTO lease_owner_names(lease_id, name)
+                SELECT id, ? FROM leases WHERE id=? AND owner_uid=?""", (name.strip(), lease_id, principal.uid))
 
     def cancel(self, principal, lease_id):
         actor_role = role(principal, self.policy)
