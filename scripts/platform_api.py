@@ -27,6 +27,10 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         authorize(principal, data["id"])
         return {"ok": True}
     if action == "platform-web-route" and set(data) == {"id"}:
+        if isinstance(data["id"], str) and getattr(gpu_runtime, "web_route", None) and data["id"] in getattr(gpu_runtime, "web_services", ()):
+            if not gpu_enabled:
+                raise PermissionError("GPU 사용권 실행기가 비활성화되어 있습니다.")
+            return {"ok": True, "upstream": gpu_runtime.web_route(principal, data["id"])}
         if web_runtime is None:
             raise PermissionError("웹 서비스 게이트웨이가 비활성화되어 있습니다.")
         return {"ok": True, "upstream": web_runtime.route(principal, data["id"])}
@@ -55,9 +59,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             image_worker.clear_uncertain(principal, data["id"])
             return {"ok": True}
     if action == "platform-gpu-queue" and data == {}:
-        return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None)).snapshot(principal)}
+        return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)}
     if action == "platform-gpu-request" and set(data) == {"id", "minutes"}:
-        return {"ok": True, "lease_id": GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None)).request(principal, data["id"], data["minutes"])}
+        return {"ok": True, "lease_id": GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).request(principal, data["id"], data["minutes"])}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
@@ -383,16 +387,23 @@ class Dispatcher:
         from platform_gpu_runtime import GpuDockerRuntime
         from platform_identity_lookup import AuthentikMembership, read_api_token
         from platform_scheduler import Scheduler
+        from platform_state import SERVICE_ID
         from service_runtime import ControlRefused
         if not self.policy["gpu_jobs"]["enabled"]:
             return False
         try:
             identity = AuthentikMembership(os.environ.get("PLATFORM_AUTHENTIK_API_ORIGIN", ""), read_api_token(), self.policy)
             store = self._get_store()
-            runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy)
+            web_services = [value.strip() for value in os.environ.get("PLATFORM_GPU_WEB_SERVICES", "").split(",") if value.strip()]
+            if len(web_services) > 100 or any(not SERVICE_ID.fullmatch(value) for value in web_services):
+                raise ValueError("Invalid GPU web service allowlist")
             if project and compose:
                 from platform_builtin_gpu import BuiltinRuntime
-                runtime = BuiltinRuntime(self.policy, identity, store, gpu, gpu_policy, project=project, compose=compose)
+                runtime = BuiltinRuntime(self.policy, identity, store, gpu, gpu_policy, project=project, compose=compose, web_services=web_services)
+            elif web_services:
+                runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy, web_services=web_services)
+            else:
+                runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy)
             scheduler = Scheduler(store, runtime)
         except Exception as error:
             logging.getLogger("gnuvil.controller").error("GPU worker unavailable: %s", type(error).__name__)

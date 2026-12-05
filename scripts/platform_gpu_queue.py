@@ -13,9 +13,10 @@ class GpuQueueUnavailable(Exception):
 
 
 class GpuQueue:
-    def __init__(self, store, *, available=False, builtins=None):
+    def __init__(self, store, *, available=False, builtins=None, web_services=()):
         self.store, self.available = store, available is True
         self.builtins = builtins or {}
+        self.web_services = tuple(sorted(web_services))
 
     def snapshot(self, principal):
         actor = role(principal, self.store.policy)
@@ -56,7 +57,7 @@ class GpuQueue:
             item["estimated_start_at"] = timestamp(estimate) if estimate else None
             if estimate:
                 estimate += timedelta(minutes=item["requested_minutes"])
-        return {'available': self.available, 'builtins': self.builtins, 'active': active, 'waiting': waiting,
+        return {'available': self.available, 'builtins': self.builtins, 'web_services': self.web_services, 'active': active, 'waiting': waiting,
                 'truncated': len(rows) > 101, 'max_extensions': self.store.policy['leases']['max_extensions'],
                 'extension_minutes': self.store.policy['leases']['extension_minutes']}
 
@@ -79,7 +80,7 @@ class GpuQueue:
                     db.execute("INSERT INTO builtin_gpu_leases(lease_id,service,name) VALUES (?,?,?)",
                                (cursor.lastrowid, key, self.builtins[key]))
                     return cursor.lastrowid
-            return self.store.request_lease(principal, service_id, service_id, minutes, allowed_modes={"job"})
+            return self.store.request_lease(principal, service_id, service_id, minutes, allowed_modes={"job", "service"} if service_id in self.web_services else {"job"})
         except sqlite3.IntegrityError as exc:
             raise ValueError('이미 해당 서비스에 대한 대기 또는 사용권이 있습니다.') from exc
 

@@ -10,7 +10,7 @@ import tempfile
 from unittest.mock import Mock, patch
 import unittest
 
-from test_platform_state import POLICY, SPEC, MEMBER, ADMIN, attest_gpu
+from test_platform_state import POLICY, SPEC, MEMBER, OTHER, ADMIN, attest_gpu
 from test_platform_api import SECRET, req
 from platform_api import handle
 from test_platform_image import metadata
@@ -19,7 +19,7 @@ from platform_cpu_runtime import RuntimeRefused
 from platform_gpu_runtime import GpuDockerRuntime, GPU_LABEL
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 from platform_scheduler import Scheduler
-from platform_state import Store, validate_spec
+from platform_state import Store, validate_spec, utcnow
 
 GPU = 'GPU-12345678-1234-1234-1234-123456789abc'
 STARTED = '2026-01-01T00:00:00.000000000Z'
@@ -56,6 +56,14 @@ class FakeCommand:
         if args[:2] == ('container', 'inspect'): return json.dumps(self.obj)
         if args[0] == 'start':
             self.obj['State'] = {'Status': 'running', 'StartedAt': STARTED, 'ExitCode': 0}
+            return CONTAINER_ID
+        if args[0] == 'network':
+            return json.dumps({'Id': 'private-id', 'Internal': True, 'Driver': 'bridge',
+                               'Labels': {'com.docker.compose.project': self.obj['Config']['Labels']['com.docker.compose.project']},
+                               'IPAM': {'Config': [{'Subnet': '172.20.0.0/24', 'Gateway': '172.20.0.1'}]}})
+        if args[0] == 'kill' and args[1] == '--signal=TERM':
+            self.obj['State']['Status'] = 'exited'
+            self.obj['State']['ExitCode'] = 143
             return CONTAINER_ID
         if args[0] == 'logs': return 'result\n<script>text</script>\x1b'
         raise AssertionError(args)
@@ -113,6 +121,45 @@ class GpuRuntimeTests(unittest.TestCase):
         with self.store.connect() as db:
             self.assertEqual(db.execute('SELECT exit_code FROM gpu_lease_workloads').fetchone()[0], 0)
         self.assertFalse(any(args[0] in {'kill', 'stop', 'rm', 'pull'} for args, _ in self.command.calls))
+
+    def test_gpu_web_routes_only_the_active_owner_and_drains_before_signalling(self):
+        self.store.cancel(MEMBER, self.lease)
+        service_id = "web-gpu"
+        spec = validate_spec({**SPEC, "id": service_id, "mode": "service", "gpu": True}, POLICY)
+        self.store.register(MEMBER, spec)
+        self.store.decide(ADMIN, service_id, True)
+        attest_gpu(self.store, service_id)
+        self.runtime.web_services = {service_id}
+        self.runtime.inspector = lambda _: metadata(spec)
+        queue = GpuQueue(self.store, available=True, web_services=self.runtime.web_services)
+        self.lease = queue.request(MEMBER, service_id, 60)
+        project = f"gnuvil-gpu-lease-{self.lease}"
+        network = project + "_isolated"
+        self.command.obj['Config']['Labels'] = {GPU_LABEL: str(self.lease), 'com.docker.compose.project': project}
+        self.command.obj['NetworkSettings'] = {'Networks': {network: {'NetworkID': 'private-id', 'IPAddress': '172.20.0.2'}}}
+        self.command.obj['HostConfig']['NetworkMode'] = network
+        self.runtime.gpu_policy['stop_timeout_seconds'] = 20
+        self.gpu.wait_until = lambda predicate, *_: self.assertTrue(predicate())
+        now = utcnow()
+        self.scheduler.tick(now)
+        self.assertEqual(self.row()['status'], 'starting')
+        with patch("platform_gpu_runtime.probe", return_value={"ready": True, "busy": False, "drained": False}):
+            self.scheduler.tick(now + timedelta(seconds=1))
+        self.assertEqual(self.row()['status'], 'ready')
+        with self.assertRaises(PermissionError):
+            self.runtime.web_route(OTHER, service_id)
+        self.assertEqual(self.runtime.web_route(MEMBER, service_id), f"172.20.0.2:{spec['port']}")
+        queue.release(MEMBER, self.lease)
+        with self.assertRaises(PermissionError):
+            self.runtime.web_route(MEMBER, service_id)
+        with patch("platform_gpu_runtime.hold_drain_services", side_effect=[False, True, True]):
+            self.scheduler.tick(now + timedelta(seconds=2))
+            self.assertEqual(self.row()['status'], 'draining')
+            self.assertFalse(any(args[0] == 'kill' for args, _ in self.command.calls))
+            self.scheduler.tick(now + timedelta(seconds=3))
+            self.scheduler.tick(now + timedelta(seconds=4))
+        self.assertEqual(self.row()['status'], 'completed')
+        self.assertIn(('kill', '--signal=TERM', '--', CONTAINER_ID), [args for args, _ in self.command.calls])
 
     @unittest.skipUnless(shutil.which('docker'), 'Docker CLI is unavailable')
     def test_compose_config_validates_pinned_gpu_device_without_daemon(self):

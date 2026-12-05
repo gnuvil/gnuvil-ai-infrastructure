@@ -1,11 +1,12 @@
 """Opt-in GPU job runtime; uses the administrator CLI's shared GPU lock.
 
-The runtime runs only verified one-shot jobs. It never pulls, force-stops, or
+The runtime runs verified jobs and explicitly configured web services. It never pulls, force-stops, or
 removes containers. All commands are injectable for offline tests.
 """
 from contextlib import closing
 from copy import deepcopy
 from datetime import datetime
+import ipaddress
 import json
 import os
 import re
@@ -13,22 +14,26 @@ import shutil
 
 import yaml
 
-from platform_compose import preview_cpu_job
+from platform_compose import preview_cpu_job, preview_cpu_web
 from platform_cpu_jobs import CONTAINER_ID
 from platform_cpu_runtime import CpuDockerRuntime, RuntimeRefused, LABEL as CPU_LABEL
 from platform_image import assess_image
-from platform_state import timestamp, utcnow
+from platform_state import role, timestamp, utcnow, validate_spec
+from platform_web_runtime import private_network
+from service_runtime import hold_drain_services, probe
 
 GPU_LABEL = 'org.gnuvil.gpu.lease'
+LIFECYCLE_PORT = 9009
 GPU_UUID = re.compile(r'GPU-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}\Z')
 
 
 class GpuDockerRuntime(CpuDockerRuntime):
     requires_persisted_proof = True
 
-    def __init__(self, policy, membership, store, gpu, gpu_policy, **kwargs):
+    def __init__(self, policy, membership, store, gpu, gpu_policy, *, web_services=(), **kwargs):
         super().__init__(policy, membership, **kwargs)
         self.store, self.gpu, self.gpu_policy = store, gpu, gpu_policy
+        self.web_services = frozenset(web_services)
 
     def exclusive(self):
         return self.gpu.gpu_lock()
@@ -98,9 +103,17 @@ class GpuDockerRuntime(CpuDockerRuntime):
         return (self.gpu.gpu_idle(self.gpu_policy['idle_memory_mib']) is True
                 and not self._running_gpu_containers())
 
+    def _preview(self, spec, image):
+        cpu_spec = {**spec, "gpu": False}
+        if spec["mode"] == "job":
+            return preview_cpu_job(cpu_spec, self.policy, image)
+        if spec["id"] not in self.web_services or spec["port"] == LIFECYCLE_PORT:
+            raise RuntimeRefused("GPU web service has no approved lifecycle adapter")
+        return preview_cpu_web(cpu_spec, self.policy, image)
+
     def preflight(self, lease):
         spec, limits = lease['spec'], self.policy['gpu_jobs']
-        if spec['mode'] != 'job' or not spec['gpu']:
+        if not spec['gpu'] or (spec['mode'] != 'job' and spec['id'] not in self.web_services):
             return False
         self._uuid()
         image = self.inspector(spec['image'])
@@ -108,7 +121,7 @@ class GpuDockerRuntime(CpuDockerRuntime):
         if assessment['declared_volume_count']:
             return False
         # Reuse the CPU sandbox validation with the GPU flag removed; no job is run.
-        preview_cpu_job({**spec, 'gpu': False}, self.policy, image)
+        self._preview(spec, image)
         flags = [line.split(':', 1)[1].split() for line in self.cpuinfo.read_text().splitlines()
                  if ':' in line and line.split(':', 1)[0].strip() == 'flags']
         if not flags or any('avx' not in item for item in flags): return False
@@ -144,6 +157,9 @@ class GpuDockerRuntime(CpuDockerRuntime):
         normalized = deepcopy(obj)
         normalized['Config']['Labels'][CPU_LABEL] = str(lease['id'])
         normalized['HostConfig']['DeviceRequests'] = None
+        if lease['spec']['mode'] == 'service':
+            private_network(self.command, obj, project)
+            normalized['HostConfig']['NetworkMode'] = 'none'
         super()._validate_created(normalized, lease, image_id)
 
     def start(self, lease):
@@ -153,7 +169,7 @@ class GpuDockerRuntime(CpuDockerRuntime):
         uuid = self._uuid()
         image = self.inspector(spec['image'])
         assessment = assess_image(spec, self.policy, image)
-        preview = preview_cpu_job({**spec, 'gpu': False}, self.policy, image)
+        preview = self._preview(spec, image)
         project = 'gnuvil-gpu-lease-' + str(lease_id)
         for label in ('com.docker.compose.project=' + project, GPU_LABEL + '=' + str(lease_id)):
             existing = self.command(('ps', '--all', '--quiet', '--no-trunc', '--filter', 'label=' + label), timeout=3).splitlines()
@@ -206,14 +222,71 @@ class GpuDockerRuntime(CpuDockerRuntime):
         obj = self._owned(service_id, lease_id)
         return self._running_gpu_containers() <= {obj['Id']}
 
+    def _web_binding(self, service_id, lease_id):
+        with closing(self.store.connect()) as db:
+            row = db.execute("""SELECT b.spec FROM gpu_lease_bindings b JOIN leases l ON l.id=b.lease_id
+                                WHERE l.id=? AND l.service_id=?""", (lease_id, service_id)).fetchone()
+        if row is None:
+            return None
+        spec = validate_spec(json.loads(row["spec"]), self.policy)
+        return spec if spec["mode"] == "service" else None
+
+    def _web_address(self, obj, lease_id):
+        network, net = private_network(self.command, obj, "gnuvil-gpu-lease-" + str(lease_id))
+        address = ipaddress.IPv4Address(obj["NetworkSettings"]["Networks"][network]["IPAddress"])
+        for entry in net["IPAM"]["Config"]:
+            subnet = ipaddress.ip_network(entry["Subnet"])
+            if (subnet.version == 4 and address.is_private and not address.is_loopback and address in subnet
+                    and str(address) != entry.get("Gateway") and address not in (subnet.network_address, subnet.broadcast_address)):
+                return address
+        raise RuntimeRefused("anonymous or unverifiable GPU web address")
+
+    def _lifecycle(self, obj, lease_id):
+        return {"probe_url": f"http://{self._web_address(obj, lease_id)}:{LIFECYCLE_PORT}"}
+
+    def web_route(self, principal, service_id):
+        role(principal, self.policy)
+        if service_id not in self.web_services:
+            raise PermissionError("GPU 웹 서비스가 활성화되지 않았습니다.")
+        def active():
+            with closing(self.store.connect()) as db:
+                return db.execute("""SELECT l.id FROM leases l JOIN gpu_lease_bindings b ON b.lease_id=l.id
+                    JOIN services s ON s.id=l.service_id AND s.spec=b.spec
+                    WHERE l.service_id=? AND l.status='ready' AND l.owner_uid=? AND l.expires_at>?
+                    AND s.status='approved' AND s.deleted_at IS NULL""",
+                    (service_id, principal.uid, timestamp(utcnow()))).fetchone()
+        row = active()
+        if not row:
+            raise PermissionError("현재 GPU 사용권이 필요합니다.")
+        spec = self._web_binding(service_id, row["id"])
+        if not spec or spec["port"] == LIFECYCLE_PORT:
+            raise PermissionError("GPU 웹 서비스의 포트를 확인할 수 없습니다.")
+        obj = self._owned(service_id, row["id"])
+        if obj["State"]["Status"] != "running":
+            raise PermissionError("GPU 웹 서비스가 실행 중이 아닙니다.")
+        address = self._web_address(obj, row["id"])
+        current = active()
+        if not current or current["id"] != row["id"]:
+            raise PermissionError("현재 GPU 사용권이 변경되었습니다.")
+        return f"{address}:{spec['port']}"
+
     def work_result(self, service_id, lease_id):
-        state = self._owned(service_id, lease_id)['State']
+        obj = self._owned(service_id, lease_id)
+        state = obj['State']
         if state['Status'] == 'running':
             result, code = 'running', None
+            if self._web_binding(service_id, lease_id):
+                telemetry = probe(self._lifecycle(obj, lease_id))
+                if not telemetry['ready']:
+                    raise RuntimeRefused('GPU web activity is unavailable')
         else:
             code = state.get('ExitCode')
             if type(code) is not int or not 0 <= code <= 255: raise RuntimeRefused('exit code unavailable')
-            result = 'completed' if code == 0 else 'failed'
+            graceful_web_stop = False
+            if code in {130, 143} and self._web_binding(service_id, lease_id):
+                with closing(self.store.connect()) as db:
+                    graceful_web_stop = db.execute("SELECT 1 FROM leases WHERE id=? AND status='stopping'", (lease_id,)).fetchone() is not None
+            result = 'completed' if code == 0 or graceful_web_stop else 'failed'
         with self.store.transaction() as db:
             changed = db.execute('UPDATE gpu_lease_workloads SET work_status=?, checked_at=?, exit_code=? WHERE lease_id=?',
                                  (result, timestamp(utcnow()), code, lease_id))
@@ -221,14 +294,36 @@ class GpuDockerRuntime(CpuDockerRuntime):
         return result
 
     def readiness(self, service_id, lease_id):
+        if self._web_binding(service_id, lease_id):
+            obj = self._owned(service_id, lease_id)
+            if obj['State']['Status'] == 'running':
+                try:
+                    return 'ready' if self.work_result(service_id, lease_id) == 'running' else 'starting'
+                except (OSError, RuntimeError, ValueError, RuntimeRefused):
+                    started = datetime.fromisoformat(obj['State']['StartedAt'].replace('Z', '+00:00'))
+                    if (utcnow() - started).total_seconds() < self.gpu_policy.get('ready_timeout_seconds', 120):
+                        return 'starting'
+                    raise
         result = self.work_result(service_id, lease_id)
         return 'ready' if result == 'running' else result
 
     def drain(self, service_id, lease_id):
+        if self._web_binding(service_id, lease_id):
+            obj = self._owned(service_id, lease_id)
+            if obj['State']['Status'] == 'running':
+                return 'idle' if hold_drain_services([self._lifecycle(obj, lease_id)]) else 'busy'
         if self.work_result(service_id, lease_id) == 'running': return 'busy'
         return 'idle' if self.gpu_idle() is True else 'busy'
 
     def stop(self, service_id, lease_id):
+        if self._web_binding(service_id, lease_id):
+            obj = self._owned(service_id, lease_id)
+            if obj['State']['Status'] == 'running':
+                if not hold_drain_services([self._lifecycle(obj, lease_id)]):
+                    return False
+                self._owned(service_id, lease_id)
+                self.command(('kill', '--signal=TERM', '--', obj['Id']), timeout=5)
+                self.gpu.wait_until(self.gpu_idle, self.gpu_policy['stop_timeout_seconds'], 'GPU web shutdown not verified')
         return self.work_result(service_id, lease_id) in {'completed', 'failed'}
 
     def logs(self, service_id, lease_id):

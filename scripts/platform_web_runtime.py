@@ -19,6 +19,20 @@ LABEL = "org.gnuvil.member-web"
 REVISION = LABEL + ".revision"
 
 
+def private_network(command, obj, project):
+    network = project + "_isolated"
+    networks = obj["NetworkSettings"]["Networks"]
+    net = json.loads(command(("network", "inspect", "--format={{json .}}", "--", network), timeout=2))
+    if (set(networks) != {network} or not net.get("Id") or networks[network].get("NetworkID") not in ("", net["Id"])
+        or obj["HostConfig"]["NetworkMode"] != network
+        or net.get("Internal") is not True or net.get("Driver") != "bridge"
+        or (net.get("Labels") or {}).get("com.docker.compose.project") != project):
+        raise RuntimeRefused("private service network not verified")
+    if obj["State"]["Status"] == "running" and networks[network].get("NetworkID") != net["Id"]:
+        raise RuntimeRefused("running service network ID mismatch")
+    return network, net
+
+
 class WebRuntime(CpuDockerRuntime):
     def __init__(self, store, membership, *, storage=None, **kwargs):
         kwargs.setdefault("lock_path", Path("/run/gnuvil-ai/member-web.lock"))
@@ -75,7 +89,7 @@ class WebRuntime(CpuDockerRuntime):
         obj = self._container(spec)
         if not obj or obj["State"]["Status"] != "running" or obj["Config"]["Labels"].get(REVISION) != str(row["revision"]):
             raise PermissionError("승인된 서비스가 실행 중이 아닙니다.")
-        network, net = self._private_network(obj, "gnuvil-member-" + service_id)
+        network, net = private_network(self.command, obj, "gnuvil-member-" + service_id)
         address = ipaddress.IPv4Address(obj["NetworkSettings"]["Networks"][network]["IPAddress"])
         for entry in net["IPAM"]["Config"]:
             subnet = ipaddress.ip_network(entry["Subnet"])
@@ -83,19 +97,6 @@ class WebRuntime(CpuDockerRuntime):
                     and str(address) != entry.get("Gateway") and address not in (subnet.network_address, subnet.broadcast_address)):
                 return f"{address}:{spec['port']}"
         raise RuntimeRefused("private container address not verified")
-
-    def _private_network(self, obj, project):
-        network = project + "_isolated"
-        networks = obj["NetworkSettings"]["Networks"]
-        net = json.loads(self.command(("network", "inspect", "--format={{json .}}", "--", network), timeout=2))
-        if (set(networks) != {network} or not net.get("Id") or networks[network].get("NetworkID") not in ("", net["Id"])
-                or obj["HostConfig"]["NetworkMode"] != network
-                or net.get("Internal") is not True or net.get("Driver") != "bridge"
-                or (net.get("Labels") or {}).get("com.docker.compose.project") != project):
-            raise RuntimeRefused("private service network not verified")
-        if obj["State"]["Status"] == "running" and networks[network].get("NetworkID") != net["Id"]:
-            raise RuntimeRefused("running service network ID mismatch")
-        return network, net
 
     def recover_after_restart(self):
         with self.exclusive(), self.store.transaction() as db:
@@ -237,7 +238,7 @@ class WebRuntime(CpuDockerRuntime):
             obj = self._container(spec)
         if not obj or obj["Config"]["Labels"].get(REVISION) != str(revision):
             raise RuntimeRefused("service revision not identified")
-        self._private_network(obj, project)
+        private_network(self.command, obj, project)
         normalized = deepcopy(obj)
         normalized["Config"]["Labels"][CPU_LABEL] = str(revision)
         normalized["HostConfig"]["NetworkMode"] = "none"

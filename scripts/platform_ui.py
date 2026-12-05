@@ -142,7 +142,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
             "deletion_history": result.get("deletion_history", []),
             "job_filters": filters, "job_history": history_result,
-            "gpu_history": gpu_history, "gpu_filters": gpu_filters, "jobs_query": urlencode({**filters, **gpu_filters}),
+            "gpu_history": gpu_history, "gpu_filters": gpu_filters, "member_domain": MEMBER_DOMAIN, "jobs_query": urlencode({**filters, **gpu_filters}),
             "gpu_prev": "/platform/jobs?" + urlencode({**filters, **gpu_filters, "gpu_page": gpu_filters["gpu_page"] - 1}) if gpu_filters["gpu_page"] > 1 else None,
             "gpu_next": "/platform/jobs?" + urlencode({**filters, **gpu_filters, "gpu_page": gpu_filters["gpu_page"] + 1}) if gpu_history and gpu_history["has_next"] else None,
             "job_prev": "/platform/jobs?" + urlencode({**gpu_filters, **filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
