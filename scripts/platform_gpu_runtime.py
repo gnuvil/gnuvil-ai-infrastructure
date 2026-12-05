@@ -381,6 +381,21 @@ class GpuDockerRuntime(CpuDockerRuntime):
                 if self.command(("network", "rm", "--", network_id), timeout=3).strip() not in {name, network_id}:
                     raise RuntimeRefused("network removal not confirmed")
 
+    def verify_absent_lease(self, lease_id, recorded_id):
+        """Positively query Docker for the lease, even when no start proof exists."""
+        if type(lease_id) is not int or lease_id < 1:
+            raise RuntimeRefused("invalid lease ID")
+        filters = [f"label={GPU_LABEL}={lease_id}", f"label=com.docker.compose.project=gnuvil-gpu-lease-{lease_id}"]
+        if recorded_id is not None:
+            if not isinstance(recorded_id, str) or not CONTAINER_ID.fullmatch(recorded_id):
+                raise RuntimeRefused("invalid recorded container ID")
+            filters.append("id=" + recorded_id)
+        for selector in filters:
+            ids = self.command(("ps", "--all", "--quiet", "--no-trunc", "--filter", selector), timeout=2)
+            if ids.strip():
+                return False
+        return self.gpu_idle() is True
+
     def recovery_observation(self, lease):
         """Find the same exited workload, including a lost start acknowledgement."""
         lease_id = lease['id']

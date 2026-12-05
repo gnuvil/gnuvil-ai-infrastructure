@@ -24,7 +24,7 @@ class GpuQueue:
             rows = db.execute("""SELECT l.id, l.owner_uid, l.service_id, l.status, l.requested_minutes,
                        l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, s.spec,
                        coalesce(b.work_status,w.work_status) AS work_status, coalesce(b.checked_at,w.checked_at) AS checked_at,
-                       coalesce(b.exit_code,w.exit_code) AS exit_code, b.name AS builtin_name,
+                       coalesce(b.exit_code,w.exit_code) AS exit_code, b.name AS builtin_name, (b.lease_id IS NOT NULL) AS builtin,
                        (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
                        FROM leases l LEFT JOIN services s ON s.id=l.service_id LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
                        LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
@@ -40,7 +40,7 @@ class GpuQueue:
                     'created_at': row['created_at'], 'started_at': row['started_at'],
                     'expires_at': row['expires_at'], 'extensions': row['extensions'],
                     'can_manage': can_manage, 'own': own, 'has_workload': bool(row['has_workload']),
-                    'work_status': row['work_status'], 'work_checked_at': row['checked_at']}
+                    'work_status': row['work_status'], 'work_checked_at': row['checked_at'], 'builtin': bool(row['builtin'])}
             if can_manage: item['reason'] = row['reason']
             if can_manage: item['exit_code'] = row['exit_code']
             if actor == 'admin': item['owner_uid'] = row['owner_uid']
@@ -115,16 +115,17 @@ class GpuQueue:
             raise ValueError("GPU 이력 검색 날짜를 확인하세요.")
 
         query = """SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
-                          l.ended_at, l.reason, coalesce(b.exit_code,w.exit_code) AS exit_code,
+                          l.ended_at, l.reason, CASE WHEN r.lease_id IS NULL THEN coalesce(b.exit_code,w.exit_code) END AS exit_code,
                           coalesce(b.name,l.service_id) AS service_name,
-                          coalesce(b.work_status,w.work_status) AS work_status,
-                          ((w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AND c.lease_id IS NULL) AS has_workload,
+                          CASE WHEN r.lease_id IS NULL THEN coalesce(b.work_status,w.work_status) END AS work_status,
+                          ((w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AND c.lease_id IS NULL AND r.lease_id IS NULL) AS has_workload,
                           (w.lease_id IS NOT NULL AND l.status IN ('completed','failed') AND l.ended_at IS NOT NULL
-                            AND c.finished_at IS NULL) AS cleanup_allowed,
-                          c.requested_at AS cleanup_requested_at, c.finished_at AS cleaned_at
+                            AND c.finished_at IS NULL AND r.lease_id IS NULL) AS cleanup_allowed,
+                          c.requested_at AS cleanup_requested_at, c.finished_at AS cleaned_at, r.recorded_at AS idle_recovered_at
                    FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
                    LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
-                   LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id"""
+                   LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id
+                   LEFT JOIN gpu_idle_recovery_events r ON r.lease_id=l.id"""
         clauses, params = [], []
         if actor != "admin":
             clauses.append("l.owner_uid=?")
@@ -182,7 +183,8 @@ class GpuQueue:
                     row = db.execute("""SELECT l.service_id, l.status, l.ended_at, w.container_id AS recorded,
                         c.container_id, c.network_id, c.finished_at FROM leases l
                         JOIN gpu_lease_workloads w ON w.lease_id=l.id
-                        LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
+                        LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id
+                        WHERE l.id=? AND NOT EXISTS (SELECT 1 FROM gpu_idle_recovery_events r WHERE r.lease_id=l.id)""", (lease_id,)).fetchone()
                 if not row or row["status"] not in {"completed", "failed"} or not row["ended_at"]:
                     raise GpuQueueUnavailable("종료가 기록된 회원 GPU 작업만 정리할 수 있습니다.")
                 if row["finished_at"]:
@@ -203,6 +205,42 @@ class GpuQueue:
             raise GpuQueueUnavailable("다른 GPU 작업이 처리 중입니다. 잠시 후 다시 시도하세요.") from exc
         except (RuntimeRefused, ValueError, KeyError, TypeError) as exc:
             raise GpuQueueUnavailable("컨테이너 또는 네트워크 상태를 확인할 수 없습니다. 정리 이력을 확인하세요.") from exc
+
+    def recover_absent(self, principal, lease_id, runtime):
+        """Close a failed lease only after Docker confirms absence and GPU idle."""
+        from platform_cpu_runtime import RuntimeRefused
+        from service_runtime import ControlRefused
+
+        if role(principal, self.store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        verify = getattr(runtime, "verify_absent_lease", None)
+        if not callable(verify):
+            raise GpuQueueUnavailable("GPU 작업 실행기를 확인할 수 없습니다.")
+        try:
+            with runtime.exclusive():
+                with closing(self.store.connect()) as db:
+                    row = db.execute("""SELECT l.status, l.reason, w.container_id, b.lease_id AS builtin
+                        FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
+                        LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
+                if not row or row["status"] != "recovery_required" or row["builtin"] is not None:
+                    raise GpuQueueUnavailable("복구 대기 중인 회원 GPU 작업만 처리할 수 있습니다.")
+                if verify(lease_id, row["container_id"]) is not True:
+                    raise GpuQueueUnavailable("관련 컨테이너가 남아 있거나 GPU 유휴 상태를 확인할 수 없습니다.")
+                now = timestamp(utcnow())
+                with self.store.transaction() as db:
+                    changed = db.execute("""UPDATE leases SET status='failed', ended_at=?, reason='recovered_absent'
+                        WHERE id=? AND status='recovery_required'""", (now, lease_id))
+                    if changed.rowcount != 1:
+                        raise GpuQueueUnavailable("사용권 상태가 바뀌었습니다. 다시 확인하세요.")
+                    db.execute("""INSERT INTO gpu_idle_recovery_events
+                        (lease_id,actor_uid,recorded_at,previous_reason,recorded_container_id) VALUES (?,?,?,?,?)""",
+                        (lease_id, principal.uid, now, row["reason"] or "unknown", row["container_id"]))
+        except (BlockingIOError, ControlRefused) as exc:
+            raise GpuQueueUnavailable("다른 GPU 제어가 진행 중입니다. 잠시 후 다시 시도하세요.") from exc
+        except (RuntimeRefused, OSError, ValueError, KeyError, TypeError) as exc:
+            raise GpuQueueUnavailable("Docker 상태와 GPU 유휴 상태를 확인할 수 없습니다.") from exc
 
     def recover(self, principal, lease_id, runtime):
         """Resolve a confirmed exited GPU job without signalling or deleting it."""

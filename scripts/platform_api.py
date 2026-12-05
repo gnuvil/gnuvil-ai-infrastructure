@@ -82,6 +82,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-cleanup" and set(data) == {"lease_id", "confirmed"} and data["confirmed"] is True:
         GpuQueue(store).cleanup(principal, data["lease_id"], gpu_runtime)
         return {"ok": True}
+    if action == "platform-gpu-recover-absent" and set(data) == {"lease_id", "confirmed"} and data["confirmed"] is True:
+        GpuQueue(store).recover_absent(principal, data["lease_id"], gpu_runtime)
+        return {"ok": True}
     if action == "platform-gpu-recover" and set(data) == {"lease_id"}:
         return {"ok": True, "exit_code": GpuQueue(store, available=gpu_enabled).recover(principal, data["lease_id"], gpu_runtime)}
     if action == "platform-discord-status" and data == {}:

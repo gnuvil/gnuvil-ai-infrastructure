@@ -216,6 +216,37 @@ class GpuRuntimeTests(unittest.TestCase):
         self.assertEqual(service['network_mode'], 'none')
         self.assertNotIn('ports', service)
 
+    def test_absent_recovery_checks_docker_and_gpu_before_reopening_queue(self):
+        queue = GpuQueue(self.store, available=True)
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='recovery_required', reason='start uncertain' WHERE id=?", (self.lease,))
+        with self.assertRaises(PermissionError):
+            queue.recover_absent(MEMBER, self.lease, self.runtime)
+        self.command.created = True
+        with self.assertRaises(GpuQueueUnavailable):
+            queue.recover_absent(ADMIN, self.lease, self.runtime)
+        self.command.created = False
+        self.gpu.idle = False
+        with self.assertRaises(GpuQueueUnavailable):
+            queue.recover_absent(ADMIN, self.lease, self.runtime)
+        self.assertEqual(self.row()["status"], "recovery_required")
+        self.gpu.idle = True
+        queue.recover_absent(ADMIN, self.lease, self.runtime)
+        self.assertEqual((self.row()["status"], self.row()["reason"]), ("failed", "recovered_absent"))
+        with self.store.connect() as db:
+            event = db.execute("SELECT actor_uid, previous_reason, recorded_container_id FROM gpu_idle_recovery_events").fetchone()
+            self.assertEqual(tuple(event), (ADMIN.uid, "start uncertain", None))
+        self.assertTrue(queue.history(ADMIN, 1)["items"][0]["idle_recovered_at"])
+        self.assertFalse(any(args[0] in {"start", "kill", "rm"} for args, _ in self.command.calls))
+
+    def test_absent_recovery_checks_recorded_container_even_without_labels(self):
+        def command(args, **kwargs):
+            return CONTAINER_ID if args[-1] == "id=" + CONTAINER_ID else ""
+
+        self.runtime.command = Mock(side_effect=command)
+        self.assertFalse(self.runtime.verify_absent_lease(self.lease, CONTAINER_ID))
+        self.assertEqual(self.runtime.command.call_count, 3)
+
     def test_wrong_gpu_or_unverified_isolation_cannot_start(self):
         self.gpu.capability = '8.0'
         with self.assertRaises(RuntimeRefused): self.runtime.gpu_idle()
@@ -311,6 +342,7 @@ class GpuRuntimeTests(unittest.TestCase):
             db.execute('DROP TABLE IF EXISTS builtin_gpu_leases')
             db.execute('DROP TABLE IF EXISTS member_web_operations')
             db.execute('DROP TABLE IF EXISTS gpu_lease_cleanup')
+            db.execute('DROP TABLE IF EXISTS gpu_idle_recovery_events')
             db.execute('PRAGMA user_version=12')
         reopened = Store(self.store.path, POLICY)
         scheduler = Scheduler(reopened, self.runtime)

@@ -231,6 +231,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
     @app.post("/platform/gpu-extend", response_class=HTMLResponse)
     @app.post("/platform/gpu-release", response_class=HTMLResponse)
     @app.post("/platform/gpu-recover", response_class=HTMLResponse)
+    @app.post("/platform/gpu-recover-absent", response_class=HTMLResponse)
     async def platform_gpu_action(request: Request):
         try:
             identity(request)
@@ -241,6 +242,10 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
                     raise ValueError("사용 시간을 확인하세요.")
                 data = {"id": fields["id"], "minutes": int(value)}
+            elif action == "gpu-recover-absent" and set(fields) == {"lease_id", "confirm"} and fields["confirm"] == "yes":
+                if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
+                    raise ValueError("사용권 번호를 확인하세요.")
+                data = {"lease_id": int(fields["lease_id"]), "confirmed": True}
             elif action in {"gpu-cancel", "gpu-extend", "gpu-release", "gpu-recover"} and set(fields) == {"lease_id"}:
                 value = fields["lease_id"]
                 if not value.isascii() or not value.isdigit() or len(value) > 18 or int(value) < 1:
@@ -259,7 +264,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, section="queue", message=result.get("message", "사용권 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         messages = {"gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
                     "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
-                    "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다."}
+                    "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다.",
+                    "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다."}
         return await page(request, section="queue", message=messages[action])
 
     @app.post("/platform/gpu-cleanup", response_class=HTMLResponse)
