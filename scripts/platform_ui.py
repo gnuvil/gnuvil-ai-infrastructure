@@ -402,11 +402,16 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         try:
             identity(request)
             values = await form(request)
+            edit = values.pop("edit", None)
+            if edit not in {None, "yes"}:
+                raise ValueError("등록 화면의 동작을 확인해 주세요.")
             spec = spec_from_form(values)
         except PermissionError:
             return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
         except (ValueError, UnicodeError) as exc:
             return await page(request, message=str(exc), values=values, status=400)
+        if edit == "yes":
+            return await page(request, values=values)
         return await page(request, review=spec)
 
     @app.post("/platform/register", response_class=HTMLResponse)
@@ -422,7 +427,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         except (OSError, TimeoutError):
             return HTMLResponse("등록 요청 결과를 확인할 수 없습니다.", status_code=503)
         if not result.get("ok"):
-            return await page(request, message=result.get("message", "등록 요청을 처리할 수 없습니다."), status=400)
+            return await page(request, section="new", review=spec,
+                              message=result.get("message", "등록 요청을 처리할 수 없습니다."), status=400)
         return await page(request, message="등록 요청을 보냈습니다. 관리자가 승인할 때까지 기다려 주세요.")
 
     @app.post("/platform/cpu-attest", response_class=HTMLResponse)

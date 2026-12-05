@@ -79,17 +79,32 @@
     {% if section == 'new' %}
     {% if review %}
     <section class="platform-panel"><h2>신청 내용을 확인해 주세요</h2><p>이 설정으로 관리자에게 승인 요청을 보냅니다.</p>
-      <dl class="platform-summary"><div><dt>서비스</dt><dd>{{ review.name }} <small>{{ review.id }}</small></dd></div><div><dt>이미지</dt><dd class="break">{{ review.image }}</dd></div><div><dt>실행 방식</dt><dd>{{ '웹 / 대화형 서비스' if review.mode == 'service' else '일회성 작업' }}</dd></div><div><dt>GPU</dt><dd>{{ '사용' if review.gpu else '사용 안 함' }}</dd></div><div><dt>자원 제한</dt><dd>CPU {{ review.cpus }}개 · RAM {{ review.memory_mib }} MiB · PID {{ review.pids }}개</dd></div><div><dt>영구 저장소</dt><dd>지원 준비 중</dd></div><div><dt>접근 주소</dt><dd>제공 준비 중</dd></div><div><dt>승인</dt><dd>관리자 승인 필요</dd></div></dl>
+      <dl class="platform-summary">
+        <div><dt>서비스</dt><dd>{{ review.name }} <small>{{ review.id }}</small></dd></div>
+        <div><dt>이미지</dt><dd class="break">{{ review.image }}</dd></div>
+        <div><dt>실행 방식</dt><dd>{{ '웹 / 대화형 서비스' if review.mode == 'service' else '일회성 작업' }}</dd></div>
+        <div><dt>GPU</dt><dd>{{ '사용' if review.gpu else '사용 안 함' }}</dd></div>
+        <div><dt>자원 제한</dt><dd>CPU {{ review.cpus }}개 · RAM {{ review.memory_mib }} MiB · PID {{ review.pids }}개</dd></div>
+        <div><dt>영구 저장소</dt><dd>운영진이 전용 저장소를 연결하면 <code>/data</code> 사용</dd></div>
+        {% if review.mode == 'service' %}
+        <div><dt>컨테이너 내부 포트</dt><dd>{{ review.port }}</dd></div>
+        <div><dt>예정 접속 주소</dt><dd class="break">{% if member_domain %}https://member-{{ review.id }}.{{ member_domain }}{% else %}회원 서비스 도메인 설정 필요{% endif %}</dd></div>
+        <div><dt>접근 범위</dt><dd>{% if review.gpu %}Authentik 인증 및 활성 GPU 사용권 소유자{% else %}Authentik 회원 또는 운영진{% endif %}</dd></div>
+        {% endif %}
+        <div><dt>승인</dt><dd>관리자 승인 필요</dd></div>
+      </dl>
+      {% if review.mode == 'service' %}<p>웹 접속은 승인 후 운영진이 실행 기능과 게이트웨이를 연결하고 서비스가 준비되면 가능합니다.</p>{% endif %}
       <p class="platform-warning">이미지 주소만으로 Ivy Bridge CPU나 V100 GPU 호환성을 확인할 수 없습니다.</p>
       <form action="/platform/register" method="post" class="platform-form">
         {% for key in ['id', 'name', 'description', 'image', 'mode', 'port', 'cpus', 'memory_mib', 'pids'] %}<input type="hidden" name="{{ key }}" value="{{ review[key] if review[key] is not none else '' }}">{% endfor %}
         <input type="hidden" name="gpu" value="{{ 'yes' if review.gpu else 'no' }}">
-        <div class="platform-actions"><button type="submit">관리자에게 신청</button><a href="/platform/new">다시 입력</a></div>
+        <div class="platform-actions"><button type="submit">관리자에게 신청</button><button type="submit" class="secondary" formaction="/platform/review" name="edit" value="yes">입력 수정</button></div>
       </form>
     </section>
     {% else %}
     <section class="platform-panel"><h2>서비스 등록</h2><p>필수 항목을 입력하고 적용될 설정을 확인하세요.</p>
       <form action="/platform/review" method="post" class="platform-form">
+        {% if values.get('id') %}<input type="hidden" name="id" value="{{ values['id'] }}">{% endif %}
         <div class="platform-fields">
           <label>서비스 이름 <input name="name" value="{{ values.get('name', '') }}" required maxlength="100" placeholder="예: 동아리 일정 도우미"></label>
           <label>설명 <input name="description" value="{{ values.get('description', '') }}" maxlength="500" placeholder="어떤 서비스인지 간단하게 적어 주세요"></label>
