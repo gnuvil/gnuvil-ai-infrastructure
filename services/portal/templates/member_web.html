@@ -11,9 +11,16 @@
     <h2>컨테이너 상태</h2>
     <p role="status">{{ {'working':'요청 처리 중','running':'실행 중','absent':'컨테이너 없음','created':'생성됨','exited':'종료됨','restarting':'다시 시작 중','dead':'확인 필요'}.get(result.status, '확인 필요') }}</p>
     {% if result.operation_failed %}<p class="platform-warning">최근 제어 요청이 실패했습니다. 컨테이너 상태와 운영 설정을 확인하세요.</p>{% endif %}
-    {% if result.status == "running" and member_domain %}<a class="nav-button" href="https://member-{{ service_id }}.{{ member_domain }}" rel="noopener noreferrer">서비스 열기</a>{% endif %}
+    {% if result.approved_revision %}<p>승인 버전 {{ result.approved_revision }}{% if result.deployed_revision %} · 컨테이너 버전 {{ result.deployed_revision }}{% endif %}</p>{% endif %}
+    {% if result.status == "running" and member_domain and result.deployed_revision == result.approved_revision %}<a class="nav-button" href="https://member-{{ service_id }}.{{ member_domain }}" rel="noopener noreferrer">서비스 열기</a>{% endif %}
     <form method="post" class="platform-actions">
-      {% if result.status in ['absent', 'created', 'exited'] %}<button type="submit" name="action" value="start">승인 버전 시작</button>{% endif %}
+      {% if result.can_start and result.status in ['absent', 'created', 'exited'] %}
+        {% if result.deployed_revision and result.deployed_revision != result.approved_revision %}
+          <input type="hidden" name="revision" value="{{ result.approved_revision }}">
+          <button type="submit" name="action" value="replace">종료된 컨테이너를 승인 버전으로 교체</button>
+          <span>교체하면 이전 컨테이너의 로그가 삭제됩니다.</span>
+        {% else %}<button type="submit" name="action" value="start">승인 버전 시작</button>{% endif %}
+      {% endif %}
       {% if result.status == 'running' %}<button type="submit" class="secondary" name="action" value="stop">정상 종료 요청</button>{% endif %}
       <a href="/platform/member-web/{{ service_id }}">상태 새로고침</a>
       {% if result.status not in ['absent', 'working'] %}<a href="?logs=true">최근 로그</a>{% endif %}

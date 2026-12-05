@@ -34,10 +34,18 @@ class MemberWebRuntimeTests(unittest.TestCase):
                 definition = yaml.safe_load(options["input_text"])
                 self.assertTrue(definition["networks"]["isolated"]["internal"])
                 self.assertNotIn("ports", definition["services"][spec["id"]])
+                obj["Config"]["Labels"] = {**definition["services"][spec["id"]]["labels"], "com.docker.compose.project": project}
+                obj["State"]["Status"] = "created"
+                obj["HostConfig"]["PortBindings"] = {}
                 created = True
                 return ""
-            if args[0] == "container":
+            if args[:2] == ("container", "inspect"):
                 return json.dumps(obj)
+            if args[:2] == ("container", "rm"):
+                self.assertEqual(args, ("container", "rm", "--", CONTAINER_ID))
+                self.assertEqual(obj["State"]["Status"], "exited")
+                created = False
+                return CONTAINER_ID
             if args[0] == "network":
                 return json.dumps({"Id": "private-id", "Internal": True, "Driver": "bridge",
                                    "Labels": {"com.docker.compose.project": project},
@@ -72,3 +80,18 @@ class MemberWebRuntimeTests(unittest.TestCase):
             with self.assertRaises(RuntimeRefused):
                 runtime._start(spec, 1)
             self.assertEqual(sum(args[0] == "start" for args in calls), 1)
+
+            next_revision = store.request_spec_update(MEMBER, spec["id"], {"description": "updated"})
+            store.decide_image_update(ADMIN, next_revision, True)
+            store.attest_cpu_compatibility(ADMIN, next_revision, "Ivy Bridge compatibility verified")
+            next_spec = {**spec, "description": "updated"}
+            with self.assertRaises(ValueError):
+                runtime.submit(MEMBER, spec["id"], "replace", revision=1)
+            obj["State"]["Status"] = "running"
+            with self.assertRaises(RuntimeRefused):
+                runtime._start(next_spec, next_revision, replace=True)
+            self.assertNotIn(("container", "rm", "--", CONTAINER_ID), calls)
+            obj["State"]["Status"] = "exited"
+            runtime._start(next_spec, next_revision, replace=True)
+            self.assertEqual(runtime.query(MEMBER, spec["id"])["deployed_revision"], next_revision)
+            self.assertEqual(sum(args[:2] == ("container", "rm") for args in calls), 1)

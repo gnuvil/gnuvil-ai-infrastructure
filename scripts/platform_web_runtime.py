@@ -99,7 +99,7 @@ class WebRuntime(CpuDockerRuntime):
         return network, net
 
     def query(self, principal, service_id, *, logs=False):
-        _, spec = self._service(principal, service_id)
+        row, spec = self._service(principal, service_id)
         if not logs and self.operation == service_id:
             return {"status": "working"}
         obj = self._container(spec)
@@ -109,13 +109,24 @@ class WebRuntime(CpuDockerRuntime):
             output = self.command(("logs", "--tail", "200", "--", obj["Id"]), timeout=2,
                                   max_output=65536, combine_stderr=True)
             return {"logs": "".join(c for c in output if c in "\n\t" or c.isprintable())}
-        error = self.error == service_id
-        return {"status": obj["State"]["Status"] if obj else "absent", "operation_failed": error}
+        deployed = None
+        if obj:
+            label = obj["Config"]["Labels"].get(REVISION, "")
+            if isinstance(label, str) and label.isascii() and label.isdigit() and len(label) <= 19:
+                deployed = int(label)
+        return {"status": obj["State"]["Status"] if obj else "absent",
+                "operation_failed": self.error == service_id, "approved_revision": row["revision"],
+                "deployed_revision": deployed,
+                "can_start": row["status"] == "approved" and row["deleted_at"] is None and bool(row["cpu_verified_at"])}
 
-    def submit(self, principal, service_id, action):
+    def submit(self, principal, service_id, action, *, revision=None):
         row, spec = self._service(principal, service_id)
-        if action == "start" and (row["status"] != "approved" or row["deleted_at"] or not row["cpu_verified_at"]):
+        if action not in {"start", "stop", "replace"}:
+            raise ValueError("지원하지 않는 서비스 작업입니다.")
+        if action != "stop" and (row["status"] != "approved" or row["deleted_at"] or not row["cpu_verified_at"]):
             raise ValueError("현재 승인 버전의 CPU 호환성 기록이 필요합니다.")
+        if action == "replace" and (type(revision) is not int or revision != row["revision"]):
+            raise ValueError("승인 버전이 바뀌었습니다. 새로고침 후 다시 확인하세요.")
         if not self.pending.acquire(blocking=False):
             raise ValueError("다른 웹 서비스 작업이 진행 중입니다.")
         self.operation, self.error = service_id, None
@@ -124,12 +135,12 @@ class WebRuntime(CpuDockerRuntime):
             try:
                 with self.exclusive():
                     current, _ = self._service(principal, service_id)
-                    if action == "start":
+                    if action in {"start", "replace"}:
                         if (current["revision"] != row["revision"] or current["deleted_at"]
                                 or current["status"] != "approved" or not current["cpu_verified_at"]
                                 or self.is_current_member(current["owner_uid"]) is not True):
                             raise RuntimeRefused("current approval or membership unavailable")
-                        self._start(spec, row["revision"])
+                        self._start(spec, row["revision"], replace=action == "replace")
                     else:
                         self._stop(spec)
             except Exception as error:
@@ -146,7 +157,7 @@ class WebRuntime(CpuDockerRuntime):
             self.pending.release()
             raise
 
-    def _start(self, spec, revision):
+    def _start(self, spec, revision, *, replace=False):
         job = {"spec": {**spec, "mode": "job", "port": None}}
         if not self.preflight(job):
             raise RuntimeRefused("host resources unavailable")
@@ -163,14 +174,28 @@ class WebRuntime(CpuDockerRuntime):
                                    "bind": {"create_host_path": False, "propagation": "rprivate"}}]
         obj = self._container(spec)
         if obj:
-            if obj["Config"]["Labels"].get(REVISION) != str(revision):
-                raise RuntimeRefused("previous revision container requires operator review")
-            if obj["State"]["Status"] == "running":
+            deployed = obj["Config"]["Labels"].get(REVISION)
+            status = obj["State"]["Status"]
+            if deployed != str(revision):
+                if (not replace or status not in {"created", "exited"} or not isinstance(deployed, str)
+                        or not deployed.isascii() or not deployed.isdigit() or len(deployed) > 19 or int(deployed) < 1):
+                    raise RuntimeRefused("a verified stopped previous revision is required")
+                with closing(self.store.connect()) as db:
+                    old = db.execute("""SELECT 1 FROM service_revisions WHERE service_id=? AND id=?
+                                        AND status='approved'""", (spec["id"], int(deployed))).fetchone()
+                if not old:
+                    raise RuntimeRefused("previous revision is not an approved service revision")
+                # Docker rejects removal if the container is running. No force
+                # or volume flags are used; the service filesystem remains.
+                removed = self.command(("container", "rm", "--", obj["Id"]), timeout=8).strip()
+                if not removed or removed not in {obj["Id"], (obj.get("Name") or "").lstrip("/")}:
+                    raise RuntimeRefused("previous container removal not confirmed")
+                obj = None
+            elif status == "running":
                 return
-            if obj["State"]["Status"] == "exited":
-                # Apply the same isolation checks before restarting an exited container.
+            elif status == "exited":
                 obj["State"]["Status"] = "created"
-        else:
+        if obj is None:
             self.command(("compose", "--project-directory", "/run/gnuvil-ai", "--project-name", project,
                           "--file", "-", "--profile", "member-" + spec["id"], "create", "--no-build",
                           "--pull", "never", "--no-recreate", spec["id"]), input_text=yaml.safe_dump(compose), timeout=15)
@@ -185,8 +210,15 @@ class WebRuntime(CpuDockerRuntime):
         if source and self.storage.source(spec["id"]) != source:
             raise RuntimeRefused("service storage changed")
         self._validate_created(normalized, {**job, "id": revision}, preview["image_id"])
-        if self.command(("start", "--", obj["Id"]), timeout=5).strip() != obj["Id"]:
-            raise RuntimeRefused("service start not confirmed")
+        with self.store.transaction() as db:
+            current = db.execute("""SELECT s.spec, r.id, r.cpu_verified_at FROM services s
+                JOIN service_revisions r ON r.id=(SELECT max(id) FROM service_revisions
+                    WHERE service_id=s.id AND status='approved' AND spec=s.spec)
+                WHERE s.id=? AND s.status='approved' AND s.deleted_at IS NULL""", (spec["id"],)).fetchone()
+            if not current or current["id"] != revision or not current["cpu_verified_at"] or json.loads(current["spec"]) != spec:
+                raise RuntimeRefused("approved revision changed before start")
+            if self.command(("start", "--", obj["Id"]), timeout=5).strip() != obj["Id"]:
+                raise RuntimeRefused("service start not confirmed")
 
     def _stop(self, spec):
         obj = self._container(spec)

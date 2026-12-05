@@ -660,9 +660,13 @@ def configure(app, controller_request, base, origin, embed_origins=()):
     async def platform_member_web_control(request: Request, service_id: str):
         try:
             fields = await form(request)
-            if set(fields) != {"action"} or fields["action"] not in {"start", "stop"}:
+            action = fields.get("action")
+            payload = {"id": service_id}
+            if action == "replace" and set(fields) == {"action", "revision"}:
+                payload["revision"] = int(fields["revision"])
+            elif action not in {"start", "stop"} or set(fields) != {"action"}:
                 raise ValueError("Invalid web service action")
-            result = await call(request, "platform-web-" + fields["action"], {"id": service_id})
+            result = await call(request, "platform-web-" + action, payload)
             if not result.get("ok"):
                 return web_page(request, service_id, result, status=403 if result.get("code") == "forbidden" else 400)
             return RedirectResponse("/platform/member-web/" + service_id, status_code=303)

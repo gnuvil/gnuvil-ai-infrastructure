@@ -30,6 +30,11 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         if web_runtime is None:
             raise PermissionError("웹 서비스 게이트웨이가 비활성화되어 있습니다.")
         return {"ok": True, "upstream": web_runtime.route(principal, data["id"])}
+    if action == "platform-web-replace" and set(data) == {"id", "revision"}:
+        if web_runtime is None:
+            return {"ok": False, "message": "회원 웹 서비스 실행이 비활성화되어 있습니다."}
+        web_runtime.submit(principal, data["id"], "replace", revision=data["revision"])
+        return {"ok": True}
     if action in ("platform-web-status", "platform-web-logs", "platform-web-start", "platform-web-stop") and set(data) == {"id"}:
         if web_runtime is None:
             return {"ok": False, "message": "회원 웹 서비스 실행이 비활성화되어 있습니다."}
