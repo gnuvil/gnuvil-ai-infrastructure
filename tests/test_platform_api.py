@@ -120,6 +120,8 @@ class PlatformApiTests(unittest.TestCase):
                     with client.makefile("rb") as stream:
                         return json.loads(stream.readline())
             self.assertEqual(send(req("platform-list", {}, token="forged"))["code"], "forbidden")
+            self.assertFalse(send(req("platform-gpu-queue", {}))["available"])
+            self.assertEqual(send(req("platform-gpu-request", {"id": "missing", "minutes": 60}))["code"], "gpu_unavailable")
             from test_platform_discord import FakeOAuth
             dispatcher.discord_oauth = FakeOAuth()
             self.assertTrue(send(req("platform-discord-status", {}))["configured"])

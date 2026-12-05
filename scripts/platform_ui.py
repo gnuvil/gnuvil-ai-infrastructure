@@ -71,6 +71,14 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         history_result = None
         preferences = None
         discord = None
+        gpu_queue = None
+        if section == "queue":
+            try:
+                gpu_queue = await call(request, "platform-gpu-queue", {})
+            except (OSError, TimeoutError, ValueError):
+                return HTMLResponse("GPU 대기열을 불러올 수 없습니다.", status_code=503)
+            if not gpu_queue.get("ok"):
+                return HTMLResponse("GPU 대기열을 불러올 수 없습니다.", status_code=503)
         if section == "settings":
             try:
                 preference_result = await call(request, "platform-notification-settings", {})
@@ -108,7 +116,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
             "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
             "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
-            "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord,
+            "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue,
             "deletion_history": result.get("deletion_history", []),
             "job_filters": filters, "job_history": history_result,
             "job_prev": "/platform/jobs?" + urlencode({**filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
@@ -191,6 +199,40 @@ def configure(app, controller_request, base, origin, embed_origins=()):
     @app.get("/platform/queue", response_class=HTMLResponse)
     async def platform_queue(request: Request):
         return await page(request, section="queue")
+
+    @app.post("/platform/gpu-request", response_class=HTMLResponse)
+    @app.post("/platform/gpu-cancel", response_class=HTMLResponse)
+    @app.post("/platform/gpu-extend", response_class=HTMLResponse)
+    @app.post("/platform/gpu-release", response_class=HTMLResponse)
+    async def platform_gpu_action(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            action = request.url.path.rsplit('/', 1)[-1]
+            if action == "gpu-request" and set(fields) == {"id", "minutes"}:
+                value = fields["minutes"]
+                if not value.isascii() or not value.isdigit() or len(value) > 4:
+                    raise ValueError("사용 시간을 확인하세요.")
+                data = {"id": fields["id"], "minutes": int(value)}
+            elif action in {"gpu-cancel", "gpu-extend", "gpu-release"} and set(fields) == {"lease_id"}:
+                value = fields["lease_id"]
+                if not value.isascii() or not value.isdigit() or len(value) > 18 or int(value) < 1:
+                    raise ValueError("사용권 번호를 확인하세요.")
+                data = {"lease_id": int(value)}
+            else:
+                raise ValueError("요청을 확인하세요.")
+            result = await call(request, "platform-" + action, data)
+        except PermissionError:
+            return HTMLResponse("사용권을 관리할 권한이 없습니다.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, section="queue", message="사용권 요청을 확인하세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("사용권 요청 결과를 확인할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, section="queue", message=result.get("message", "사용권 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
+        messages = {"gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
+                    "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다."}
+        return await page(request, section="queue", message=messages[action])
 
     @app.get("/platform/settings", response_class=HTMLResponse)
     async def platform_settings(request: Request):

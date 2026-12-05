@@ -18,6 +18,7 @@ class Runtime:
         self.ready = "starting"
         self.drain_result = "busy"
         self.stop_result = True
+        self.matches = True
         self.calls = []
 
     def exclusive(self):
@@ -37,6 +38,10 @@ class Runtime:
 
     def readiness(self, service, lease):
         return self.ready
+
+    def lease_workload_matches(self, service, lease):
+        self.calls.append(("verify", service, lease))
+        return self.matches
 
     def drain(self, service, lease):
         self.calls.append(("drain", service, lease))
@@ -152,6 +157,29 @@ class SchedulerTests(unittest.TestCase):
         self.tick(62)
         self.assertEqual(self.row(self.first)["status"], "recovery_required")
         self.assertNotIn("stop", [call[0] for call in self.runtime.calls])
+
+    def test_cli_override_or_unknown_workload_blocks_drain_and_next_job(self):
+        for phase in ("ready", "draining", "stopping"):
+            for observed in (False, None):
+                with self.subTest(phase=phase, observed=observed):
+                    with self.store.transaction() as db:
+                        db.execute("UPDATE leases SET status=?, reason=NULL, started_at=?, expires_at=? WHERE id=?",
+                                   (phase, '2026-01-01T00:00:00.000000+00:00', '2026-01-01T01:00:00.000000+00:00', self.first))
+                    self.runtime.matches = observed
+                    self.runtime.calls.clear()
+                    self.tick(61)
+                    self.assertEqual(self.row(self.first)["status"], "recovery_required")
+                    self.assertEqual(self.row(self.second)["status"], "queued")
+                    self.assertFalse(any(call[0] in {"start", "drain", "stop"} for call in self.runtime.calls))
+
+    def test_ready_observation_does_not_accept_a_replacement_workload(self):
+        self.tick()
+        self.runtime.ready = "ready"
+        self.runtime.matches = False
+        self.tick()
+        self.assertEqual(self.row(self.first)["status"], "recovery_required")
+        self.assertIsNone(self.row(self.first)["started_at"])
+        self.assertEqual(self.row(self.second)["status"], "queued")
 
     def test_early_return_is_authorized_and_waits_for_safe_drain(self):
         self.tick()

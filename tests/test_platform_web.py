@@ -237,6 +237,28 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(self.client.get('/platform/jobs?page=0', headers=self.headers).status_code, 400)
         self.assertEqual(self.client.get('/platform/jobs?status=invalid', headers=self.headers).status_code, 400)
 
+    def test_gpu_queue_requests_and_cancellation_with_mock_scheduler(self):
+        disabled = self.client.get('/platform/queue', headers=self.headers)
+        self.assertIn('실행기가 연결되지 않았습니다', disabled.text)
+        self.assertNotIn('대기열에 요청', disabled.text)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-gpu', 'name': '샘플 GPU', 'image': SPEC['image'], 'mode': 'job', 'gpu': 'yes', 'port': ''}
+        self.client.post('/platform/register', headers=headers, data=data)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-gpu', 'decision': 'approve'})
+        self.dispatcher.gpu_enabled = True
+        page = self.client.get('/platform/queue', headers=self.headers)
+        self.assertIn('샘플 GPU', page.text)
+        response = self.client.post('/platform/gpu-request', headers=headers, data={'id': 'member-gpu', 'minutes': '60'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('대기열에 등록했습니다', response.text)
+        self.assertIn('내 요청', response.text)
+        self.assertIn('실제 작업이 끝나는 시점', response.text)
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        self.assertEqual(self.client.post('/platform/gpu-cancel', headers=other, data={'lease_id': '1'}).status_code, 403)
+        self.assertEqual(self.client.post('/platform/gpu-cancel', headers=headers, data={'lease_id': '1'}).status_code, 200)
+        self.assertIn('대기 중인 요청이 없습니다', self.client.get('/platform/queue', headers=self.headers).text)
+
     def test_catalog_and_service_details_show_only_approved(self):
         self.client.get('/platform', headers=self.headers)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}

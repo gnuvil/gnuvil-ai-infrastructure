@@ -114,11 +114,22 @@ class Scheduler:
         if state in {"blocked", "recovery_required"}:
             return
         try:
+            # CLI administrators may override leases while holding the same GPU
+            # lock. Before every later transition, positively verify that the
+            # exact lease-bound workload is still the one running. A stale or
+            # unverifiable observation must never drain or stop a replacement.
+            if state in {"ready", "draining", "stopping"}:
+                if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                    self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
+                    return
             if state == "starting":
                 readiness = self.runtime.readiness(row["service_id"], lease_id)
                 if readiness == "ready":
-                    expires = now + timedelta(minutes=row["requested_minutes"])
-                    self._update(lease_id, state, "ready", started_at=timestamp(now), expires_at=timestamp(expires))
+                    if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                        self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
+                    else:
+                        expires = now + timedelta(minutes=row["requested_minutes"])
+                        self._update(lease_id, state, "ready", started_at=timestamp(now), expires_at=timestamp(expires))
                 elif readiness != "starting":
                     self._update(lease_id, state, "recovery_required", "readiness uncertain or failed")
             elif state == "ready":

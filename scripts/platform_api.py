@@ -10,15 +10,28 @@ from platform_cpu_jobs import CpuJobs, RecoveryUnavailable, RetryUnavailable
 from platform_state import DeletionBlocked, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable
+from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
 
-def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-gpu-queue" and data == {}:
+        return {"ok": True, **GpuQueue(store, available=gpu_enabled).snapshot(principal)}
+    if action == "platform-gpu-request" and set(data) == {"id", "minutes"}:
+        return {"ok": True, "lease_id": GpuQueue(store, available=gpu_enabled).request(principal, data["id"], data["minutes"])}
+    if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
+        GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
+        return {"ok": True}
+    if action == "platform-gpu-extend" and set(data) == {"lease_id"}:
+        return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"])}
+    if action == "platform-gpu-release" and set(data) == {"lease_id"}:
+        GpuQueue(store, available=gpu_enabled).release(principal, data["lease_id"])
+        return {"ok": True}
     if action == "platform-discord-status" and data == {}:
         return {"ok": True, "configured": discord_oauth is not None, "link": DiscordLinks(store, discord_oauth).status(principal)}
     if action == "platform-discord-begin" and data == {}:
@@ -196,7 +209,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
 class Dispatcher:
     """Validate each proxy assertion before opening the protected state database."""
 
-    def __init__(self, path, policy, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None):
+    def __init__(self, path, policy, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False):
         import threading
         from platform_state import validate_policy
         self.path = path
@@ -205,6 +218,7 @@ class Dispatcher:
         self.inspector = inspector
         self.image_lister = image_lister
         self.discord_oauth = discord_oauth
+        self.gpu_enabled = gpu_enabled
         self.cpu_runtime = cpu_runtime
         self.cpu_enabled = cpu_enabled
         self._store = None
@@ -272,7 +286,7 @@ class Dispatcher:
             authenticate(request["identity"], self.secret, self.policy)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
-                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth)
+                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except PreviewUnavailable as error:
@@ -287,6 +301,8 @@ class Dispatcher:
             return {"ok": False, "code": "image_unavailable", "message": "로컬 이미지를 확인할 수 없습니다. 이미지가 준비되어 있는지 운영자에게 확인하세요."}
         except DiscordUnavailable:
             return {"ok": False, "code": "discord_unavailable", "message": "Discord 연결을 완료할 수 없습니다. 잠시 후 다시 시도하세요."}
+        except GpuQueueUnavailable as error:
+            return {"ok": False, "code": "gpu_unavailable", "message": str(error)}
         except (ValueError, TypeError):
             return {"ok": False, "code": "invalid", "message": "입력값 또는 요청을 확인해 주세요."}
         except (OSError, sqlite3.Error, RuntimeRefused):

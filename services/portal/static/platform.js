@@ -52,6 +52,16 @@
     updateMode();
   }
   const duration = ms => { const seconds = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds % 3600 / 60)}분 ${seconds % 60}초`; };
+  if (window.gnuvilLeaseTimer) clearInterval(window.gnuvilLeaseTimer);
+  const expiry = document.querySelector('[data-lease-expiry]');
+  if (expiry) {
+    const updateExpiry = () => {
+      const end = Date.parse(expiry.dataset.leaseExpiry);
+      expiry.textContent = !Number.isFinite(end) ? '남은 시간 확인 불가' : end <= Date.now() ? '기한 도달 · 작업 상태 확인 필요' : `남은 시간 ${duration(end - Date.now())}`;
+    };
+    updateExpiry();
+    window.gnuvilLeaseTimer = setInterval(updateExpiry, 1000);
+  }
   for (const entry of document.querySelectorAll('.job-entry')) {
     const created = Date.parse(entry.dataset.jobCreated), started = Date.parse(entry.dataset.jobStarted), ended = Date.parse(entry.dataset.jobEnded);
     const parts = [];
