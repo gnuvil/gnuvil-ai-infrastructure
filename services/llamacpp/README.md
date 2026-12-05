@@ -2,7 +2,7 @@
 
 `llama-server`를 라우터 모드로 실행한다. `/srv/ai-data/models/llamacpp`의 GGUF 모델을 검색하고 요청의 `model` 이름으로 모델을 선택한다. 첫 요청에 모델을 로드하며, 기본 동시 로드 한도는 V100의 16GB VRAM을 고려해 1개다. 모델과 이미지는 포함하지 않는다. 라우터 자체는 실험적 기능이다.
 
-고정된 llama.cpp 커밋 `255582687b8dd211fdbc582e43ab842491554e94`에 [안전 패치](router-safety.py)를 적용한다. 다른 모델을 로드하려 할 때 기존 모델을 자동으로 내리는 동작을 제거하고, 로딩 중인 모델의 언로드를 거부하며 자식 프로세스 종료가 지연되어도 강제 종료하지 않는다. 이미 모델이 로드되어 있으면 두 번째 모델 로드는 거부된다. 전환 전 모든 요청이 끝났는지 운영자가 확인하고 기존 모델을 명시적으로 언로드한다. 이 패치는 고정 소스와 정확히 일치하지 않으면 빌드를 중단한다.
+고정된 llama.cpp 커밋 `0a069810e605f3d5486bfea489164dba46647614`에 [안전 패치](router-safety.py)를 적용한다. 새 스케줄러의 자동 축출과 모델 간 대기열을 비활성화하고, 로딩 중 또는 활성 프록시 요청이 있는 모델의 언로드를 거부하며 추론 자식 프로세스 종료가 지연되어도 강제 종료하지 않는다. 새 라우터 다운로드·삭제 API는 포털 모델 관리자와 충돌하지 않도록 차단한다. 이미 모델이 로드되어 있으면 두 번째 모델 로드는 거부된다. 전환 전 모든 요청이 끝났는지 운영자가 확인하고 기존 모델을 명시적으로 언로드한다. 이 패치는 고정 소스와 정확히 일치하지 않으면 빌드를 중단한다.
 
 이미지는 CUDA 12.9.1 다이제스트를 사용하고 CPU 빌드에서 AVX2·AVX-512·FMA·BMI2를 끄며 CUDA `sm_70`을 대상으로 한다. 실제 VM 빌드와 라우터, 추론 및 CPU/GPU 호환성은 아직 검증하지 않았다. APT 패키지는 빌드 시점의 저장소를 사용한다.
 
@@ -14,11 +14,11 @@
 
 프리셋은 root가 소유하고 다른 사용자가 쓰지 못하도록 유지한다. 변경 전 작업을 끝내고 저장소에서 수정한 뒤 라우터 컨테이너를 재생성한다. 모델별 값이 적용되도록 `n-gpu-layers`, `ctx-size`, `parallel`을 라우터 명령줄에 중복 지정하지 않는다. llama.cpp에서는 명령줄 인자가 프리셋보다 우선한다.
 
-빌드 병렬도는 기본 16개다. 서버의 여유 메모리에 맞춰 `sudo LLAMACPP_BUILD_JOBS=8 make build SERVICE=llamacpp`처럼 조정할 수 있다.
+빌드 병렬도는 VM RAM 16GiB를 고려하여 기본 4개로 낮췄다. 필요하면 `sudo LLAMACPP_BUILD_JOBS=2 make build SERVICE=llamacpp`처럼 조정한다. Qwen4 모델 파일이 있을 때 models.ini의 주석 예제를 활성화한다. 동적 Expert Cache는 별도 실험 옵션이며 MTP·Vision은 기본 활성화하지 않는다.
 
 ## 내장 웹 UI
 
-고정 커밋에 해당하는 상위 릴리스 `b9180`의 UI 파일을 빌드 시 내려받고 [고정 SHA-256](ui-b9180.sha256)으로 확인해 실행 파일에 포함한다. 파일이 없거나 체크섬이 다르면 빌드를 중단하며 `latest`로 대체하지 않는다. llama.cpp를 시작한 뒤 API와 같은 포트의 `/`에서 웹 UI를 열 수 있다. 원격 브라우저에서는 SSH 터널을 열고 `http://127.0.0.1:8081/`에 접속한다. 이미 실행 중인 컨테이너에 이 Compose 변경을 적용하려면 GPU 작업을 마치고 정상 종료한 뒤 컨테이너를 재생성한다. 대화 기록은 브라우저 저장소에 남는다.
+같은 upstream 커밋의 `ui/apps/chat`를 별도 Node.js 단계에서 npm 잠금 파일(`npm ci`)로 직접 빌드한다. Node 이미지의 amd64 다이제스트를 고정하고 생성된 UI 파일의 SHA-256 목록을 CUDA 빌드 단계에서 검증한다. b9180 또는 HF latest로 대체하지 않는다. Node와 npm 의존성은 런타임에 복사하지 않는다. UI는 `/`에서 제공된다. 새 upstream CORS 정책에 맞춰 LAN, SSH 터널 및 정식 서비스 origin을 명시한다. 추가 origin이 필요하면 `LLAMACPP_CORS_ORIGINS`에 정확한 목록을 지정한다. 모델 상태 SSE는 추론 작업으로 계산하지 않는다. 대화 기록은 브라우저에 남는다.
 
 라우터는 기존 안전 정책에 따라 한 번에 하나의 모델만 로드한다. 다른 모델을 선택하기 전에 기존 요청을 마치고 모델을 언로드한다. UI와 API는 동일한 접근 권한을 사용한다.
 
@@ -55,8 +55,28 @@ curl --fail http://127.0.0.1:8081/v1/models
 
 로그에서 CUDA 장치, GPU 오프로딩 계층, 응답과 VRAM 사용량을 확인한다. 라우터의 `/health`는 라우터 준비 상태이며 개별 모델의 로딩이나 추론 성공을 보장하지 않는다. 모델 로딩 실패 또는 언로드 지연 시 로그와 `nvidia-smi`를 확인한다.
 
-API는 인증 없이 VM의 `127.0.0.1:8081`에만 노출된다. 원격 접속은 신뢰할 수 있는 사용자가 `ssh -L 8081:127.0.0.1:8081 <vm-계정>@<vm-주소>`로 터널을 사용한다.
+API의 기존 바인딩은 `127.0.0.1:8081` 및 `192.168.50.14:8081`이다. 직접 LAN 접근은 인증 프록시를 우회할 수 있으므로 신뢰된 클라이언트로 제한한다. 정식 서비스는 기존 인증 프록시를 유지한다. 원격 운영자는 필요한 경우 `ssh -L 8081:127.0.0.1:8081 <vm-계정>@<vm-주소>`를 사용한다.
 
 Gnuvil AI Lab 포털에서 llama.cpp를 시작·종료하고 다른 GPU 서비스로 전환할 수 있다. 종료 요청 시 서비스가 새 작업을 잠시 차단하고 전달 중인 API 요청, 모델 로딩, 각 모델의 실행·대기 작업을 확인한다. 작업이 있거나 상태를 확인할 수 없으면 요청 접수를 재개하고 전환을 취소한다. 호스트 Controller는 `/run/gnuvil-llamacpp/lifecycle.sock`을 사용한다. 이 디렉터리는 `portal` Ansible 역할에서 준비한다.
 
-[고정 소스의 라우터와 API 문서](https://github.com/ggml-org/llama.cpp/blob/255582687b8dd211fdbc582e43ab842491554e94/tools/server/README.md)
+[고정 소스의 라우터와 API 문서](https://github.com/ggml-org/llama.cpp/blob/0a069810e605f3d5486bfea489164dba46647614/tools/server/README.md)
+
+## 업데이트 후보 및 롤백 (2026-12-05)
+
+- upstream: `0a069810e605f3d5486bfea489164dba46647614` (작업 시점 master 스냅샷)
+- 새 이미지: `gnuvil-ai/llamacpp:0a06981-cu129-ui2`
+- 이전 이미지: `gnuvil-ai/llamacpp:2555826-cu129-ui1` (삭제하지 않는다)
+
+배포 전 로컬 프리셋과 수정 사항을 백업하고 브랜치 변경을 검토한다. AI VM에서 GPU 작업을 마친 후:
+
+```sh
+cd /opt/gnuvil-ai
+make validate test
+sudo LLAMACPP_BUILD_JOBS=4 make build SERVICE=llamacpp
+sudo make status
+sudo make switch SERVICE=llamacpp
+```
+
+전체 Ansible 재실행은 이미지 갱신에 필수적이지 않다. 기존 모델 및 Qwen4의 로딩·추론, 실제 128K, UI·SSE·인증 프록시와 포털 전환을 확인한다. 모델 A 로딩 중/완료 후 B 요청이 거부되고, A의 명시적 언로드가 끝나면 B가 로드되는지 검증한다. 동적 Expert Cache, MTP, Vision은 독립적으로 실측한다.
+
+롤백 시 GPU 서비스를 안전하게 종료하고 이전 커밋의 **llamacpp Compose, lifecycle.py 및 호환되는 models.ini**를 복구한 후 이전 이미지 태그로 실행한다. 새 CLI 옵션과 bind-mounted lifecycle.py 때문에 이미지 태그만 되돌리면 충분하지 않을 수 있다. 최신 이미지의 실제 빌드와 VM/GPU 회귀 검증은 아직 하지 않았다.

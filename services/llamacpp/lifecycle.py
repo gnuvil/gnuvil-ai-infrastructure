@@ -132,6 +132,12 @@ class Lifecycle:
             return await self.relay(request)
         if self.drained:
             return web.json_response({"error": {"message": "llama.cpp is shutting down"}}, status=503)
+        # The existing portal owns download/deletion. Do not create untracked workers.
+        if request.path == "/models" and request.method in {"POST", "DELETE"}:
+            return web.json_response({"error": {"message": "Use the Gnuvil model manager"}}, status=403)
+        # Passive model status SSE is not inference and must not prevent a safe switch.
+        if request.method == "GET" and request.path == "/models/sse":
+            return await self.relay(request)
         self.active += 1
         marker = None
         if request.method == "POST" and request.path in INFERENCE_PATHS:
