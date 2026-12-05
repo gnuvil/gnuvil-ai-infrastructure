@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 
 from platform_auth import authenticate
-from platform_state import role as principal_role, validate_policy, validate_spec
+from platform_state import SERVICE_ID, role as principal_role, validate_policy, validate_spec
 from service_config import load_yaml
 
 POLICY_PATH = Path(__file__).parent / "platform-policy.yaml"
@@ -141,6 +141,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
             "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
             "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
+            "requested_gpu_service": request.query_params.get("service", "") if section == "queue" else "",
             "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
             "deletion_history": result.get("deletion_history", []),
             "resource_policy": result.get("resource_policy"), "gpu_available": result.get("gpu_available", False),
@@ -283,6 +284,9 @@ def configure(app, controller_request, base, origin, embed_origins=()):
 
     @app.get("/platform/queue", response_class=HTMLResponse)
     async def platform_queue(request: Request):
+        target = request.query_params.getlist("service")
+        if target and (len(target) != 1 or not SERVICE_ID.fullmatch(target[0].removeprefix("builtin:"))):
+            return HTMLResponse("GPU 서비스 선택을 확인하세요.", status_code=400)
         return await page(request, section="queue")
 
     @app.post("/platform/gpu-request", response_class=HTMLResponse)

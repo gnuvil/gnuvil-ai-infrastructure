@@ -52,7 +52,36 @@
         {% if not gpu_queue.waiting %}<p>대기 중인 요청이 없습니다.</p>{% endif %}
         {% for lease in gpu_queue.waiting %}<article class="platform-service"><div><strong>{{ loop.index }}. {{ lease.service_name }}</strong>{% if lease.own %} · 내 요청{% elif role == 'admin' %} · {{ lease.owner_uid }}{% endif %}<p>요청 <time data-local-time datetime="{{ lease.created_at }}">{{ lease.created_at }}</time> · {{ lease.requested_minutes }}분{% if lease.estimated_start_at %} · 예상 시작 <time data-local-time datetime="{{ lease.estimated_start_at }}">{{ lease.estimated_start_at }}</time>{% else %} · 예상 시작 미정{% endif %}</p>{% if lease.can_manage %}<form action="/platform/gpu-cancel" method="post" class="platform-actions"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="secondary" type="submit">대기 취소</button></form>{% endif %}</div></article>{% endfor %}
       </section>
-      {% if gpu_queue.available %}{% set eligible = services|selectattr('status', 'equalto', 'approved')|selectattr('spec.gpu')|selectattr('current_revision')|selectattr('current_revision.gpu_checked_at')|list %}{% set gpu_services = (eligible|selectattr('spec.mode', 'equalto', 'job')|list) + (eligible|selectattr('spec.mode', 'equalto', 'service')|selectattr('id', 'in', (gpu_queue.web_services or []))|list) %}<section class="platform-panel"><h2>GPU 사용권 요청</h2><p>승인된 GPU 작업 또는 내장 서비스를 선택하세요.</p>{% if gpu_services or gpu_queue.builtins %}<form action="/platform/gpu-request" method="post" class="platform-form"><div class="platform-fields"><label>서비스<select name="id">{% for key, name in (gpu_queue.builtins or {}).items() %}<option value="builtin:{{ key }}">{{ name }}</option>{% endfor %}{% for service in gpu_services %}<option value="{{ service.id }}">{{ service.spec.name }}</option>{% endfor %}</select></label><label>사용 시간<select name="minutes">{% for minutes in policy.leases.durations_minutes %}<option value="{{ minutes }}" {{ 'selected' if minutes == policy.leases.default_minutes else '' }}>{{ minutes }}분</option>{% endfor %}</select></label></div><div class="platform-actions"><button type="submit">대기열에 요청</button></div></form>{% else %}<p>현재 승인과 CPU·V100 호환성 검증이 완료된 GPU 서비스가 없습니다.</p>{% endif %}</section>{% endif %}
+      {% if gpu_queue.available %}
+      {% set eligible = services|selectattr('status', 'equalto', 'approved')|selectattr('spec.gpu')|selectattr('current_revision')|selectattr('current_revision.gpu_checked_at')|list %}
+      {% set member_gpu_services = (eligible|selectattr('spec.mode', 'equalto', 'job')|list) + (eligible|selectattr('spec.mode', 'equalto', 'service')|selectattr('id', 'in', (gpu_queue.web_services or []))|list) %}
+      {% set builtins = gpu_queue.builtins or {} %}
+      {% set selected = requested_gpu_service %}
+      <section class="platform-panel" id="gpu-request">
+        <h2>GPU 사용권 요청</h2>
+        {% if member_gpu_services or builtins %}
+        {% if selected and selected not in member_gpu_services|map(attribute='id')|list
+              and (not selected.startswith('builtin:') or selected[8:] not in builtins) %}
+        <p class="platform-warning">지정한 서비스에 현재 사용권을 요청할 수 없습니다. 다른 서비스를 선택할 수 있습니다.</p>
+        {% endif %}
+        <form action="/platform/gpu-request" method="post" class="platform-form">
+          <div class="platform-fields">
+            <label>서비스
+              <select name="id" required>
+                <option value="">서비스 선택</option>
+                {% for key, name in builtins.items() %}<option value="builtin:{{ key }}"{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
+                {% for service in member_gpu_services %}<option value="{{ service.id }}"{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
+              </select>
+            </label>
+            <label>사용 시간
+              <select name="minutes">{% for minutes in policy.leases.durations_minutes %}<option value="{{ minutes }}" {{ 'selected' if minutes == policy.leases.default_minutes else '' }}>{{ minutes }}분</option>{% endfor %}</select>
+            </label>
+          </div>
+          <div class="platform-actions"><button type="submit">대기열에 요청</button></div>
+        </form>
+        {% else %}<p>현재 승인과 CPU·V100 호환성 검증이 완료된 GPU 서비스가 없습니다.</p>{% endif %}
+      </section>
+      {% endif %}
     {% endif %}
     {% if section == 'settings' %}<section class="platform-panel"><h2>Authentik 계정</h2><p>계정 정보는 Authentik에서 관리합니다.</p><dl class="platform-summary"><div><dt>사용자 UID</dt><dd class="break">{{ viewer_uid }}</dd></div><div><dt>역할</dt><dd>{{ '운영진' if role == 'admin' else '회원' }}</dd></div></dl></section>
     <section class="platform-panel"><h2>Discord 계정</h2>

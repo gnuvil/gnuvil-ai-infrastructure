@@ -31,13 +31,17 @@ def catalog_detail(store, principal, service_id, *, cpu_available, gpu_enabled, 
             return {"ok": False, "code": "not_found"}
         item = catalog_item(row)
         active = None
+        gpu_attested = False
         if item["gpu"]:
             active = db.execute("""SELECT status FROM leases WHERE service_id=?
                 AND status IN ('starting','ready','draining','stopping','blocked','recovery_required')""", (service_id,)).fetchone()
+            gpu_attested = db.execute("""SELECT 1 FROM gpu_compatibility_checks WHERE revision_id=(
+                SELECT max(id) FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?)""",
+                (service_id, row["spec"])).fetchone() is not None
     item["can_manage"] = row["owner_uid"] == principal.uid or role(principal, store.policy) == "admin"
     item["lease_status"] = active["status"] if active else None
     gpu_available = gpu_enabled and (item["mode"] == "job" or service_id in getattr(gpu_runtime, "web_services", ()))
-    item["can_request_gpu"] = item["gpu"] and item["can_manage"] and gpu_available
+    item["can_request_gpu"] = gpu_attested and item["can_manage"] and gpu_available
     item["cpu_available"] = cpu_available
     if item["mode"] == "service":
         runtime = web_runtime

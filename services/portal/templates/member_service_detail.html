@@ -21,7 +21,7 @@
     </dl>
     <div class="platform-actions">
       {% if catalog.url %}<a class="nav-button" href="{{ catalog.url }}" rel="noopener noreferrer">서비스 열기</a>{% endif %}
-      {% if catalog.can_request_gpu %}<a class="nav-button" href="/platform/queue">GPU 사용권 요청</a>{% endif %}
+      {% if catalog.can_request_gpu %}<a class="nav-button" href="/platform/queue?service={{ catalog.id }}#gpu-request">GPU 사용권 요청</a>{% endif %}
       {% if catalog.can_manage %}
         {% if catalog.mode == 'service' and not catalog.gpu %}<a href="/platform/member-web/{{ catalog.id }}">CPU 웹 서비스 관리</a>{% else %}<a href="/platform">내 서비스 관리</a>{% endif %}
       {% endif %}
