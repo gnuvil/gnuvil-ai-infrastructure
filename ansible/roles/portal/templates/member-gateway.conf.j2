@@ -1,0 +1,81 @@
+user www-data;
+worker_processes 1;
+pid /run/gnuvil-member-gateway/nginx.pid;
+error_log stderr warn;
+
+events { worker_connections 256; }
+
+http {
+    access_log off;
+    client_body_temp_path /var/cache/gnuvil-member-gateway/client_body;
+    proxy_temp_path /var/cache/gnuvil-member-gateway/proxy;
+    fastcgi_temp_path /var/cache/gnuvil-member-gateway/fastcgi;
+    uwsgi_temp_path /var/cache/gnuvil-member-gateway/uwsgi;
+    scgi_temp_path /var/cache/gnuvil-member-gateway/scgi;
+    server_tokens off;
+
+    map $http_upgrade $member_connection {
+        default close;
+        ~*^websocket$ upgrade;
+    }
+
+    server {
+        listen {{ member_gateway_bind }}:8092 default_server;
+        server_name _;
+        return 404;
+    }
+
+    server {
+        listen {{ member_gateway_bind }}:8092;
+        server_name "~^member-(?<member_service>[a-z][a-z0-9-]{0,47})\.{{ member_gateway_domain | regex_escape }}$";
+        allow {{ member_gateway_npm_ip }};
+        deny all;
+        client_max_body_size 32m;
+
+        location = /_member_auth {
+            internal;
+            proxy_pass_request_headers off;
+            proxy_pass_request_body off;
+            proxy_method GET;
+            proxy_set_header Content-Length "";
+            proxy_set_header Host {{ member_gateway_portal_host }};
+            proxy_set_header X-Member-Service $member_service;
+            proxy_set_header X-Authentik-Uid $http_x_authentik_uid;
+            proxy_set_header X-Authentik-Groups $http_x_authentik_groups;
+            proxy_set_header X-Platform-Identity-Token $http_x_platform_identity_token;
+            include /etc/gnuvil-ai/member-gateway-headers.conf;
+            proxy_connect_timeout 2s;
+            proxy_read_timeout 5s;
+            proxy_pass http://127.0.0.1:8080/internal/member-web-route;
+        }
+
+        location / {
+            auth_request /_member_auth;
+            auth_request_set $member_upstream $upstream_http_x_gnuvil_upstream;
+
+            proxy_http_version 1.1;
+            proxy_pass_request_headers off;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Host $host;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header Content-Type $http_content_type;
+            proxy_set_header Accept $http_accept;
+            proxy_set_header Origin $http_origin;
+            proxy_set_header Range $http_range;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $member_connection;
+            proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
+            proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
+            proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
+            proxy_connect_timeout 3s;
+            proxy_read_timeout 300s;
+            proxy_buffering off;
+            proxy_ignore_headers X-Accel-Redirect X-Accel-Buffering X-Accel-Expires X-Accel-Limit-Rate X-Accel-Charset;
+            proxy_hide_header Set-Cookie;
+            proxy_pass http://$member_upstream;
+        }
+    }
+{% if member_gateway_builtin_gpu | bool %}
+    include /etc/gnuvil-ai/member-gateway-builtin.conf;
+{% endif %}
+}

@@ -108,6 +108,15 @@ def active_containers(project, services):
     return [container for service in services for container in container_ids(project, service, running=True)]
 
 
+def active_lease_containers():
+    """A running lease keeps its GPU reservation even when no process uses VRAM."""
+    ids = run((*DOCKER, "ps", "--quiet", "--no-trunc",
+               "--filter", "label=org.gnuvil.gpu.lease")).split()
+    if len(ids) > 256 or any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in ids):
+        raise RuntimeError("GPU 작업 컨테이너 상태를 확인할 수 없습니다.")
+    return ids
+
+
 def wait_until(predicate, seconds, message):
     deadline = time.monotonic() + seconds
     while not predicate():
@@ -132,7 +141,7 @@ def managed_specs(policy):
     return [service_spec(name, value) for name, value in policy["services"].items()]
 
 
-def stop_targets(project, specs, policy, config=None):
+def stop_targets(project, specs, policy, config=None, *, expected=None):
     targets = [target for spec in specs for target in spec["targets"]]
     active = active_containers(project, targets)
     if active:
@@ -140,6 +149,8 @@ def stop_targets(project, specs, policy, config=None):
         for target in targets:
             containers = container_ids(project, target, running=True)
             if containers:
+                if expected is not None and containers != [expected.get(target)]:
+                    raise ControlRefused("사용권의 컨테이너가 변경되어 종료를 중단했습니다.")
                 signal = config["services"][target].get("stop_signal", "SIGTERM")
                 if signal not in {"SIGTERM", "SIGINT"}:
                     raise RuntimeError("Unsupported stop signal")
@@ -219,9 +230,11 @@ def safe_stop(project, specs, policy, *, require_gpu_idle, min_idle_seconds=None
                    "GPU 프로세스가 남아 있거나 VRAM이 회수되지 않았습니다. 전환을 중단했습니다.")
 
 
-def control_registered_service(project, spec, policy, config, action, *, gpu_service, min_idle_seconds=None):
+def control_registered_service(project, spec, policy, config, action, *, gpu_service, min_idle_seconds=None, guard=None):
     """Targeted web stop/CPU start, using the same host lock and shutdown rules."""
     with gpu_lock():
+        if guard is not None:
+            guard()
         running = active_containers(project, spec["targets"])
         if action == "stop":
             if running:
@@ -238,9 +251,13 @@ def control_registered_service(project, spec, policy, config, action, *, gpu_ser
             return True
 
 
-def transition(project, service, policy, config, *, confirm_stop=False, safe=False, confirm_switch=False):
+def transition(project, service, policy, config, *, confirm_stop=False, safe=False, confirm_switch=False, guard=None):
     """One lock and lifecycle implementation for both the CLI and web controller."""
     with gpu_lock():
+        if guard is not None:
+            guard()
+        if active_lease_containers():
+            raise RuntimeError("GPU 작업 컨테이너가 실행 중입니다. 종료를 확인한 후 다시 시도하세요.")
         if service:
             spec = service_spec(service, policy["services"][service])
             active_others = [other for other in policy["services"] if other != service

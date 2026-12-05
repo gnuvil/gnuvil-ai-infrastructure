@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import shutil
 from pathlib import Path
 import re
 import socketserver
@@ -20,6 +21,8 @@ import threading
 import time
 
 from service_config import load_yaml, portal_spec, validate_portal
+from platform_api import Dispatcher
+from platform_web_runtime import verify_member_web_stopped
 from service_runtime import ControlRefused, container_state, idle_for
 from model_manager import ModelManager
 
@@ -89,7 +92,8 @@ def external_gpu_containers(registered_ids, *, run=None, proc_root=Path("/proc")
 
 
 def system_metrics(previous_cpu=None):
-    result = {"gpu": None, "cpu_percent": None, "ram_used_mib": None, "ram_total_mib": None}
+    result = {"gpu": None, "cpu_percent": None, "ram_used_mib": None, "ram_total_mib": None,
+              "storage_used_mib": None, "storage_total_mib": None}
     try:
         rows = list(csv.reader(io.StringIO(gpu.run((
             "nvidia-smi", "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw",
@@ -118,15 +122,34 @@ def system_metrics(previous_cpu=None):
         result["ram_used_mib"] = round((memory["MemTotal"] - memory["MemAvailable"]) / 1024)
     except (OSError, ValueError, KeyError, IndexError):
         pass
+    try:
+        data_root = os.environ.get("GNUVIL_DATA_ROOT", "/srv/ai-data")
+        if os.path.ismount(data_root):
+            disk = shutil.disk_usage(data_root)
+            result["storage_total_mib"] = disk.total // (1024 * 1024)
+            result["storage_used_mib"] = disk.used // (1024 * 1024)
+    except (OSError, ValueError):
+        pass
     return result, previous_cpu
 
 
 class Controller:
     def __init__(self, *, start_sampler=True):
+        self.platform = Dispatcher(
+            os.environ.get("PLATFORM_STATE_PATH", "/srv/ai-data/state/platform/platform.sqlite3"),
+            load_yaml(ROOT / "configs/platform-policy.yaml"), os.environ.get("PLATFORM_IDENTITY_TOKEN", ""),
+            web_stopped=verify_member_web_stopped)
         self.policy = gpu.read_policy()
         self.compose = gpu.compose_config()
         gpu.validate_compose(self.policy, self.compose)
         self.portal = validate_portal(load_yaml(ROOT / "configs/portal.yaml"), self.policy, self.compose)
+        if os.environ.get("PLATFORM_DISCORD_CLIENT_ID") or os.environ.get("PLATFORM_DISCORD_CLIENT_SECRET"):
+            from platform_discord import DiscordOAuth
+            try:
+                self.platform.discord_oauth = DiscordOAuth(os.environ.get("PLATFORM_DISCORD_CLIENT_ID", ""),
+                    os.environ.get("PLATFORM_DISCORD_CLIENT_SECRET", ""), self.portal["public_origin"])
+            except ValueError:
+                logging.getLogger("gnuvil.controller").error("Discord OAuth configuration unavailable")
         self.idle_shutdowns = {}
         for key, service in self.portal["services"].items():
             spec = portal_spec(service, self.policy)
@@ -150,6 +173,10 @@ class Controller:
         self.models = ModelManager()
         self.sampler_stop = threading.Event()
         if start_sampler:
+            self.platform.start_cpu_worker()
+            self.platform.start_gpu_worker(gpu, self.policy, project=self.project, compose=self.compose)
+            self.platform.start_image_worker()
+            self.platform.configure_web_runtime()
             threading.Thread(target=self.sample, daemon=True, name="host-sampler").start()
 
     def refresh(self):
@@ -342,17 +369,20 @@ class Controller:
             if action == IDLE_STOP:
                 seconds = self.idle_shutdowns[key]
                 stopped = gpu.control_registered_service(self.project, spec, self.policy, self.compose, "stop",
-                                                          gpu_service=gpu_service, min_idle_seconds=seconds)
+                                                          gpu_service=gpu_service, min_idle_seconds=seconds,
+                                                          guard=(lambda: self.platform.guard_builtin_gpu("stop")) if gpu_service else None)
                 if stopped:
                     with self.state_lock:
                         self.notice = (f"{service['name']} 서비스가 유휴 시간 기준에 따라 종료되었습니다.", time.monotonic())
                     LOG.info("idle shutdown completed: service=%s threshold_seconds=%d", key, seconds)
             elif gpu_service and action != "stop":
                 started = gpu.transition(self.project, service["gpu_service"], self.policy, self.compose,
-                                         safe=True, confirm_switch=confirm)
+                                         safe=True, confirm_switch=confirm,
+                                         guard=lambda: self.platform.guard_builtin_gpu(action))
             else:
                 started = gpu.control_registered_service(self.project, spec, self.policy, self.compose, action,
-                                                         gpu_service=gpu_service)
+                                                         gpu_service=gpu_service,
+                                                         guard=(lambda: self.platform.guard_builtin_gpu(action)) if gpu_service else None)
             if action in {"start", "switch"} and started and spec["mode"] == "service":
                 try:
                     ids = gpu.container_ids(self.project, spec["targets"][0], running=True)
@@ -395,6 +425,8 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
+            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-admin-audit", "platform-builtin-gpu-access", "platform-web-route", "platform-web-status", "platform-web-start", "platform-web-stop", "platform-web-replace", "platform-web-logs", "platform-image-download-list", "platform-image-download-request", "platform-image-download-clear", "platform-local-images", "platform-registration-image", "platform-storage-status", "platform-gpu-queue", "platform-gpu-history", "platform-gpu-logs", "platform-gpu-cleanup", "platform-gpu-recover", "platform-gpu-recover-absent", "platform-gpu-request", "platform-gpu-cancel", "platform-gpu-extend", "platform-gpu-release", "platform-notification-settings", "platform-notification-update", "platform-notification-test", "platform-discord-status", "platform-discord-begin", "platform-discord-finish", "platform-discord-unlink", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-preview-cpu", "platform-preview-web", "platform-cpu-submit", "platform-cpu-cancel", "platform-cpu-retry", "platform-cpu-logs", "platform-cpu-attest", "platform-gpu-attest", "platform-cpu-recover", "platform-cpu-cleanup", "platform-cpu-history", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
+                result = self.server.controller.platform.dispatch(request)
             elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
                 result = {"ok": True, "data": self.server.controller.history(request["seconds"])}
             elif request == {"action": "models"}:

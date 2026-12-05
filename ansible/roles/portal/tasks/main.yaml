@@ -54,6 +54,38 @@
     mode: "0600"
     force: false
 
+- name: Inspect the existing platform state parent
+  ansible.builtin.stat:
+    path: "{{ ai_data_root }}/state"
+    follow: false
+  register: platform_state_parent
+
+- name: Require the existing persistent state directory
+  ansible.builtin.assert:
+    that:
+      - platform_state_parent.stat.isdir | default(false)
+      - not (platform_state_parent.stat.islnk | default(false))
+    fail_msg: "Prepare and verify the persistent data mount and state directory first."
+
+- name: Create the private platform state directory
+  ansible.builtin.file:
+    path: "{{ ai_data_root }}/state/platform"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+    follow: false
+
+- name: Create a disabled-by-default platform identity environment
+  ansible.builtin.copy:
+    dest: /etc/gnuvil-ai/platform.env
+    content: |
+      # Must match the token overwritten by the authenticated upstream proxy.
+      PLATFORM_IDENTITY_TOKEN=
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
 - name: Initialize disabled identity tokens without replacing operator secrets
   ansible.builtin.copy:
     dest: "/etc/gnuvil-ai/{{ item.name }}-identity-token"
@@ -82,6 +114,26 @@
   ansible.builtin.include_tasks: lan.yaml
   when: portal_lan_enabled | bool
 
+- name: Configure optional member service gateway
+  ansible.builtin.include_tasks: member-gateway.yaml
+  when: member_gateway_enabled | bool
+
+- name: Inspect the previously installed member gateway unit when disabled
+  ansible.builtin.stat:
+    path: /etc/systemd/system/gnuvil-member-gateway.service
+  register: disabled_member_gateway_unit
+  when: not member_gateway_enabled | bool
+
+- name: Stop and disable a previously installed member gateway
+  ansible.builtin.systemd_service:
+    name: gnuvil-member-gateway.service
+    enabled: false
+    state: stopped
+  when:
+    - not member_gateway_enabled | bool
+    - disabled_member_gateway_unit.stat.exists | default(false)
+    - not ansible_check_mode
+
 - name: Install the host controller systemd unit
   ansible.builtin.template:
     src: gnuvil-ai-controller.service.j2
@@ -90,6 +142,49 @@
     group: root
     mode: "0644"
   notify: Reload and restart Gnuvil controller
+
+- name: Install the optional Discord notification unit
+  ansible.builtin.template:
+    src: gnuvil-ai-discord-bot.service.j2
+    dest: /etc/systemd/system/gnuvil-ai-discord-bot.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Gnuvil Discord bot
+
+- name: Validate explicit Discord bot service management
+  ansible.builtin.assert:
+    that:
+      - platform_discord_bot_enabled is none or platform_discord_bot_enabled is boolean
+    fail_msg: "Set platform_discord_bot_enabled to true, false, or null."
+
+- name: Check the protected Discord bot token before enabling the service
+  ansible.builtin.stat:
+    path: /etc/gnuvil-ai/discord-bot-token
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: platform_discord_bot_token
+  when: platform_discord_bot_enabled is sameas true
+
+- name: Require a protected token file before enabling the Discord bot
+  ansible.builtin.assert:
+    that:
+      - platform_discord_bot_token.stat.isreg | default(false)
+      - platform_discord_bot_token.stat.uid | default(-1) == 0
+      - platform_discord_bot_token.stat.mode | default('') in ['0400', '0600']
+    fail_msg: "Create a root-owned Discord bot token file with mode 0400 or 0600."
+  when: platform_discord_bot_enabled is sameas true
+
+- name: Apply the declared Discord notification service state
+  ansible.builtin.systemd_service:
+    name: gnuvil-ai-discord-bot.service
+    daemon_reload: true
+    enabled: "{{ platform_discord_bot_enabled }}"
+    state: "{{ 'started' if platform_discord_bot_enabled else 'stopped' }}"
+  when:
+    - platform_discord_bot_enabled is not none
+    - not ansible_check_mode
 
 - name: Create model service lifecycle directories
   ansible.builtin.file:

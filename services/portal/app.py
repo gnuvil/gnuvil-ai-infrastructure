@@ -19,6 +19,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.datastructures import MutableHeaders
 
 from service_config import load_yaml, validate_portal
+import platform_ui
+from platform_ui import configure as configure_platform, nav_state
 from identity import extract_identity, read_identity_token
 
 BASE = Path(__file__).resolve().parent
@@ -40,6 +42,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*SETTINGS["allowed_hosts"], "127.0.0.1"])
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
+templates.env.globals["nav_state"] = nav_state
 
 
 def trusted_identity(headers):
@@ -118,7 +121,7 @@ class SecurityMiddleware:
                 MutableHeaders(scope=message).update({
                     "Cache-Control": "no-store",
                     "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "same-origin",
+                    "Referrer-Policy": "no-referrer" if request.url.path == "/platform/discord/callback" else "same-origin",
                     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
                 })
             await send(message)
@@ -131,6 +134,13 @@ class SecurityMiddleware:
 app.add_middleware(SecurityMiddleware)
 
 
+async def platform_controller_request(payload):
+    return await controller_request(payload)
+
+
+configure_platform(app, platform_controller_request, BASE, SETTINGS["public_origin"], EMBED_ORIGINS)
+
+
 def usage_percent(used, total=100):
     if (type(used) in (int, float) and type(total) in (int, float)
             and math.isfinite(total) and total > 0 and 0 <= used <= total):
@@ -138,7 +148,7 @@ def usage_percent(used, total=100):
     return None
 
 
-def render(request, template, data, *, message=None):
+def render(request, template, data, *, message=None, catalog=None):
     csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
     collected_at = data.get("collected_at")
     collected_time = None
@@ -174,10 +184,14 @@ def render(request, template, data, *, message=None):
         "gpu": usage_percent(gpu.get("utilization")),
         "vram": usage_percent(gpu.get("memory_used"), gpu.get("memory_total")),
         "ram": usage_percent(metrics.get("ram_used_mib"), metrics.get("ram_total_mib")),
+        "storage": usage_percent(metrics.get("storage_used_mib"), metrics.get("storage_total_mib")),
     }
     response = templates.TemplateResponse(request=request, name=template, context={
         "settings": SETTINGS, "services": services, "category_groups": category_groups, "data": data, "states": STATES, "csrf": csrf, "message": message,
         "collected_time": collected_time, "usage": usage, "identity": trusted_identity(request.headers),
+        "view": request.query_params.get("view", "all") if request.query_params.get("view", "all") in {"summary", "services", "all"} else "all",
+        "focus_service": (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) if (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) in SETTINGS["services"] else None,
+        "catalog": catalog,
     })
     if EMBED_ORIGINS:
         response.set_cookie(COOKIE, csrf, httponly=True, secure=True, samesite="none", path="/")
@@ -201,6 +215,45 @@ async def index(request: Request):
     return render(request, "index.html", await snapshot())
 
 
+async def member_catalog(request, service_id=None):
+    if not nav_state(request)["role"]:
+        return None
+    assertion = {"uid": request.headers["x-authentik-uid"], "groups": request.headers["x-authentik-groups"],
+                 "token": request.headers["x-platform-identity-token"]}
+    try:
+        return await controller_request({"action": "platform-catalog", "identity": assertion,
+                                         "data": {} if service_id is None else {"id": service_id}})
+    except (OSError, TimeoutError, ValueError):
+        return {"ok": False}
+
+
+@app.get("/services", response_class=HTMLResponse)
+async def service_list(request: Request):
+    return render(request, "services.html", await snapshot(), catalog=await member_catalog(request))
+
+
+@app.get("/services/{service}", response_class=HTMLResponse)
+async def service_detail(request: Request, service: str):
+    if service not in SETTINGS["services"]:
+        return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
+    return render(request, "service_detail.html", await snapshot())
+
+
+@app.get("/services/member/{service_id}", response_class=HTMLResponse)
+async def member_service_detail(request: Request, service_id: str):
+    result = await member_catalog(request, service_id)
+    if result is None:
+        return HTMLResponse("회원 인증을 확인해 주세요.", status_code=403)
+    if result.get("code") == "not_found":
+        return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
+    if not result.get("ok"):
+        return HTMLResponse("서비스 정보를 불러올 수 없습니다.", status_code=503)
+    item = result["service"]
+    if item.get("access") == "ready" and platform_ui.MEMBER_DOMAIN:
+        item = {**item, "url": f"https://member-{item['id']}.{platform_ui.MEMBER_DOMAIN}"}
+    return render(request, "member_service_detail.html", await snapshot(), catalog=item)
+
+
 @app.get("/status", response_class=HTMLResponse)
 async def status(request: Request):
     return render(request, "dashboard.html", await snapshot())
@@ -217,6 +270,11 @@ async def gpu_history(seconds: int = 3600):
         return JSONResponse(result["data"])
     except (OSError, ValueError, KeyError, TimeoutError):
         return JSONResponse({"detail": "GPU 기록을 가져올 수 없습니다."}, status_code=503)
+
+
+@app.get("/models/manage", response_class=HTMLResponse)
+async def manage_models(request: Request):
+    return render(request, "models.html", await snapshot())
 
 
 @app.get("/models")

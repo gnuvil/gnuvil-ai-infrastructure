@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% set active_page = 'admin' if back_url == '/platform/admin' else 'my' %}
+{% block title %}영구 저장소 · {{ storage.name }}{% endblock %}
+{% block page_name %}영구 저장소{% endblock %}
+{% block content %}
+<div class="platform">
+  <div class="page-heading"><div><h1>영구 저장소</h1><p>{{ storage.name }}</p></div></div>
+  <div class="section-links"><a href="{{ back_url }}">← 서비스 관리</a></div>
+  <section class="platform-panel">
+    {% if storage.status == 'ready' %}
+    <p>확인된 전용 파일 시스템입니다. 새로 실행되는 컨테이너는 이 저장소를 <code>/data</code>에 연결합니다.</p>
+    <dl class="platform-summary">
+      <div><dt>승인 상한</dt><dd>{{ storage.usage.limit_mib }} MiB</dd></div>
+      <div><dt>파일 시스템 크기</dt><dd>{{ '%.1f'|format(storage.usage.capacity_bytes / 1048576) }} MiB</dd></div>
+      <div><dt>사용 중</dt><dd>{{ '%.1f'|format(storage.usage.used_bytes / 1048576) }} MiB</dd></div>
+      <div><dt>사용 가능</dt><dd>{{ '%.1f'|format(storage.usage.available_bytes / 1048576) }} MiB</dd></div>
+    </dl>
+    {% elif storage.status == 'unassigned' %}
+    <p>이 서비스에 할당된 영구 저장소가 없습니다.</p>
+    {% elif storage.status == 'disabled' %}
+    <p>회원 서비스 영구 저장소 기능이 비활성화되어 있습니다.</p>
+    {% else %}
+    <p>전용 저장소의 구성이나 마운트를 확인할 수 없습니다. 운영진에게 문의하세요.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

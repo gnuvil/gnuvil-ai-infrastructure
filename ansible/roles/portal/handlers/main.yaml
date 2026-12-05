@@ -5,3 +5,19 @@
     daemon_reload: true
     state: restarted
   when: not ansible_check_mode
+
+- name: Restart Gnuvil member gateway
+  ansible.builtin.systemd_service:
+    name: gnuvil-member-gateway.service
+    daemon_reload: true
+    state: restarted
+  when: not ansible_check_mode
+
+- name: Restart Gnuvil Discord bot
+  ansible.builtin.systemd_service:
+    name: gnuvil-ai-discord-bot.service
+    daemon_reload: true
+    state: restarted
+  when:
+    - platform_discord_bot_enabled is sameas true
+    - not ansible_check_mode

@@ -1,0 +1,34 @@
+[Unit]
+Description=Gnuvil AI Lab Discord notifications
+After=network-online.target gnuvil-ai-controller.service
+Wants=network-online.target
+Requires=gnuvil-ai-controller.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory={{ ai_project_root }}
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/gnuvil-ai/discord-bot.env
+ExecStartPre=/usr/bin/python3 -I {{ ai_project_root }}/scripts/check-controller-files.py {{ ai_project_root }}
+ExecStart=/usr/bin/python3 {{ ai_project_root }}/scripts/discord-bot.py --state {{ ai_data_root }}/state/platform/platform.sqlite3
+UMask=0077
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/gnuvil-ai -{{ ai_data_root }}/state/platform
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+{% set active_page = 'my' %}
+{% block title %}웹 서비스 관리{% endblock %}
+{% block page_name %}웹 서비스 관리{% endblock %}
+{% block scripts %}<script src="/static/platform.js" defer></script>{% endblock %}
+{% block content %}
+<div class="platform" data-csrf="{{ csrf }}">
+  <div class="page-heading"><div><h1>{{ service_id }}</h1><p>회원 웹 서비스</p></div><a href="/platform">내 서비스</a></div>
+  <section class="platform-panel">
+    {% if result.ok %}
+    <h2>컨테이너 상태</h2>
+    <p role="status">{{ {'working':'요청 처리 중','running':'실행 중','absent':'컨테이너 없음','created':'생성됨','exited':'종료됨','restarting':'다시 시작 중','dead':'확인 필요'}.get(result.status, '확인 필요') }}</p>
+    {% if result.operation_failed %}<p class="platform-warning">최근 제어 요청이 실패했습니다. 컨테이너 상태와 운영 설정을 확인하세요.</p>{% endif %}
+    {% if result.approved_revision %}<p>승인 버전 {{ result.approved_revision }}{% if result.deployed_revision %} · 컨테이너 버전 {{ result.deployed_revision }}{% endif %}</p>{% endif %}
+    {% if result.status == "running" and member_domain and result.deployed_revision == result.approved_revision %}<a class="nav-button" href="https://member-{{ service_id }}.{{ member_domain }}" rel="noopener noreferrer">서비스 열기</a>{% endif %}
+    <form method="post" class="platform-actions">
+      {% if result.can_start and result.status in ['absent', 'created', 'exited'] %}
+        {% if result.deployed_revision and result.deployed_revision != result.approved_revision %}
+          <input type="hidden" name="revision" value="{{ result.approved_revision }}">
+          <button type="submit" name="action" value="replace">종료된 컨테이너를 승인 버전으로 교체</button>
+          <span>교체하면 이전 컨테이너의 로그가 삭제됩니다.</span>
+        {% else %}<button type="submit" name="action" value="start">승인 버전 시작</button>{% endif %}
+      {% endif %}
+      {% if result.status == 'running' %}<button type="submit" class="secondary" name="action" value="stop">정상 종료 요청</button>{% endif %}
+      <a href="/platform/member-web/{{ service_id }}">상태 새로고침</a>
+      {% if result.status not in ['absent', 'working'] %}<a href="?logs=true">최근 로그</a>{% endif %}
+    </form>
+    {% else %}<p role="status">{{ result.message }}</p>{% endif %}
+  </section>
+  {% if result.history %}
+  <section class="platform-panel"><h2>최근 배포 작업</h2>
+    {% for item in result.history %}
+    <article class="platform-service"><div>
+      <strong>{{ {'start':'시작','replace':'버전 교체','stop':'종료 요청'}[item.action] }}</strong>
+      {% if item.revision_id %} · 승인 버전 {{ item.revision_id }}{% endif %}
+      <p>{{ {'pending':'처리 중','started':'시작 확인','stop_requested':'종료 신호 전송','already_stopped':'이미 종료됨','failed':'실패','interrupted':'결과 확인 필요'}[item.status] }}
+        · <time data-local-time datetime="{{ item.requested_at }}">{{ item.requested_at }}</time></p>
+    </div></article>
+    {% endfor %}
+  </section>
+  {% endif %}
+  {% if logs is not none %}<section class="platform-panel"><h2>최근 로그</h2><pre class="break">{{ logs }}</pre></section>{% endif %}
+</div>
+{% endblock %}

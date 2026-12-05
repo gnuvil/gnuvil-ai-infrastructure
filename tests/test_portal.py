@@ -81,9 +81,9 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_portal(self.portal, self.policy)
 
-    def test_studio_uses_specific_lan_address_and_has_a_lifecycle_probe(self):
+    def test_studio_supports_loopback_gateway_and_has_a_lifecycle_probe(self):
         studio = load_yaml(ROOT / "services/studio/compose.yaml")["services"]["studio"]
-        self.assertEqual(studio["ports"], ["192.168.50.14:8190:8000"])
+        self.assertEqual(studio["ports"], ["127.0.0.1:8190:8000", "${GNUVIL_GPU_PROXY_BIND:-192.168.50.14}:8190:8000"])
         self.assertEqual(self.portal["services"]["studio"]["url"], "https://ai-studio.gnuvil.org")
         self.assertEqual(service_spec("comfyui", self.policy["services"]["comfyui"])["companion_probe_sockets"],
                          ["/run/gnuvil-studio/lifecycle.sock"])
@@ -307,15 +307,39 @@ class GPUTransitionTests(unittest.TestCase):
         self.lock = patch.object(gpu, "LOCK_PATH", Path(self.temp.name) / "gpu.lock")
         self.lock.start()
         self.addCleanup(self.lock.stop)
+        lease_patch = patch.object(gpu, "active_lease_containers", return_value=[])
+        lease_patch.start()
+        self.addCleanup(lease_patch.stop)
         self.policy = {"services": {"chat": {"mode": "service", "probe_url": "http://127.0.0.1:9001"}, "image": "service"},
                        "stop_timeout_seconds": 1, "idle_timeout_seconds": 1, "idle_memory_mib": 64}
         self.config = {"services": {"chat": {"image": "chat:1"}, "image": {"image": "image:1"}}}
+
+    def test_running_lease_blocks_cli_without_stopping_it(self):
+        with patch.object(gpu, "active_lease_containers", return_value=["a" * 64]), \
+             patch.object(gpu, "stop_managed_services") as stop:
+            with self.assertRaises(RuntimeError):
+                gpu.transition("test", "chat", self.policy, self.config)
+        stop.assert_not_called()
 
     def test_start_from_idle_uses_same_transition(self):
         with patch.object(gpu, "active_containers", return_value=[]), patch.object(gpu, "check_images"), \
              patch.object(gpu, "gpu_idle", return_value=True), patch.object(gpu, "start_service") as start:
             gpu.transition("test", "chat", self.policy, self.config, safe=True)
         start.assert_called_once()
+
+    def test_portal_guard_runs_inside_gpu_lock_and_cli_remains_independent(self):
+        def guard():
+            with self.assertRaises(runtime.ControlRefused):
+                with gpu.gpu_lock():
+                    self.fail('guard must hold the GPU lock')
+            raise runtime.ControlRefused('active lease')
+        with patch.object(gpu, 'active_containers', return_value=[]), patch.object(gpu, 'check_images'), \
+             patch.object(gpu, 'gpu_idle', return_value=True), patch.object(gpu, 'start_service') as start:
+            with self.assertRaises(runtime.ControlRefused):
+                gpu.transition('test', 'chat', self.policy, self.config, safe=True, guard=guard)
+            start.assert_not_called()
+            gpu.transition('test', 'chat', self.policy, self.config)
+            start.assert_called_once()
 
     def test_duplicate_start_does_not_restart(self):
         with patch.object(gpu, "active_containers", side_effect=lambda project, targets: ["id"] if "chat" in targets else []), \
@@ -429,6 +453,19 @@ class ControllerTests(unittest.TestCase):
             self.controller = controller_module.Controller(start_sampler=False)
         self.addCleanup(self.controller.worker.shutdown)
 
+    def test_storage_metrics_require_the_data_mount(self):
+        with patch.object(controller_module.subprocess, 'run', side_effect=OSError('unavailable')), \
+             patch.object(controller_module.os.path, 'ismount', return_value=False), \
+             patch.object(controller_module.shutil, 'disk_usage') as usage:
+            metrics, _ = controller_module.system_metrics()
+            self.assertIsNone(metrics['storage_total_mib'])
+            usage.assert_not_called()
+        with patch.object(controller_module.subprocess, 'run', side_effect=OSError('unavailable')), \
+             patch.object(controller_module.os.path, 'ismount', return_value=True), \
+             patch.object(controller_module.shutil, 'disk_usage', return_value=Mock(total=4 * 1024**3, used=1024**3)):
+            metrics, _ = controller_module.system_metrics()
+            self.assertEqual((metrics['storage_used_mib'], metrics['storage_total_mib']), (1024, 4096))
+
     def test_model_deletion_requires_confirmation_and_stopped_llama(self):
         def send(payload):
             handler = object.__new__(controller_module.Handler)
@@ -532,7 +569,8 @@ class ControllerTests(unittest.TestCase):
             self.controller.operation_lock.acquire()
             self.controller.execute("comfyui", controller_module.IDLE_STOP, False)
         self.assertEqual(stop.call_args.args[-1], "stop")
-        self.assertEqual(stop.call_args.kwargs, {"gpu_service": True, "min_idle_seconds": 14400})
+        self.assertEqual({key: value for key, value in stop.call_args.kwargs.items() if key != 'guard'}, {"gpu_service": True, "min_idle_seconds": 14400})
+        self.assertTrue(callable(stop.call_args.kwargs['guard']))
 
     def test_long_operation_does_not_block_snapshot_or_queue_more_work(self):
         entered, release = threading.Event(), threading.Event()
@@ -789,16 +827,19 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.post('/models/delete', headers=headers, json={'name': 'test.gguf', 'confirm': False}).status_code, 400)
         self.assertNotIn('model-delete', [call.args[0]['action'] for call in self.request.call_args_list])
 
-    def test_category_groups_and_model_dialog_are_present(self):
+    def test_service_filters_model_page_and_gpu_summary_are_present(self):
         response = self.client.get('/', headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        self.assertIn('class="category-group"', response.text)
-        self.assertIn('data-model-settings', response.text)
-        self.assertIn('id="model-dialog"', response.text)
         self.assertIn('id="gpu-activity-title"', response.text)
         self.assertIn('id="gpu-history-card"', response.text)
-        self.assertLess(response.text.index('<span>이미지 생성</span>'), response.text.index('<span>언어 모델</span>'))
-        self.assertLess(response.text.index('<span>언어 모델</span>'), response.text.index('<span>시스템 진단</span>'))
+        self.assertIn('href="/models/manage"', response.text)
+        listing = self.client.get('/services', headers=self.headers)
+        self.assertIn('id="service-category"', listing.text)
+        self.assertIn('id="service-type"', listing.text)
+        models = self.client.get('/models/manage', headers=self.headers)
+        self.assertIn('id="model-page"', models.text)
+        self.assertIn('id="model-search"', models.text)
+        self.assertIn('id="model-download"', models.text)
 
     def test_unconfigured_or_wrong_proxy_token_rejected(self):
         with patch.object(web, "PROXY_TOKEN", ""):
@@ -838,7 +879,6 @@ class WebTests(unittest.TestCase):
         response = self.client.get("/", headers=self.headers)
         self.assertIn("등록되지 않은 컨테이너 · GPU", response.text)
         self.assertIn("sage-test", response.text)
-        self.assertLess(response.text.index('id="services"'), response.text.index("sage-test"))
         self.assertNotIn('hx-post="/services/sage-test/', response.text)
 
     def test_activity_card_separates_summary_users_and_unknown_work(self):
@@ -915,7 +955,7 @@ class WebTests(unittest.TestCase):
 
     def test_confirm_required_if_active_gpu_is_not_exposed_in_portal(self):
         self.data["active_gpu"] = ["unlisted-gpu"]
-        response = self.client.get("/", headers=self.headers)
+        response = self.client.get("/services", headers=self.headers)
         self.assertIn("hx-confirm=", response.text)
         self.assertIn('name="confirm" value="true"', response.text)
 
@@ -934,7 +974,7 @@ class WebTests(unittest.TestCase):
         self.data["active_gpu"] = ["comfyui"]
         self.data["services"]["gpu-smoke"].update(can_start=False, start_reason="ComfyUI의 안전한 종료를 확인할 수 없어 전환할 수 없습니다.")
         headers = self.csrf_headers()
-        response = self.client.get("/", headers=self.headers)
+        response = self.client.get("/services", headers=self.headers)
         self.assertIn("전환 불가", response.text)
         self.assertNotIn('hx-post="/services/gpu-smoke/start"', response.text)
         response = self.client.post("/services/gpu-smoke/start", headers=headers, json={"confirm": True})
@@ -959,7 +999,7 @@ class WebTests(unittest.TestCase):
     def test_unready_service_link_disabled_and_templates_escape_text(self):
         definition = web.SETTINGS["services"]["gpu-smoke"]
         with patch.dict(definition, {"url": "https://ai.example", "description": "<script>bad()</script>"}):
-            response = self.client.get("/", headers=self.headers)
+            response = self.client.get("/services", headers=self.headers)
         self.assertNotIn('href="https://ai.example"', response.text)
         self.assertIn("&lt;script&gt;", response.text)
         self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])

@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% set active_page = 'services' %}
+{% block title %}서비스 상세{% endblock %}
+{% block page_name %}서비스 상세{% endblock %}
+{% block scripts %}<script src="/static/app.js" defer></script>{% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>서비스 상세</h1><p>현재 상태와 안전한 제어 가능 여부를 확인합니다.</p></div><a href="/services">← 서비스 목록</a></div>
+{% set view = 'services' %}{% include 'dashboard.html' %}
+{% endblock %}

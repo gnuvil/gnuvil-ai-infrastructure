@@ -1,0 +1,44 @@
+---
+# Runtime execution is intentionally not enabled by this policy alone.
+roles:
+  member_group: gnuvil-members
+  admin_group: gnuvil-admins
+images:
+  registries: [docker.io, ghcr.io]
+  allow_local: true
+resources:
+  default_cpus: 1
+  max_cpus: 4
+  default_memory_mib: 1024
+  max_memory_mib: 8192
+  default_pids: 128
+  max_pids: 512
+execution_preview:
+  uid: 65534
+  gid: 65534
+  tmpfs_mib: 64
+  log_max_mib: 10
+  log_max_files: 3
+cpu_jobs:
+  enabled: false
+  min_free_memory_mib: 4096
+  min_free_disk_mib: 10240
+  max_retained_containers: 20
+  poll_seconds: 5
+  max_active: 1
+  max_total_memory_mib: 8192
+  max_queued_per_member: 2
+  max_runtime_seconds: 86400
+gpu_jobs:
+  enabled: false
+  min_free_memory_mib: 4096
+  min_free_disk_mib: 10240
+  max_retained_containers: 20
+  poll_seconds: 5
+  drain_warning_seconds: 900
+leases:
+  durations_minutes: [30, 60, 120, 240, 480]
+  default_minutes: 60
+  extension_minutes: 30
+  max_extensions: 2
+  max_queued_per_member: 2

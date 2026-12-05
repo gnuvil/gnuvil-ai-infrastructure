@@ -1,0 +1,441 @@
+"""Portal registration through the controller protocol, with no Docker or GPU."""
+import asyncio
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_portal import web
+from test_platform_state import POLICY, SPEC
+from fastapi.testclient import TestClient
+import platform_ui
+from platform_api import Dispatcher
+
+TOKEN = "t" * 48
+
+
+class PlatformWebTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dispatcher = Dispatcher(Path(self.tmp.name) / "platform.db", POLICY, TOKEN)
+        self.client = TestClient(web.app, base_url=web.SETTINGS["public_origin"])
+        self.addCleanup(self.client.close)
+        self.secret = patch.object(platform_ui, "SECRET", TOKEN)
+        self.secret.start()
+        self.addCleanup(self.secret.stop)
+        self.socket = patch.object(web, "controller_request", side_effect=self.call)
+        self.socket.start()
+        self.addCleanup(self.socket.stop)
+        web._cache_lock = asyncio.Lock()
+        self.headers = {"X-Portal-Token": "a" * 48, "X-Platform-Identity-Token": TOKEN,
+                        "X-Authentik-Uid": "member", "X-Authentik-Groups": "gnuvil-members"}
+
+    async def call(self, payload):
+        if payload["action"].startswith("platform-"):
+            return self.dispatcher.dispatch(payload)
+        return {"ok": True, "data": {"services": {}, "metrics": {}}}
+
+    def test_storage_status_checks_service_ownership_before_access(self):
+        from test_platform_state import ADMIN, MEMBER, SPEC
+        store = self.dispatcher._get_store()
+        store.register(MEMBER, SPEC)
+        store.decide(ADMIN, SPEC["id"], True)
+        path = f"/platform/storage/{SPEC['id']}"
+        with patch("platform_member_storage.configured_member_storage") as configure:
+            other = {**self.headers, "X-Authentik-Uid": "other"}
+            self.assertEqual(self.client.get(path, headers=other).status_code, 403)
+            configure.assert_not_called()
+            configure.return_value.usage.return_value = {
+                "limit_mib": 128, "capacity_bytes": 128 * 1048576,
+                "used_bytes": 80 * 1048576, "available_bytes": 32 * 1048576,
+            }
+            owner = self.client.get(path, headers={**self.headers, "X-Authentik-Uid": MEMBER.uid})
+            self.assertEqual(owner.status_code, 200)
+            self.assertIn("영구 저장소", owner.text)
+            self.assertIn("32.0 MiB", owner.text)
+            self.assertNotIn("/srv/ai-data", owner.text)
+            configure.return_value.usage.assert_called_once_with(SPEC["id"])
+
+    def test_gateway_requires_both_proxy_secret_and_member_assertion(self):
+        from unittest.mock import Mock
+        runtime = Mock()
+        runtime.route.return_value = "172.20.0.2:7860"
+        self.dispatcher.web_runtime = runtime
+        path = "/internal/member-web-route"
+        request = {**self.headers, "X-Member-Service": "member-app"}
+        with patch.object(platform_ui, "MEMBER_ROUTE_TOKEN", "g" * 48):
+            self.assertEqual(self.client.get(path, headers=request).status_code, 403)
+            runtime.route.assert_not_called()
+            request["X-Member-Route-Token"] = "g" * 48
+            self.assertEqual(self.client.get(path, headers={**request, "X-Authentik-Groups": "other"}).status_code, 403)
+            runtime.route.assert_not_called()
+            reply = self.client.get(path, headers=request)
+            self.assertEqual(reply.status_code, 204)
+            self.assertEqual(reply.headers["X-Gnuvil-Upstream"], "172.20.0.2:7860")
+            runtime.route.assert_called_once()
+
+    def test_builtin_gateway_fails_closed_without_current_worker(self):
+        from unittest.mock import Mock
+        self.dispatcher.gpu_runtime = Mock()
+        path = "/internal/builtin-gpu-access"
+        request = {**self.headers, "X-Member-Service": "studio", "X-Member-Route-Token": "g" * 48}
+        with patch.object(platform_ui, "MEMBER_ROUTE_TOKEN", "g" * 48):
+            self.assertEqual(self.client.get(path, headers=request).status_code, 403)
+            self.dispatcher.gpu_enabled = True
+            self.assertEqual(self.client.get(path, headers={**request, "X-Member-Route-Token": "wrong"}).status_code, 403)
+            self.assertEqual(self.client.get(path, headers={**request, "X-Authentik-Groups": "other"}).status_code, 403)
+            self.dispatcher.gpu_runtime.authorize_access.assert_not_called()
+            self.assertEqual(self.client.get(path, headers=request).status_code, 204)
+            self.dispatcher.gpu_runtime.authorize_access.assert_called_once()
+    def test_local_image_selection_and_registration(self):
+        image = 'sha256:' + 'f' * 64
+        self.dispatcher.image_lister = lambda: {'ids': [image], 'truncated': False}
+        page = self.client.get('/platform/new', headers=self.headers)
+        self.assertIn('load-local-images', page.text)
+        listing = self.client.get('/platform/local-images', headers=self.headers)
+        self.assertEqual(listing.json()['ids'], [image])
+        self.assertEqual(listing.headers['cache-control'], 'no-store')
+        self.assertEqual(self.client.get('/platform/local-images', headers={**self.headers, 'X-Authentik-Groups': 'other'}).status_code, 403)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'name': SPEC['name'], 'image': image, 'mode': 'job', 'gpu': 'no', 'port': ''}
+        review = self.client.post('/platform/review', headers=headers, data=data)
+        self.assertEqual(review.status_code, 200)
+        self.assertIn(image, review.text)
+        submitted = self.client.post('/platform/register', headers=headers, data={**data, 'id': 'local-job'})
+        self.assertEqual(submitted.status_code, 200)
+        self.assertIn('승인 대기', submitted.text)
+
+    def test_notification_preferences_save_and_remain_private(self):
+        page = self.client.get('/platform/settings', headers=self.headers)
+        self.assertIn('Bot이 활성화되면', page.text)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        response = self.client.post('/platform/notification-settings', headers=headers, data={'job_events': 'yes'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('name="job_events" value="yes" checked', response.text)
+        other = self.client.get('/platform/settings', headers={**self.headers, 'X-Authentik-Uid': 'other'})
+        self.assertNotIn('name="job_events" value="yes" checked', other.text)
+        self.assertEqual(self.client.post('/platform/notification-settings', headers=headers, data={'owner_uid': 'other'}).status_code, 400)
+
+    def test_test_notification_status_is_visible_only_to_requester(self):
+        store = self.dispatcher._get_store()
+        with store.transaction() as db:
+            db.execute("""INSERT INTO discord_outbox(owner_uid,category,object_id,event,delivered_at,last_error)
+                          VALUES ('member','test',0,'test','2026-01-01T00:00:00Z','delivery_abandoned')""")
+        owner = self.client.get("/platform/settings", headers=self.headers)
+        self.assertIn("최근 테스트 알림 · 발송 실패", owner.text)
+        other = self.client.get("/platform/settings", headers={**self.headers, "X-Authentik-Uid": "other"})
+        self.assertNotIn("최근 테스트 알림", other.text)
+
+    def test_discord_notification_history_is_private_and_bounded(self):
+        store = self.dispatcher._get_store()
+        with store.transaction() as db:
+            db.executemany("""INSERT INTO discord_outbox(owner_uid,category,object_id,event,delivered_at,last_error)
+                              VALUES ('member','lease',?,'ready',?,?)""",
+                           [(number, None, None) for number in range(1000, 1011)] +
+                           [(1011, "2026-01-01T00:00:00Z", "delivery_abandoned")])
+        member = self.client.get("/platform/settings", headers=self.headers)
+        self.assertIn("최근 Discord 알림", member.text)
+        self.assertEqual(member.text.count("GPU 사용권이 준비되었습니다"), 10)
+        self.assertIn("번호 1011", member.text)
+        self.assertIn("발송 실패", member.text)
+        self.assertIn("발송 대기", member.text)
+        self.assertNotIn("delivery_abandoned", member.text)
+        self.assertNotIn("번호 1001", member.text)
+
+        admin = self.client.get("/platform/settings", headers={
+            **self.headers, "X-Authentik-Uid": "operator", "X-Authentik-Groups": "gnuvil-admins",
+        })
+        self.assertNotIn("번호 1011", admin.text)
+
+    def test_discord_link_through_bound_browser_and_unlink(self):
+        from urllib.parse import parse_qs, urlsplit
+        from test_platform_discord import FakeOAuth
+        self.dispatcher.discord_oauth = FakeOAuth()
+        self.client.get('/platform/settings', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE), 'Content-Type': 'application/x-www-form-urlencoded'}
+        begin = self.client.post('/platform/discord/begin', headers=headers, data={})
+        self.assertEqual(begin.status_code, 200)
+        self.assertNotIn('browser', begin.json())
+        state = parse_qs(urlsplit(begin.json()['url']).query)['state'][0]
+        callback = self.client.get('/platform/discord/callback', headers=self.headers,
+                                   params={'state': state, 'code': 'validcode', 'iss': 'https://discord.com'}, follow_redirects=False)
+        self.assertEqual(callback.status_code, 303)
+        self.assertEqual(callback.headers['referrer-policy'], 'no-referrer')
+        self.assertIn('sample-user', self.client.get('/platform/settings', headers=self.headers).text)
+        self.assertEqual(self.client.post('/platform/discord/unlink', headers=headers, data={}).status_code, 200)
+        self.assertNotIn('sample-user', self.client.get('/platform/settings', headers=self.headers).text)
+
+    def test_invalid_discord_callback_redirects_without_secret_parameters(self):
+        callback = self.client.get("/platform/discord/callback", headers=self.headers,
+                                   params={"code": "fake-sensitive-code", "state": "fake-state"},
+                                   follow_redirects=False)
+        self.assertEqual(callback.status_code, 303)
+        self.assertEqual(callback.headers["location"], "/platform/settings?discord=restart")
+        self.assertEqual(callback.headers["cache-control"], "no-store")
+        self.assertEqual(callback.headers["referrer-policy"], "no-referrer")
+        self.assertNotIn("fake-sensitive-code", callback.text)
+        settings = self.client.get(callback.headers["location"], headers=self.headers)
+        self.assertIn("Discord 연결을 완료하지 못했습니다", settings.text)
+
+    def test_member_registration_and_admin_approval(self):
+        self.assertEqual(self.client.get("/platform", headers=self.headers).status_code, 200)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
+                   "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        data = {"name": SPEC["name"], "description": "demo", "image": SPEC["image"],
+                "mode": "service", "gpu": "yes", "port": "7860", "cpus": "", "memory_mib": "", "pids": ""}
+        self.assertEqual(self.client.post("/platform/review", headers=self.headers, data=data).status_code, 403)
+        review = self.client.post("/platform/review", headers=headers, data=data)
+        self.assertEqual(review.status_code, 200)
+        self.assertIn("신청 내용을 확인", review.text)
+        data["id"] = "member-app"
+        submitted = self.client.post("/platform/register", headers=headers, data=data)
+        self.assertEqual(submitted.status_code, 200)
+        self.assertIn("승인 대기", submitted.text)
+        decision = {"id": "member-app", "decision": "approve"}
+        self.assertEqual(self.client.post("/platform/decision", headers=headers, data=decision).status_code, 403)
+        admin = {**headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        self.assertEqual(self.client.post("/platform/decision", headers=admin, data=decision).status_code, 200)
+        self.assertIn("승인됨", self.client.get("/platform", headers=self.headers).text)
+        other = {**headers, "X-Authentik-Uid": "other"}
+        self.assertNotIn("member-app", self.client.get("/platform", headers=other).text)
+
+    def test_image_update_requires_review_and_admin_approval(self):
+        self.client.get("/platform", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
+                   "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        data = {"id": "member-app", "name": SPEC["name"], "description": "demo", "image": SPEC["image"],
+                "mode": "service", "gpu": "yes", "port": "7860"}
+        self.assertEqual(self.client.post("/platform/register", headers=headers, data=data).status_code, 200)
+        admin = {**headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        self.assertEqual(self.client.post("/platform/decision", headers=admin, data={"id": "member-app", "decision": "approve"}).status_code, 200)
+        new_image = "ghcr.io/gnuvil/example:2.0@sha256:" + "b" * 64
+        response = self.client.post("/platform/update-image", headers=headers, data={"id": "member-app", "image": new_image})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("관리자 승인 전까지 기존 승인 버전이 유지", response.text)
+        page = self.client.get("/platform/admin", headers=admin)
+        self.assertIn(new_image, page.text)
+        self.assertIn(SPEC["image"], page.text)
+        with self.dispatcher._store.connect() as db:
+            revision = db.execute("SELECT id FROM service_revisions WHERE status='pending'").fetchone()[0]
+        decision = {"revision": str(revision), "decision": "approve"}
+        self.assertEqual(self.client.post("/platform/decision-image", headers=headers, data=decision).status_code, 403)
+        response = self.client.post("/platform/decision-image", headers=admin, data=decision)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("실제 배포는 이루어지지 않았습니다", response.text)
+        self.assertIn(new_image, self.client.get("/platform", headers=headers).text)
+
+    def test_registered_image_inspection_shows_unverified_hardware(self):
+        from test_platform_image import metadata
+        self.dispatcher.inspector = lambda image: metadata()
+        self.client.get("/platform", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
+                   "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        data = {"id": "member-app", "name": SPEC["name"], "image": SPEC["image"],
+                "mode": "service", "gpu": "yes", "port": "7860"}
+        self.client.post("/platform/register", headers=headers, data=data)
+        response = self.client.post("/platform/inspect-image", headers=headers, data={"revision": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("로컬 이미지 검사 결과", response.text)
+        self.assertIn("이 검사만으로 작업 실행이 승인되지는 않습니다", response.text)
+        self.assertIn("7860/tcp", response.text)
+        self.assertNotIn("must-not-be-returned", response.text)
+        other = {**headers, "X-Authentik-Uid": "other"}
+        self.assertEqual(self.client.post("/platform/inspect-image", headers=other, data={"revision": "1"}).status_code, 403)
+
+    def test_approved_cpu_job_preview_is_never_a_start_action(self):
+        from test_platform_image import metadata
+        job = {**SPEC, "id": "cpu-job", "mode": "job", "gpu": False, "port": None}
+        self.dispatcher.inspector = lambda image: metadata(job)
+        self.client.get("/platform", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
+                   "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        data = {"id": "cpu-job", "name": "테스트 작업", "image": job["image"], "mode": "job", "gpu": "no", "port": ""}
+        self.assertEqual(self.client.post("/platform/register", headers=headers, data=data).status_code, 200)
+        admin = {**headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        self.assertEqual(self.client.post("/platform/decision", headers=admin, data={"id": "cpu-job", "decision": "approve"}).status_code, 200)
+        page = self.client.get("/platform", headers=headers)
+        self.assertIn("CPU 작업 구성 미리보기", page.text)
+        response = self.client.post("/platform/preview-cpu", headers=headers, data={"revision": "1"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("이 구성을 직접 실행하지 말고", response.text)
+        self.assertIn("network_mode: none", response.text)
+        other = {**headers, "X-Authentik-Uid": "other"}
+        self.assertEqual(self.client.post("/platform/preview-cpu", headers=other, data={"revision": "1"}).status_code, 403)
+
+    def test_duplicate_identity_headers_are_denied(self):
+        headers = list(self.headers.items()) + [("X-Authentik-Groups", "gnuvil-admins")]
+        self.assertEqual(self.client.get("/platform", headers=headers).status_code, 403)
+
+    def test_owner_requests_deletion_admin_approves_and_history_remains(self):
+        self.client.get('/platform', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'gpu': 'no', 'port': '7860'}
+        self.client.post('/platform/register', headers=headers, data=data)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        request = {'id': 'member-app', 'reason': '<script>reason</script>'}
+        self.assertEqual(self.client.post('/platform/delete-request', headers=other, data=request).status_code, 403)
+        response = self.client.post('/platform/delete-request', headers=headers, data=request)
+        self.assertIn('삭제 요청 검토 중', response.text)
+        self.assertIn('&lt;script&gt;reason&lt;/script&gt;', response.text)
+        self.assertNotIn('<script>reason</script>', response.text)
+        decision = {'request_id': '1', 'decision': 'approve'}
+        self.assertEqual(self.client.post('/platform/delete-decide', headers=headers, data=decision).status_code, 403)
+        self.assertIn('삭제 승인', self.client.get('/platform/admin', headers=admin).text)
+        response = self.client.post('/platform/delete-decide', headers=admin, data=decision)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('서비스 삭제 처리 이력', response.text)
+        self.assertNotIn('테스트 서비스', self.client.get('/platform', headers=headers).text)
+        self.assertNotIn('테스트 서비스', self.client.get('/services', headers=other).text)
+        self.assertEqual(self.client.get('/services/member/member-app', headers=other).status_code, 404)
+
+    def test_settings_update_requires_owner_and_admin_review(self):
+        self.client.get('/platform', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'job', 'gpu': 'no', 'port': ''}
+        self.client.post('/platform/register', headers=headers, data=data)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
+        changes = {'id': 'member-app', 'name': '테스트 서비스', 'description': '새 설명', 'cpus': '2', 'memory_mib': '2048', 'pids': '128', 'environment': 'LOG_LEVEL=info\nMODE=demo'}
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        self.assertEqual(self.client.post('/platform/update-settings', headers=other, data=changes).status_code, 403)
+        invalid = {**changes, 'environment': 'DUP=a\nDUP=b'}
+        self.assertEqual(self.client.post('/platform/update-settings', headers=headers, data=invalid).status_code, 400)
+        response = self.client.post('/platform/update-settings', headers=headers, data=changes)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('운영진 승인 전에는 기존 설정이 유지', response.text)
+        review = self.client.get('/platform/admin', headers=admin)
+        self.assertIn('요청한 변경 내용', review.text)
+        self.assertIn('LOG_LEVEL', review.text)
+        self.assertIn('2048', review.text)
+        self.assertEqual(self.client.post('/platform/decision-image', headers=headers, data={'revision':'2', 'decision':'approve'}).status_code, 403)
+        self.assertEqual(self.client.post('/platform/decision-image', headers=admin, data={'revision':'2', 'decision':'approve'}).status_code, 200)
+        updated = self.client.get('/platform', headers=headers)
+        self.assertIn('새 설명', updated.text)
+        self.assertIn('LOG_LEVEL=info', updated.text)
+
+    def test_admin_audit_shows_decisions_without_private_specs(self):
+        from test_platform_state import ADMIN, MEMBER, SPEC
+        store = self.dispatcher._get_store()
+        store.register(MEMBER, SPEC)
+        store.decide(ADMIN, SPEC["id"], True)
+        path = "/platform/admin/audit"
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 403)
+        admin = {**self.headers, "X-Authentik-Uid": ADMIN.uid, "X-Authentik-Groups": "gnuvil-admins"}
+        page = self.client.get(path, headers=admin)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("서비스 설정 심사", page.text)
+        self.assertIn(SPEC["id"], page.text)
+        self.assertIn(ADMIN.uid, page.text)
+        self.assertNotIn(SPEC["image"], page.text)
+
+    def test_pages_and_admin_navigation_require_exact_role(self):
+        member = self.client.get('/platform', headers=self.headers)
+        self.assertIn('href="/platform/new"', member.text)
+        self.assertNotIn('href="/platform/admin"', member.text)
+        self.assertNotIn('name="image"', member.text)
+        self.assertIn('name="image"', self.client.get('/platform/new', headers=self.headers).text)
+        self.assertEqual(self.client.get('/platform/admin', headers=self.headers).status_code, 403)
+        admin = {**self.headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        page = self.client.get('/platform/admin', headers=admin)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('href="/platform/admin" aria-current="page"', page.text)
+        for path in ('/platform/queue', '/platform/jobs', '/platform/settings'):
+            self.assertEqual(self.client.get(path, headers=self.headers).status_code, 200)
+        self.assertEqual(self.client.get('/platform/jobs?page=0', headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get('/platform/jobs?status=invalid', headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get('/platform/jobs?gpu_page=0', headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get('/platform/jobs?gpu_status=running', headers=self.headers).status_code, 400)
+        filtered = self.client.get('/platform/jobs?gpu_status=ready&gpu_service=llama', headers=self.headers)
+        self.assertEqual(filtered.status_code, 200)
+        self.assertIn('name="gpu_service" value="llama"', filtered.text)
+        self.assertIn('GPU 작업 이력', self.client.get('/platform/jobs', headers=self.headers).text)
+
+    def test_gpu_queue_requests_and_cancellation_with_mock_scheduler(self):
+        disabled = self.client.get('/platform/queue', headers=self.headers)
+        self.assertIn('실행기가 연결되지 않았습니다', disabled.text)
+        self.assertNotIn('대기열에 요청', disabled.text)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-gpu', 'name': '샘플 GPU', 'image': SPEC['image'], 'mode': 'job', 'gpu': 'yes', 'port': ''}
+        self.client.post('/platform/register', headers=headers, data=data)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-gpu', 'decision': 'approve'})
+        self.dispatcher.gpu_enabled = True
+        page = self.client.get('/platform/queue', headers=self.headers)
+        self.assertIn('호환성 검증이 완료된 GPU 서비스가 없습니다', page.text)
+        detail = self.client.get('/services/member/member-gpu', headers=self.headers)
+        self.assertNotIn('?service=member-gpu', detail.text)
+        evidence = {'revision': '1', 'cpu_evidence': 'Ivy Bridge AVX dependencies reviewed', 'gpu_evidence': 'V100 sm_70 CUDA support verified'}
+        self.assertEqual(self.client.post('/platform/gpu-attest', headers=headers, data=evidence).status_code, 403)
+        self.assertEqual(self.client.post('/platform/gpu-attest', headers=admin, data=evidence).status_code, 200)
+        page = self.client.get('/platform/queue', headers=self.headers)
+        self.assertIn('샘플 GPU', page.text)
+        detail = self.client.get('/services/member/member-gpu', headers=self.headers)
+        self.assertIn('/platform/queue?service=member-gpu#gpu-request', detail.text)
+        selected = self.client.get('/platform/queue?service=member-gpu', headers=self.headers)
+        self.assertIn('<option value="member-gpu" selected>', selected.text)
+        self.assertIn('대기 중인 요청이 없습니다', selected.text)
+        unknown = self.client.get('/platform/queue?service=missing', headers=self.headers)
+        self.assertIn('지정한 서비스에 현재 사용권을 요청할 수 없습니다', unknown.text)
+        self.assertNotIn('<option value="member-gpu" selected>', unknown.text)
+        response = self.client.post('/platform/gpu-request', headers=headers, data={'id': 'member-gpu', 'minutes': '60'})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('대기열에 등록했습니다', response.text)
+        self.assertIn('내 요청', response.text)
+        self.assertIn('예상 시작 미정', response.text)
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        self.assertEqual(self.client.post('/platform/gpu-cancel', headers=other, data={'lease_id': '1'}).status_code, 403)
+        self.assertEqual(self.client.post('/platform/gpu-cancel', headers=headers, data={'lease_id': '1'}).status_code, 200)
+        self.assertIn('대기 중인 요청이 없습니다', self.client.get('/platform/queue', headers=self.headers).text)
+
+    def test_cpu_web_registration_reviews_restricted_access(self):
+        self.client.get("/platform/new", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        fields = {"id": "private-app", "name": "Private app", "image": SPEC["image"], "mode": "service",
+                  "gpu": "no", "port": "8000", "access_scope": "groups", "access_entries": "demo-group\nsecond-group"}
+        review = self.client.post("/platform/review", headers=headers, data=fields)
+        self.assertEqual(review.status_code, 200)
+        self.assertIn("지정 Authentik 그룹과 운영진", review.text)
+        self.assertIn("demo-group, second-group", review.text)
+        self.assertEqual(self.client.post("/platform/register", headers=headers, data=fields).status_code, 200)
+        invalid = self.client.post("/platform/review", headers=headers, data={**fields, "mode": "job"})
+        self.assertEqual(invalid.status_code, 400)
+
+    def test_catalog_and_service_details_show_only_approved(self):
+        self.client.get('/platform', headers=self.headers)
+        headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'gpu': 'no', 'port': '7860'}
+        self.client.post('/platform/register', headers=headers, data=data)
+        other = {**headers, 'X-Authentik-Uid': 'other'}
+        self.assertNotIn('테스트 서비스', self.client.get('/services', headers=other).text)
+        admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
+        self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
+        page = self.client.get('/services', headers=other)
+        self.assertIn('테스트 서비스', page.text)
+        self.assertIn('href="/services/member/member-app"', page.text)
+        self.assertEqual(self.client.get('/services/member/member-app', headers=other).status_code, 200)
+        from unittest.mock import Mock
+        self.dispatcher.web_runtime = Mock()
+        self.dispatcher.web_runtime.route.return_value = "172.20.0.2:7860"
+        with patch.object(platform_ui, "MEMBER_DOMAIN", "apps.example.com"):
+            detail = self.client.get('/services/member/member-app', headers=other)
+            self.assertIn("https://member-member-app.apps.example.com", detail.text)
+            self.assertNotIn("172.20.0.2", detail.text)
+            self.assertNotIn("CPU 웹 서비스 관리", detail.text)
+            self.dispatcher.web_runtime.route.side_effect = PermissionError
+            restricted = self.client.get('/services/member/member-app', headers=other)
+            self.assertNotIn("https://member-member-app.apps.example.com", restricted.text)
+        self.assertEqual(self.client.get('/services/member/missing', headers=other).status_code, 404)
+        self.assertEqual(self.client.get('/services/gpu-smoke', headers=other).status_code, 200)
+
+    def test_secret_and_exact_group_required(self):
+        with patch.object(platform_ui, "SECRET", ""):
+            self.assertEqual(self.client.get("/platform", headers=self.headers).status_code, 403)
+        for groups in ("gnuvil-members-extra", "gnuvil-admins-extra", ""):
+            self.assertEqual(self.client.get("/platform", headers={**self.headers, "X-Authentik-Groups": groups}).status_code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

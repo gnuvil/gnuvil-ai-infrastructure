@@ -92,9 +92,11 @@ class Lifecycle:
                         return True
             return False
 
-    async def state(self, *, drain=False):
+    async def state(self, *, drain=False, hold=False):
         async with self.control_lock:
             if self.active:
+                if drain and hold:
+                    self.drained = True
                 return {"ready": True, "busy": True, "drained": self.drained, "activity": self.activity()}
             previous = self.drained
             if drain:
@@ -106,7 +108,7 @@ class Lifecycle:
                 ready = True
             except (ClientError, TimeoutError, KeyError, TypeError, ValueError):
                 busy, ready = True, False
-            if drain and busy:
+            if drain and busy and not hold:
                 self.drained = previous
             return {"ready": ready, "busy": busy or self.active > 0, "drained": self.drained,
                     "activity": self.activity(backend_unattributed_busy=ready and busy and not self.requests)}
@@ -115,6 +117,7 @@ class Lifecycle:
         if request.path == "/resume":
             async with self.control_lock:
                 self.drained = False
+        hold = False
         if request.path == "/drain":
             # This service does not advertise a continuous idle-time counter.
             # Refuse automatic drain requests that specify an idle threshold.
@@ -122,9 +125,10 @@ class Lifecycle:
                 body = await request.json()
             except ValueError as error:
                 raise web.HTTPBadRequest() from error
-            if body != {}:
+            if not isinstance(body, dict) or set(body) - {"hold"} or type(body.get("hold", False)) is not bool:
                 raise web.HTTPBadRequest()
-        return web.json_response(await self.state(drain=request.path == "/drain"),
+            hold = body.get("hold", False)
+        return web.json_response(await self.state(drain=request.path == "/drain", hold=hold),
                                  dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
     async def forward(self, request):
