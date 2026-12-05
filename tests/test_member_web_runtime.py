@@ -10,7 +10,7 @@ from test_platform_cpu_runtime import container, CONTAINER_ID
 from test_platform_image import metadata
 from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC
 from platform_state import Store, validate_spec
-from platform_web_runtime import WebRuntime, LABEL, REVISION, RuntimeRefused
+from platform_web_runtime import WebRuntime, LABEL, REVISION, RuntimeRefused, verify_member_web_stopped
 
 
 class MemberWebRuntimeTests(unittest.TestCase):
@@ -95,6 +95,18 @@ class MemberWebRuntimeTests(unittest.TestCase):
             runtime._start(next_spec, next_revision, replace=True)
             self.assertEqual(runtime.query(MEMBER, spec["id"])["deployed_revision"], next_revision)
             self.assertEqual(sum(args[:2] == ("container", "rm") for args in calls), 1)
+
+    def test_archive_checks_live_container_identity(self):
+        obj = container()
+        obj["Config"]["Labels"] = {LABEL: "member-app", "com.docker.compose.project": "gnuvil-member-member-app"}
+        command = lambda args, **kwargs: CONTAINER_ID if args[0] == "ps" else json.dumps(obj)
+        obj["State"]["Status"] = "running"
+        self.assertFalse(verify_member_web_stopped("member-app", command=command))
+        obj["State"]["Status"] = "exited"
+        self.assertTrue(verify_member_web_stopped("member-app", command=command))
+        obj["Config"]["Labels"][LABEL] = "another"
+        with self.assertRaises(RuntimeRefused):
+            verify_member_web_stopped("member-app", command=command)
 
     def test_history_distinguishes_stop_signal_and_controller_restart(self):
         with tempfile.TemporaryDirectory() as folder:

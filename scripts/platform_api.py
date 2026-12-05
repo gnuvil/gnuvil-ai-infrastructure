@@ -13,7 +13,7 @@ from platform_discord import DiscordLinks, DiscordUnavailable
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 
 
-def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, web_runtime=None):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, web_runtime=None, web_stopped=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
@@ -184,7 +184,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         store.cancel_service_deletion(principal, data["request_id"])
         return {"ok": True}
     if action == "platform-delete-decide" and set(data) == {"request_id", "approved"}:
-        store.decide_service_deletion(principal, data["request_id"], data["approved"])
+        store.decide_service_deletion(principal, data["request_id"], data["approved"], verify_web_stopped=web_stopped)
         return {"ok": True}
     if action == "platform-cpu-attest" and set(data) == {"revision", "evidence"}:
         store.attest_cpu_compatibility(principal, data["revision"], data["evidence"])
@@ -284,7 +284,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
 class Dispatcher:
     """Validate each proxy assertion before opening the protected state database."""
 
-    def __init__(self, path, policy, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False):
+    def __init__(self, path, policy, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, cpu_runtime=None, cpu_enabled=False, discord_oauth=None, gpu_enabled=False, web_stopped=None):
         import threading
         from platform_state import validate_policy
         self.path = path
@@ -302,6 +302,7 @@ class Dispatcher:
         self._cpu_thread = None
         self._cpu_stop = threading.Event()
         self.web_runtime = None
+        self.web_stopped = web_stopped
         self.image_worker = None
         self._image_thread = None
         self._gpu_thread = None
@@ -501,7 +502,7 @@ class Dispatcher:
             authenticate(request["identity"], self.secret, self.policy)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
-                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime, image_worker=self.image_worker, web_runtime=self.web_runtime)
+                          cpu_runtime=self.cpu_runtime, cpu_enabled=self.cpu_enabled, discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime, image_worker=self.image_worker, web_runtime=self.web_runtime, web_stopped=self.web_stopped)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except PreviewUnavailable as error:

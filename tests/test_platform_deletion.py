@@ -5,7 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, attest_gpu
+from test_platform_state import ADMIN, MEMBER, OTHER, POLICY, SPEC, attest_gpu
 from test_platform_compose import JOB
 from platform_cpu_jobs import CpuJobs
 from platform_state import DeletionBlocked, Store
@@ -74,6 +74,32 @@ class DeletionTests(unittest.TestCase):
         self.store.request_lease(OTHER, 'gpu-job', 'gpu-job', 60)
         request = self.store.request_service_deletion(OTHER, 'gpu-job', '')
         with self.assertRaises(DeletionBlocked): self.store.decide_service_deletion(ADMIN, request, True)
+
+    def test_web_archive_requires_stopped_container_and_preserves_pending_on_failure(self):
+        service = {**SPEC, "id": "cpu-web", "gpu": False}
+        self.store.register(MEMBER, service)
+        self.store.decide(ADMIN, service["id"], True)
+        request = self.store.request_service_deletion(MEMBER, service["id"], "")
+        with self.assertRaises(DeletionBlocked):
+            self.store.decide_service_deletion(ADMIN, request, True, verify_web_stopped=lambda _: False)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT status FROM service_deletion_requests WHERE id=?", (request,)).fetchone()[0], "pending")
+        self.store.decide_service_deletion(ADMIN, request, True, verify_web_stopped=lambda key: key == service["id"])
+
+    def test_archive_retires_queued_pulls_but_refuses_active_pull(self):
+        from platform_image_download import ImageDownloads
+        download = ImageDownloads(self.store).request(MEMBER, 1)
+        request = self.store.request_service_deletion(MEMBER, JOB["id"], "")
+        with self.store.transaction() as db:
+            db.execute("UPDATE image_downloads SET status='downloading' WHERE id=?", (download,))
+        with self.assertRaises(DeletionBlocked):
+            self.store.decide_service_deletion(ADMIN, request, True)
+        with self.store.transaction() as db:
+            db.execute("UPDATE image_downloads SET status='queued' WHERE id=?", (download,))
+        self.store.decide_service_deletion(ADMIN, request, True)
+        with self.store.connect() as db:
+            event = db.execute("SELECT status, reason FROM image_downloads WHERE id=?", (download,)).fetchone()
+            self.assertEqual(tuple(event), ("failed", "service archived"))
 
     def test_simultaneous_submit_and_approval_cannot_archive_active_job(self):
         request = self.store.request_service_deletion(MEMBER, JOB['id'], '')

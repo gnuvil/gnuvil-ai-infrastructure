@@ -22,6 +22,7 @@ import time
 
 from service_config import load_yaml, portal_spec, validate_portal
 from platform_api import Dispatcher
+from platform_web_runtime import verify_member_web_stopped
 from service_runtime import ControlRefused, container_state, idle_for
 from model_manager import ModelManager
 
@@ -136,7 +137,8 @@ class Controller:
     def __init__(self, *, start_sampler=True):
         self.platform = Dispatcher(
             os.environ.get("PLATFORM_STATE_PATH", "/srv/ai-data/state/platform/platform.sqlite3"),
-            load_yaml(ROOT / "configs/platform-policy.yaml"), os.environ.get("PLATFORM_IDENTITY_TOKEN", ""))
+            load_yaml(ROOT / "configs/platform-policy.yaml"), os.environ.get("PLATFORM_IDENTITY_TOKEN", ""),
+            web_stopped=verify_member_web_stopped)
         self.policy = gpu.read_policy()
         self.compose = gpu.compose_config()
         gpu.validate_compose(self.policy, self.compose)

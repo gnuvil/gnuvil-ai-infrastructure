@@ -33,6 +33,28 @@ def private_network(command, obj, project):
     return network, net
 
 
+def member_web_container(run, service_id, *, timeout=2):
+    ids = run(("ps", "--all", "--quiet", "--no-trunc", "--filter", "label=" + LABEL + "=" + service_id),
+              timeout=timeout).splitlines()
+    if not ids:
+        return None
+    if len(ids) != 1 or not CONTAINER_ID.fullmatch(ids[0]):
+        raise RuntimeRefused("service container not uniquely identified")
+    obj = json.loads(run(("container", "inspect", "--format={{json .}}", "--", ids[0]), timeout=timeout))
+    labels = obj["Config"]["Labels"]
+    if obj.get("Id") != ids[0] or labels.get(LABEL) != service_id or labels.get("com.docker.compose.project") != "gnuvil-member-" + service_id:
+        raise RuntimeRefused("service container identity mismatch")
+    return obj
+
+
+def verify_member_web_stopped(service_id, *, command=None):
+    """Check Docker before archiving a CPU web registration, even when disabled."""
+    from platform_cpu_runtime import docker_command
+
+    obj = member_web_container(command or docker_command, service_id, timeout=1.5)
+    return obj is None or obj["State"]["Status"] in {"created", "exited"}
+
+
 class WebRuntime(CpuDockerRuntime):
     def __init__(self, store, membership, *, storage=None, **kwargs):
         kwargs.setdefault("lock_path", Path("/run/gnuvil-ai/member-web.lock"))
@@ -58,19 +80,7 @@ class WebRuntime(CpuDockerRuntime):
         return row, spec
 
     def _container(self, spec):
-        service_id = spec["id"]
-        project = "gnuvil-member-" + service_id
-        ids = self.command(("ps", "--all", "--quiet", "--no-trunc", "--filter",
-                            "label=" + LABEL + "=" + service_id), timeout=2).splitlines()
-        if not ids:
-            return None
-        if len(ids) != 1 or not CONTAINER_ID.fullmatch(ids[0]):
-            raise RuntimeRefused("service container not uniquely identified")
-        obj = self._inspect(ids[0])
-        labels = obj["Config"]["Labels"]
-        if labels.get(LABEL) != service_id or labels.get("com.docker.compose.project") != project:
-            raise RuntimeRefused("service container identity mismatch")
-        return obj
+        return member_web_container(self.command, spec["id"])
 
     def route(self, principal, service_id):
         role(principal, self.policy)

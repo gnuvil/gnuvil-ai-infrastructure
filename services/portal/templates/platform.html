@@ -108,6 +108,7 @@
       {% if download.image_id %}<small class="break">{{ download.image_id }}</small>{% endif %}
       {% if download.reason %}<p>{{ {
         'approval changed':'승인 버전이 변경되었습니다.',
+        'service archived':'서비스가 보관 처리되어 다운로드가 취소되었습니다.',
         'storage reserve exhausted':'다운로드 중 저장 공간이 부족해졌습니다.',
         'identity or storage unavailable':'회원 자격 또는 저장 공간을 확인할 수 없습니다.',
         'controller restarted during download':'다운로드 중 컨트롤러가 재시작되었습니다.',

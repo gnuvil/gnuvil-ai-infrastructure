@@ -603,13 +603,13 @@ class Store:
             db.execute("UPDATE service_deletion_requests SET status='cancelled', decided_by=?, decided_at=? WHERE id=?",
                        (principal.uid, timestamp(utcnow()), request_id))
 
-    def decide_service_deletion(self, principal, request_id, approved):
+    def decide_service_deletion(self, principal, request_id, approved, *, verify_web_stopped=None):
         if role(principal, self.policy) != "admin":
             raise PermissionError("관리자 승인이 필요합니다.")
         if type(request_id) is not int or request_id < 1 or type(approved) is not bool:
             raise ValueError("삭제 승인을 확인하세요.")
         with self.transaction() as db:
-            row = db.execute("""SELECT d.service_id, d.status, s.deleted_at FROM service_deletion_requests d
+            row = db.execute("""SELECT d.service_id, d.status, s.deleted_at, s.spec FROM service_deletion_requests d
                                 JOIN services s ON s.id=d.service_id WHERE d.id=?""", (request_id,)).fetchone()
             if not row or row["status"] != "pending" or row["deleted_at"] is not None:
                 raise ValueError("검토 중인 삭제 요청이 아닙니다.")
@@ -622,6 +622,28 @@ class Store:
                     AND status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required') LIMIT 1""", (service_id,)).fetchone()
                 if cpu_active or gpu_active:
                     raise DeletionBlocked("대기·실행·복구 중인 작업이나 사용권이 있어 삭제할 수 없습니다. 먼저 안전하게 처리해 주세요.")
+                downloading = db.execute("""SELECT 1 FROM image_downloads i JOIN service_revisions r ON r.id=i.revision_id
+                    WHERE r.service_id=? AND i.status IN ('downloading','recovery_required') LIMIT 1""", (service_id,)).fetchone()
+                if downloading:
+                    raise DeletionBlocked("이미지 다운로드가 진행 중이거나 복구 대기 중입니다.")
+                spec = json.loads(row["spec"])
+                if spec["mode"] == "service" and not spec["gpu"]:
+                    web_pending = db.execute("""SELECT 1 FROM member_web_operations WHERE service_id=? AND status='pending' LIMIT 1""",
+                                             (service_id,)).fetchone()
+                    if web_pending:
+                        raise DeletionBlocked("웹 서비스 제어 요청이 처리 중입니다.")
+                    if verify_web_stopped is not None:
+                        try:
+                            stopped = verify_web_stopped(service_id)
+                        except Exception as exc:
+                            raise DeletionBlocked("웹 서비스 컨테이너의 종료 상태를 확인할 수 없습니다.") from exc
+                        if stopped is not True:
+                            raise DeletionBlocked("웹 서비스 컨테이너가 종료된 뒤 삭제 요청을 승인해 주세요.")
+                    elif db.execute("""SELECT 1 FROM member_web_operations WHERE service_id=? LIMIT 1""", (service_id,)).fetchone():
+                        raise DeletionBlocked("웹 서비스 컨테이너의 종료 상태를 확인할 수 없습니다.")
+                db.execute("""UPDATE image_downloads SET status='failed', reason='service archived', finished_at=?
+                    WHERE status='queued' AND revision_id IN (SELECT id FROM service_revisions WHERE service_id=?)""",
+                    (now, service_id))
                 db.execute("UPDATE services SET deleted_at=? WHERE id=? AND deleted_at IS NULL", (now, service_id))
                 db.execute("""UPDATE service_revisions SET status='rejected', decided_at=?, decided_by=?
                               WHERE service_id=? AND status='pending'""", (now, principal.uid, service_id))
