@@ -1,21 +1,53 @@
-{% from 'gpu_queue_labels.html' import lease_status, work_status %}
-<div hx-get="/platform/queue-summary" hx-trigger="{% if queue_summary is undefined %}load, {% endif %}every 15s" hx-swap="outerHTML" hx-sync="this:drop">
+{% from 'gpu_queue_labels.html' import lease_status, lease_tone, lease_steps, work_status %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert, badge, skeleton %}
+<section class="card" id="lease-hero" aria-label="GPU 사용권과 대기열" hx-get="/platform/queue-summary" hx-trigger="{% if queue_summary is undefined %}load, {% endif %}every 15s" hx-swap="outerHTML" hx-sync="this:drop" data-live>
   {% if queue_summary is undefined %}
-  <p>GPU 사용권을 확인하는 중입니다.</p>
+  <div class="card-body stack-sm"><p class="muted small">GPU 사용권을 확인하는 중입니다.</p>{{ skeleton('GPU 사용권을 확인하는 중입니다.') }}</div>
   {% elif not queue_summary.ok %}
-  <p>GPU 사용권과 대기열을 확인할 수 없습니다.</p>
+  <div class="card-body">{% call alert('warning') %}GPU 사용권과 대기열을 확인할 수 없습니다. 자동으로 다시 확인합니다.{% endcall %}</div>
   {% else %}
-  {% set lease = queue_summary.active %}
-  {% set next_request = queue_summary.waiting|first %}
-  {% if not queue_summary.available %}<p>GPU 사용권 실행기가 연결되지 않았습니다.</p>{% endif %}
-  {% if lease and lease.drain_overdue %}<p class="platform-warning">GPU 반환이 지연되어 운영진 확인이 필요합니다.</p>{% endif %}
-  <dl class="platform-summary">
-    <div><dt>현재 사용권</dt><dd>{% if lease %}{{ lease.service_name }} · {{ lease_status(lease.status) }}{% if lease.own %} · 내 사용권{% endif %}{% else %}활성 사용권 없음{% endif %}</dd></div>
-    {% if lease %}
-    <div><dt>남은 사용 시간</dt><dd>{% if minutes_remaining is none %}확인 불가{% elif minutes_remaining == 0 %}사용권 기한 도달{% else %}약 {{ minutes_remaining }}분{% endif %}</dd></div>
-    <div><dt>실제 작업 상태</dt><dd>{{ work_status(lease.work_status if queue_summary.available and lease.status not in ['blocked', 'recovery_required'] else none) }}</dd></div>
-    {% endif %}
-    <div><dt>다음 대기 요청</dt><dd>{% if next_request %}{{ next_request.service_name }} · {{ next_request.requested_minutes }}분 요청{% if next_request.own %} · 내 요청{% endif %}{% else %}대기 중인 요청 없음{% endif %}</dd></div>
-  </dl>
+  {% set holder = queue_summary.active %}
+  {% set mine = lease_view.mine %}
+  <div class="lease-hero">
+    <div class="lease-now">
+      <span class="muted small strong">지금 GPU</span>
+      {% if holder %}
+        <div class="row">{{ badge(lease_status(holder.status), lease_tone(holder.status)) }}{% if holder.own %}{{ badge('내 사용권', 'primary') }}{% endif %}</div>
+        <div class="lease-service">{{ holder.service_name }}</div>
+        <p class="muted small">{{ '내가' if holder.own else (holder.holder_name ~ '님이' if holder.holder_name else '다른 회원이') }} 사용 중 · {{ holder.requested_minutes|minutes }} 신청</p>
+        {% if holder.status == 'ready' and lease_view.minutes_remaining is not none %}
+          <div><span class="muted small">남은 시간</span>
+            <div class="lease-remaining" data-countdown="{{ holder.expires_at }}">{{ lease_view.minutes_remaining|minutes }}</div></div>
+          {% if lease_view.progress is not none %}<progress class="progress" max="100" value="{{ lease_view.progress }}" aria-label="사용 시간 경과 비율"></progress>{% endif %}
+        {% elif holder.status in ['blocked', 'recovery_required'] %}
+          <p class="small">종료 상태를 확인할 때까지 다음 회원에게 GPU를 넘기지 않습니다.</p>
+        {% endif %}
+        {{ lease_steps(holder.status) }}
+        <p class="small muted">실제 작업 상태: {{ work_status(holder.work_status if queue_summary.available and holder.status not in ['blocked', 'recovery_required'] else none) }}</p>
+      {% else %}
+        <div class="row">{{ badge('비어 있음', 'neutral') }}</div>
+        <div class="lease-service">{{ '다음 요청을 준비합니다' if queue_summary.waiting else '지금 아무도 사용하지 않습니다' }}</div>
+        <p class="muted small">{{ '대기 중인 요청이 순서대로 시작됩니다.' if queue_summary.waiting else '신청하면 바로 차례가 됩니다.' }}</p>
+      {% endif %}
+    </div>
+    <div class="lease-aside">
+      <dl class="dl">
+        <div><dt>다음 대기</dt><dd>{% if lease_view.next %}{{ lease_view.next.service_name }} · {{ lease_view.next.requested_minutes|minutes }}{% if lease_view.next.own %} · 내 요청{% endif %}{% else %}대기 중인 요청 없음{% endif %}</dd></div>
+        <div><dt>대기열</dt><dd class="tabular">{{ queue_summary.waiting|length }}건{% if queue_summary.truncated %} 이상{% endif %}</dd></div>
+        <div><dt>내 대기 상태</dt><dd>
+          {% if mine %}{% set position, request_item = mine[0] %}<strong>{{ position }}번째</strong> · {% if request_item.estimated_start_at %}예상 <time data-local-time="clock" datetime="{{ request_item.estimated_start_at }}">{{ request_item.estimated_start_at }}</time>{% else %}예상 시작 미정{% endif %}{% if mine|length > 1 %} · 외 {{ mine|length - 1 }}건{% endif %}
+          {% elif holder and holder.own %}지금 사용 중
+          {% else %}대기 중인 내 요청 없음{% endif %}</dd></div>
+      </dl>
+      {% if not queue_summary.available %}{% call alert('warning') %}GPU 사용권 실행기가 연결되지 않았습니다. 새 요청을 받을 수 없습니다.{% endcall %}{% endif %}
+      {% if holder and holder.drain_overdue %}{% call alert('warning') %}GPU 반환이 지연되어 운영진 확인이 필요합니다.{% endcall %}{% endif %}
+      <div class="row">
+        {% if queue_summary.available %}<a class="btn btn-primary" href="/platform/queue#gpu-request">{{ icon('plus') }}GPU 사용 신청</a>{% endif %}
+        <a class="btn btn-secondary" href="/platform/queue">대기열 보기</a>
+      </div>
+    </div>
+  </div>
+  <div class="card-body">{% include 'gpu_timeline.html' %}</div>
   {% endif %}
-</div>
+</section>

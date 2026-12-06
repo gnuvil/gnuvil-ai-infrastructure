@@ -1,4 +1,4 @@
-"""Registration and opt-in CPU job portal routes."""
+"""GPU service registration, lease queue and notification portal routes."""
 
 from datetime import datetime, timezone
 import hmac
@@ -29,6 +29,70 @@ if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-
     MEMBER_DOMAIN = ""
 
 
+def humanize_minutes(value):
+    """90 -> 1시간 30분."""
+    if value is None:
+        return "확인 불가"
+    hours, minutes = divmod(max(0, int(value)), 60)
+    if hours and minutes:
+        return f"{hours}시간 {minutes}분"
+    return f"{hours}시간" if hours else f"{minutes}분"
+
+
+def humanize_mib(value, digits=0):
+    """1536 -> 1.5 GiB; smaller sizes stay in MiB."""
+    if value is None:
+        return "확인 불가"
+    if value >= 1024:
+        return f"{round(value / 1024, 1):g} GiB"
+    return f"{value:.{digits}f} MiB"
+
+
+def _instant(value):
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def lease_view(result, now=None):
+    """Presentation-only numbers for the lease card, its timeline and the header pill."""
+    view = {"minutes_remaining": None, "progress": None, "slots": [], "horizon": 0, "mine": [], "next": None}
+    if not result or not result.get("ok"):
+        return view
+    now = now or datetime.now(timezone.utc)
+    active, waiting = result.get("active"), result.get("waiting") or []
+    view["next"] = waiting[0] if waiting else None
+    view["mine"] = [(position, lease) for position, lease in enumerate(waiting, 1) if lease.get("own")]
+    blocks = []
+    if active:
+        expires, started = _instant(active.get("expires_at")), _instant(active.get("started_at"))
+        if result.get("available") and active.get("status") == "ready" and expires:
+            view["minutes_remaining"] = max(0, ceil((expires - now).total_seconds() / 60))
+            if started and expires > started:
+                view["progress"] = min(100, max(0, round((now - started) / (expires - started) * 100)))
+        length = view["minutes_remaining"] if view["minutes_remaining"] is not None else active.get("requested_minutes", 0)
+        blocks.append(("mine" if active.get("own") else "active", max(1, length), f"{active.get('service_name')} · 사용 중"))
+    for position, lease in enumerate(waiting, 1):
+        kind = "mine" if lease.get("own") else ("wait" if position % 2 else "wait alt")
+        blocks.append((kind, max(1, lease.get("requested_minutes", 0)),
+                       f"{position}번째 · {lease.get('service_name')} · {humanize_minutes(lease.get('requested_minutes'))}"))
+    # Show at least two hours so a short reservation does not look like a full day.
+    booked = sum(length for _, length, _ in blocks)
+    view["horizon"] = horizon = max(120, booked)
+    if booked < horizon:
+        blocks.append(("free", horizon - booked, "예약 없음"))
+    offset = 0
+    for kind, length, title in blocks:
+        x = round(offset * 1000 / horizon, 2)
+        width = min(max(round(length * 1000 / horizon, 2), 4), 1000 - x)
+        if width > 0:
+            view["slots"].append({"kind": kind, "x": x, "width": round(width, 2), "title": title})
+        offset += length
+    return view
+
+
 def nav_state(request):
     """Show privileged navigation only for a verified proxy assertion."""
     names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
@@ -42,9 +106,12 @@ def nav_state(request):
         return {"role": None, "uid": None}
 
 
-def configure(app, controller_request, base, origin, embed_origins=()):
+def configure(app, controller_request, base, origin, embed_origins=(), display_name=lambda request: None):
     templates = Jinja2Templates(directory=base / "templates")
     templates.env.globals["nav_state"] = nav_state
+    templates.env.globals["viewer_name"] = display_name
+    templates.env.filters["minutes"] = humanize_minutes
+    templates.env.filters["mib"] = humanize_mib
 
     def identity(request):
         header_names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
@@ -59,7 +126,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         assertion = identity(request)
         return await controller_request({"action": action, "identity": assertion, "data": data})
 
-    async def page(request, *, message="", review=None, values=None, inspection=None, preview=None, logs=None, gpu_logs=None, status=200, section=None):
+    async def page(request, *, message="", review=None, values=None, inspection=None, gpu_logs=None, status=200, section=None):
         try:
             result = await call(request, "platform-list", {})
         except PermissionError:
@@ -69,14 +136,11 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if not result.get("ok"):
             return HTMLResponse(result.get("message", "등록 정보를 불러올 수 없습니다."), status_code=403 if result.get("code") == "forbidden" else 503)
         if section is None:
-            section = {"/platform/review": "new", "/platform/inspect-image": "detail", "/platform/preview-cpu": "detail", "/platform/preview-web": "detail",
-                       "/platform/cpu-submit": "jobs", "/platform/cpu-cancel": "jobs", "/platform/cpu-retry": "jobs", "/platform/cpu-recover": "jobs", "/platform/cpu-logs": "jobs",
-                       "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/cpu-attest": "admin", "/platform/gpu-attest": "admin",
+            section = {"/platform/review": "new", "/platform/inspect-image": "detail",
+                       "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/gpu-attest": "admin",
                        "/platform/delete-decide": "admin", "/platform/notification-settings": "settings"}.get(request.url.path, "my")
         if section == "admin" and result["role"] != "admin":
             return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
-        filters = {"service": "", "status": "", "from": "", "to": "", "page": 1}
-        history_result = None
         gpu_history = None
         gpu_filters = {"gpu_service": "", "gpu_status": "", "gpu_from": "", "gpu_to": "", "gpu_page": 1}
         preferences = None
@@ -100,33 +164,26 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             if not discord.get("ok"):
                 return HTMLResponse("Discord 연결 상태를 불러올 수 없습니다.", status_code=503)
             preferences = preference_result["preferences"]
+        if section == "admin":
+            try:
+                discord = await call(request, "platform-discord-status", {})
+            except (OSError, TimeoutError, ValueError):
+                discord = None
         if section == "jobs":
             if request.method == "GET" or request.query_params:
                 params = request.query_params
-                if set(params) - (set(filters) | set(gpu_filters)) or any(len(params.getlist(key)) != 1 for key in params):
+                if set(params) - set(gpu_filters) or any(len(params.getlist(key)) != 1 for key in params):
                     return HTMLResponse("검색 조건을 확인해 주세요.", status_code=400)
-                try:
-                    for key in ("service", "status", "from", "to"):
-                        filters[key] = params.get(key, "")
-                    raw_page = params.get("page", "1")
-                    if not raw_page.isascii() or not raw_page.isdigit() or len(raw_page) > 5:
-                        raise ValueError("invalid page")
-                    filters["page"] = int(raw_page)
-                    raw_gpu_page = params.get("gpu_page", "1")
-                    if not raw_gpu_page.isascii() or not raw_gpu_page.isdigit() or len(raw_gpu_page) > 5 or not 1 <= int(raw_gpu_page) <= 10000:
-                        raise ValueError("invalid GPU page")
-                    gpu_filters["gpu_page"] = int(raw_gpu_page)
-                    for key in ("service", "status", "from", "to"):
-                        gpu_filters["gpu_" + key] = params.get("gpu_" + key, "")
-                except ValueError:
+                raw_gpu_page = params.get("gpu_page", "1")
+                if not raw_gpu_page.isascii() or not raw_gpu_page.isdigit() or len(raw_gpu_page) > 5 or not 1 <= int(raw_gpu_page) <= 10000:
                     return HTMLResponse("검색 조건을 확인해 주세요.", status_code=400)
+                gpu_filters["gpu_page"] = int(raw_gpu_page)
+                for key in ("service", "status", "from", "to"):
+                    gpu_filters["gpu_" + key] = params.get("gpu_" + key, "")
             try:
-                history_result = await call(request, "platform-cpu-history", filters)
                 gpu_history = await call(request, "platform-gpu-history", {key.removeprefix("gpu_"): value for key, value in gpu_filters.items()})
             except (OSError, TimeoutError, ValueError):
                 return HTMLResponse("작업 이력을 불러올 수 없습니다.", status_code=503)
-            if not history_result.get("ok"):
-                return HTMLResponse(history_result.get("message", "검색 조건을 확인해 주세요."), status_code=400)
             if not gpu_history.get("ok"):
                 return HTMLResponse(gpu_history.get("message", "GPU 작업 이력을 불러올 수 없습니다."), status_code=400 if gpu_history.get("code") == "invalid" else 503)
         csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
@@ -138,19 +195,16 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                 pass
         response = templates.TemplateResponse(request=request, name="platform.html", context={
             "services": result["services"], "role": result["role"], "truncated": result.get("truncated", False), "message": message,
-            "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection, "execution_preview": preview,
-            "cpu_runs": history_result["items"] if history_result is not None else result.get("cpu_runs", []), "cpu_available": result.get("cpu_available", False),
-            "run_keys": {service["id"]: secrets.token_urlsafe(24) for service in result["services"]}, "logs": logs, "section": section,
+            "message_tone": "warning" if status >= 400 else "success", "lease_view": lease_view(gpu_queue),
+            "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection,
+            "section": section,
             "requested_gpu_service": request.query_params.get("service", "") if section == "queue" else "",
             "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
             "deletion_history": result.get("deletion_history", []),
             "resource_policy": result.get("resource_policy"), "gpu_available": result.get("gpu_available", False),
-            "job_filters": filters, "job_history": history_result,
-            "gpu_history": gpu_history, "gpu_filters": gpu_filters, "member_domain": MEMBER_DOMAIN, "jobs_query": urlencode({**filters, **gpu_filters}),
-            "gpu_prev": "/platform/jobs?" + urlencode({**filters, **gpu_filters, "gpu_page": gpu_filters["gpu_page"] - 1}) if gpu_filters["gpu_page"] > 1 else None,
-            "gpu_next": "/platform/jobs?" + urlencode({**filters, **gpu_filters, "gpu_page": gpu_filters["gpu_page"] + 1}) if gpu_history and gpu_history["has_next"] else None,
-            "job_prev": "/platform/jobs?" + urlencode({**gpu_filters, **filters, "page": filters["page"] - 1}) if filters["page"] > 1 else None,
-            "job_next": "/platform/jobs?" + urlencode({**gpu_filters, **filters, "page": filters["page"] + 1}) if history_result and history_result["has_next"] else None,
+            "gpu_history": gpu_history, "gpu_filters": gpu_filters, "member_domain": MEMBER_DOMAIN, "jobs_query": urlencode(gpu_filters),
+            "gpu_prev": "/platform/jobs?" + urlencode({**gpu_filters, "gpu_page": gpu_filters["gpu_page"] - 1}) if gpu_filters["gpu_page"] > 1 else None,
+            "gpu_next": "/platform/jobs?" + urlencode({**gpu_filters, "gpu_page": gpu_filters["gpu_page"] + 1}) if gpu_history and gpu_history["has_next"] else None,
         }, status_code=status)
         response.headers["X-Portal-Page"] = {"my": "/platform", "new": "/platform/new", "jobs": "/platform/jobs",
                                                 "admin": "/platform/admin", "queue": "/platform/queue", "settings": "/platform/settings",
@@ -177,12 +231,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             raise ValueError("중복 입력은 허용되지 않습니다.")
         return {key: values[0] for key, values in parsed.items()}
 
-    def web_access_from_form(fields):
-        return {"scope": fields["access_scope"],
-                "entries": [line.strip() for line in fields["access_entries"].splitlines() if line.strip()]}
-
     def spec_from_form(values):
-        allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids", "access_scope", "access_entries"}
+        allowed = {"id", "name", "description", "image", "mode", "port", "cpus", "memory_mib", "pids"}
         if set(values) - allowed:
             raise ValueError("지원하지 않는 설정입니다.")
         def number(value, label):
@@ -191,21 +241,13 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"{label}: 숫자를 입력하세요.") from exc
         mode = values.get("mode")
-        if values.get("gpu") not in {"yes", "no"}:
-            raise ValueError("GPU 사용 여부를 선택하세요.")
         spec = {"id": values.get("id") or "service-" + secrets.token_hex(6),
                 "name": values.get("name"), "description": values.get("description", ""),
-                "image": values.get("image"), "mode": mode, "gpu": values["gpu"] == "yes",
+                "image": values.get("image"), "mode": mode, "gpu": True,
                 "port": number(values["port"], "포트") if mode == "service" and values.get("port") else None}
         for field in ("cpus", "memory_mib", "pids"):
             if values.get(field):
                 spec[field] = number(values[field], field)
-        if {"access_scope", "access_entries"} & values.keys():
-            if not {"access_scope", "access_entries"} <= values.keys():
-                raise ValueError("웹 서비스 접근 범위를 확인하세요.")
-            access = web_access_from_form(values)
-            if access != {"scope": "members", "entries": []}:
-                spec["web_access"] = access
         return validate_spec(spec, POLICY)
 
     @app.get("/platform", response_class=HTMLResponse)
@@ -289,13 +331,10 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
         except (OSError, TimeoutError, ValueError):
             result = {}
-        minutes = None
-        active = result.get("active")
-        if active and result.get("available") and active["status"] == "ready" and active.get("expires_at"):
-            expiry = datetime.fromisoformat(active["expires_at"])
-            minutes = max(0, ceil((expiry - datetime.now(timezone.utc)).total_seconds() / 60))
-        return templates.TemplateResponse(request=request, name="gpu_queue_summary.html",
-            context={"queue_summary": result, "minutes_remaining": minutes})
+        view = lease_view(result)
+        compact = request.query_params.get("compact") == "1"
+        return templates.TemplateResponse(request=request, name="gpu_pill.html" if compact else "gpu_queue_summary.html",
+            context={"queue_summary": result, "lease_view": view})
 
     @app.get("/platform/queue", response_class=HTMLResponse)
     async def platform_queue(request: Request):
@@ -320,6 +359,8 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
                     raise ValueError("사용 시간을 확인하세요.")
                 data = {"id": fields["id"], "minutes": int(value)}
+                if name := display_name(request):
+                    data["name"] = name[:48]
             elif action == "gpu-recover-absent" and set(fields) == {"lease_id", "confirm"} and fields["confirm"] == "yes":
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")
@@ -405,7 +446,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         try:
             identity(request)
             fields = await form(request)
-            keys = {"job_events", "lease_events", "service_events"}
+            keys = {"lease_events", "service_events"}
             if set(fields) - keys or any(value != "yes" for value in fields.values()):
                 raise ValueError("알림 설정을 확인하세요.")
             result = await call(request, "platform-notification-update", {key: key in fields for key in keys})
@@ -517,24 +558,6 @@ def configure(app, controller_request, base, origin, embed_origins=()):
                               message=result.get("message", "등록 요청을 처리할 수 없습니다."), status=400)
         return await page(request, message="등록 요청을 보냈습니다. 관리자가 승인할 때까지 기다려 주세요.")
 
-    @app.post("/platform/cpu-attest", response_class=HTMLResponse)
-    async def platform_cpu_attest(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            if set(fields) != {"revision", "evidence"}:
-                raise ValueError("Invalid verification")
-            result = await call(request, "platform-cpu-attest", {"revision": int(fields["revision"]), "evidence": fields["evidence"]})
-        except PermissionError:
-            return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, message="CPU 호환성 확인 근거를 확인해 주세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("검증 기록 결과를 확인할 수 없습니다.", status_code=503)
-        if not result.get("ok"):
-            return await page(request, message=result.get("message", "검증을 기록할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, message="관리자의 CPU 호환성 검증 근거를 기록했습니다.")
-
     @app.post("/platform/gpu-attest", response_class=HTMLResponse)
     async def platform_gpu_attest(request: Request):
         try:
@@ -608,135 +631,6 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             return await page(request, message=result.get("message", "삭제 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         return await page(request, message="삭제 요청의 처리 결과를 기록했습니다. 데이터와 컨테이너는 자동 삭제하지 않습니다.")
 
-    @app.post("/platform/cpu-submit", response_class=HTMLResponse)
-    async def platform_cpu_submit(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            if set(fields) != {"id", "request_key"}:
-                raise ValueError("Invalid job")
-            result = await call(request, "platform-cpu-submit", fields)
-        except PermissionError:
-            return HTMLResponse("작업 요청 권한을 확인해 주세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, message="작업 요청을 확인해 주세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("요청 결과를 확인할 수 없습니다. 작업 이력을 확인한 뒤 다시 시도하세요.", status_code=503)
-        if not result.get("ok"):
-            return await page(request, message=result.get("message", "작업을 요청할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, message="CPU 작업 요청을 접수했습니다. 아래 작업 이력에서 진행 상태를 확인하세요.")
-
-    @app.post("/platform/cpu-cancel", response_class=HTMLResponse)
-    async def platform_cpu_cancel(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            if set(fields) != {"run_id"}:
-                raise ValueError("Invalid job")
-            result = await call(request, "platform-cpu-cancel", {"run_id": int(fields["run_id"])})
-        except PermissionError:
-            return HTMLResponse("작업 관리 권한을 확인해 주세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, message="작업 번호를 확인해 주세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("취소 결과를 확인할 수 없습니다.", status_code=503)
-        if not result.get("ok"):
-            return await page(request, message=result.get("message", "작업을 취소할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, message="대기 중인 CPU 작업을 취소했습니다.")
-
-    @app.post("/platform/cpu-cleanup", response_class=HTMLResponse)
-    async def platform_cpu_cleanup(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            run_id = fields.get("run_id", "")
-            if set(fields) != {"run_id", "confirm"} or fields["confirm"] != "yes" or not re.fullmatch(r"[1-9][0-9]{0,17}", run_id):
-                raise ValueError("Invalid cleanup request")
-            result = await call(request, "platform-cpu-cleanup", {"run_id": int(run_id), "confirmed": True})
-        except PermissionError:
-            return HTMLResponse("운영진 권한을 확인하세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, section="jobs", message="정리 요청을 확인하세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("정리 결과를 확인할 수 없습니다. 작업 이력을 새로고침하세요.", status_code=503)
-        return await page(request, section="jobs", message="종료된 CPU 컨테이너를 정리했습니다." if result.get("ok")
-                          else result.get("message", "컨테이너 정리에 실패했습니다."),
-                          status=200 if result.get("ok") else 403 if result.get("code") == "forbidden" else 400)
-
-    @app.post("/platform/cpu-recover", response_class=HTMLResponse)
-    async def platform_cpu_recover(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            if set(fields) != {"run_id"}:
-                raise ValueError("Invalid job")
-            result = await call(request, "platform-cpu-recover", {"run_id": int(fields["run_id"])})
-        except PermissionError:
-            return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, message="작업 번호를 확인해 주세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("복구 결과를 확인할 수 없습니다. 작업 이력을 확인하세요.", status_code=503)
-        if not result.get("ok"):
-            return await page(request, message=result.get("message", "복구할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, message="종료된 컨테이너를 확인하고 CPU 작업 이력을 복구했습니다.")
-
-    @app.post("/platform/cpu-retry", response_class=HTMLResponse)
-    async def platform_cpu_retry(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            if set(fields) != {"run_id"}:
-                raise ValueError("Invalid job")
-            result = await call(request, "platform-cpu-retry", {"run_id": int(fields["run_id"])})
-        except PermissionError:
-            return HTMLResponse("작업 관리 권한을 확인해 주세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, message="작업 번호를 확인해 주세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("재시도 요청 결과를 확인할 수 없습니다.", status_code=503)
-        if not result.get("ok"):
-            return await page(request, message=result.get("message", "작업을 재시도할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, message="작업을 다시 대기열에 넣었습니다. 실행 직전에 회원 권한과 자원을 다시 확인합니다.")
-
-    @app.post("/platform/cpu-logs", response_class=HTMLResponse)
-    async def platform_cpu_logs(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            if set(fields) != {"run_id"}:
-                raise ValueError("Invalid job")
-            result = await call(request, "platform-cpu-logs", {"run_id": int(fields["run_id"])})
-        except PermissionError:
-            return HTMLResponse("작업 로그 권한을 확인해 주세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, message="작업 번호를 확인해 주세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("작업 로그를 불러올 수 없습니다.", status_code=503)
-        if not result.get("ok"):
-            return await page(request, message=result.get("message", "작업 로그를 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, logs=result)
-
-    @app.post("/platform/preview-web", response_class=HTMLResponse)
-    @app.post("/platform/preview-cpu", response_class=HTMLResponse)
-    async def platform_preview_cpu(request: Request):
-        try:
-            identity(request)
-            fields = await form(request)
-            if set(fields) != {"revision"}:
-                raise ValueError("Invalid revision")
-            action = "platform-preview-web" if request.url.path.endswith("preview-web") else "platform-preview-cpu"
-            result = await call(request, action, {"revision": int(fields["revision"])})
-        except PermissionError:
-            return HTMLResponse("서비스 조회 권한을 확인해 주세요.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, message="이미지 이력을 확인해 주세요.", status=400)
-        except (OSError, TimeoutError):
-            return HTMLResponse("실행 구성 미리보기를 확인할 수 없습니다.", status_code=503)
-        if not result.get("ok"):
-            return await page(request, message=result.get("message", "실행 구성을 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, preview=result["preview"])
-
     def gateway_service(request):
         tokens = request.headers.getlist("x-member-route-token")
         if len(MEMBER_ROUTE_TOKEN) < 32 or len(tokens) != 1 or not hmac.compare_digest(tokens[0].encode(), MEMBER_ROUTE_TOKEN.encode()):
@@ -765,53 +659,6 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         if not result.get("ok") or not isinstance(upstream, str) or not re.fullmatch(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}", upstream):
             return Response(status_code=403)
         return Response(status_code=204, headers={"X-Gnuvil-Upstream": upstream, "Cache-Control": "no-store"})
-
-    def web_page(request, service_id, result, *, logs=None, status=200):
-        csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
-        response = templates.TemplateResponse(request=request, name="member_web.html",
-            context={"service_id": service_id, "result": result, "logs": logs, "csrf": csrf, "member_domain": MEMBER_DOMAIN}, status_code=status)
-        response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"),
-                            samesite="none" if embed_origins else "strict", path="/")
-        if embed_origins:
-            prefix = f"{COOKIE}=".encode()
-            response.raw_headers = [(key, value + b"; Partitioned" if key == b"set-cookie" and value.startswith(prefix) else value)
-                                    for key, value in response.raw_headers]
-        return response
-
-    @app.get("/platform/member-web/{service_id}", response_class=HTMLResponse)
-    async def platform_member_web(request: Request, service_id: str, logs: bool = False):
-        try:
-            result = await call(request, "platform-web-status", {"id": service_id})
-            if result.get("code") == "forbidden":
-                return HTMLResponse("서비스 관리 권한을 확인하세요.", status_code=403)
-            output = None
-            if logs and result.get("ok"):
-                log_result = await call(request, "platform-web-logs", {"id": service_id})
-                output = log_result.get("logs", log_result.get("message", "로그를 확인할 수 없습니다."))
-            return web_page(request, service_id, result, logs=output)
-        except PermissionError:
-            return HTMLResponse("회원 인증 또는 권한을 확인하세요.", status_code=403)
-        except (OSError, TimeoutError, ValueError):
-            return HTMLResponse("서비스 상태를 확인할 수 없습니다.", status_code=503)
-
-    @app.post("/platform/member-web/{service_id}", response_class=HTMLResponse)
-    async def platform_member_web_control(request: Request, service_id: str):
-        try:
-            fields = await form(request)
-            action = fields.get("action")
-            payload = {"id": service_id}
-            if action == "replace" and set(fields) == {"action", "revision"}:
-                payload["revision"] = int(fields["revision"])
-            elif action not in {"start", "stop"} or set(fields) != {"action"}:
-                raise ValueError("Invalid web service action")
-            result = await call(request, "platform-web-" + action, payload)
-            if not result.get("ok"):
-                return web_page(request, service_id, result, status=403 if result.get("code") == "forbidden" else 400)
-            return RedirectResponse("/platform/member-web/" + service_id, status_code=303)
-        except PermissionError:
-            return HTMLResponse("회원 인증 또는 권한을 확인하세요.", status_code=403)
-        except (OSError, TimeoutError, ValueError):
-            return HTMLResponse("서비스 요청을 처리할 수 없습니다.", status_code=400)
 
     @app.post("/platform/image-download/{operation}", response_class=HTMLResponse)
     async def platform_image_download(request: Request, operation: str):
@@ -898,9 +745,7 @@ def configure(app, controller_request, base, origin, embed_origins=()):
         try:
             identity(request)
             fields = await form(request)
-            base_fields = {"id", "name", "description", "cpus", "memory_mib", "pids", "environment"}
-            access_fields = {"access_scope", "access_entries"}
-            if set(fields) not in (base_fields, base_fields | access_fields):
+            if set(fields) != {"id", "name", "description", "cpus", "memory_mib", "pids", "environment"}:
                 raise ValueError("Invalid settings")
             environment = {}
             for line in fields["environment"].splitlines():
@@ -914,8 +759,6 @@ def configure(app, controller_request, base, origin, embed_origins=()):
             changes = {"name": fields["name"], "description": fields["description"],
                        "cpus": int(fields["cpus"]), "memory_mib": int(fields["memory_mib"]),
                        "pids": int(fields["pids"]), "environment": environment}
-            if access_fields <= fields.keys():
-                changes["web_access"] = web_access_from_form(fields)
             result = await call(request, "platform-update-settings", {"id": fields["id"], "changes": changes})
         except PermissionError:
             return HTMLResponse("서비스 관리 권한을 확인해 주세요.", status_code=403)

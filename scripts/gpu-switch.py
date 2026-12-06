@@ -2,12 +2,13 @@
 """Operate the configured GPU jobs on the local AI VM."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
 COMPOSE = (*DOCKER, "compose", "--file", str(ROOT / "compose.yaml"))
 LOCK_PATH = Path("/run/gnuvil-ai-gpu.lock")
+PLATFORM_STATE = Path(os.environ.get("PLATFORM_STATE_PATH", "/srv/ai-data/state/platform/platform.sqlite3"))
 GPU_FIELDS = "--query-gpu=name,compute_cap,driver_version,memory.used,memory.total"
 
 
@@ -230,29 +232,42 @@ def safe_stop(project, specs, policy, *, require_gpu_idle, min_idle_seconds=None
                    "GPU 프로세스가 남아 있거나 VRAM이 회수되지 않았습니다. 전환을 중단했습니다.")
 
 
-def control_registered_service(project, spec, policy, config, action, *, gpu_service, min_idle_seconds=None, guard=None):
-    """Targeted web stop/CPU start, using the same host lock and shutdown rules."""
+def stop_registered_service(project, spec, policy, *, gpu_service, min_idle_seconds=None, guard=None):
+    """Targeted safe stop (idle shutdown), using the same host lock and shutdown rules."""
     with gpu_lock():
         if guard is not None:
             guard()
-        running = active_containers(project, spec["targets"])
-        if action == "stop":
-            if running:
-                safe_stop(project, [spec], policy, require_gpu_idle=gpu_service, min_idle_seconds=min_idle_seconds)
-                return True
+        if not active_containers(project, spec["targets"]):
             return False
-        elif running:
-            if not all(container_ids(project, target, running=True) for target in spec["targets"]):
-                raise RuntimeError("서비스 일부만 실행 중입니다. 운영자가 확인해야 합니다.")
-            return False
-        else:
-            check_images(config, spec)
-            start_service(project, spec, policy)
-            return True
+        safe_stop(project, [spec], policy, require_gpu_idle=gpu_service, min_idle_seconds=min_idle_seconds)
+        return True
+
+
+def refuse_lease_conflict(*, starting):
+    """Keep maintenance commands from colliding with a member's GPU lease.
+
+    Runs while the shared GPU lock is held, so the scheduler cannot change a
+    lease between this check and the command. Unreadable state refuses.
+    """
+    if not os.path.lexists(PLATFORM_STATE):
+        return  # The platform has never recorded a lease on this host.
+    try:
+        with closing(sqlite3.connect(PLATFORM_STATE.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            rows = db.execute("""SELECT id, status FROM leases WHERE status IN
+                ('starting','ready','draining','stopping','blocked','recovery_required') ORDER BY id""").fetchall()
+    except (sqlite3.Error, ValueError) as error:
+        raise ControlRefused("GPU 사용권 상태를 확인할 수 없어 중단했습니다.") from error
+    for lease_id, status in rows:
+        if status not in {"blocked", "recovery_required"}:
+            raise ControlRefused(f"GPU 사용권 #{lease_id}이(가) 사용 중({status})입니다. 웹에서 반납하거나 만료를 기다리세요.")
+        # A stuck lease needs its containers stopped by hand before web recovery,
+        # so `off` stays available while starting anything new does not.
+        if starting:
+            raise ControlRefused(f"GPU 사용권 #{lease_id}이(가) 복구 대기 중입니다. `off`로 서비스를 정지한 뒤 웹에서 복구를 확인하세요.")
 
 
 def transition(project, service, policy, config, *, confirm_stop=False, safe=False, confirm_switch=False, guard=None):
-    """One lock and lifecycle implementation for both the CLI and web controller."""
+    """Maintenance switch under the shared GPU lock. Members use the lease scheduler instead."""
     with gpu_lock():
         if guard is not None:
             guard()
@@ -331,7 +346,8 @@ def main():
         run((*COMPOSE, "build", args.service), capture=False, timeout=None)
         return
 
-    transition(project, args.service, policy, config, confirm_stop=args.confirm_stop)
+    transition(project, args.service, policy, config, confirm_stop=args.confirm_stop,
+               guard=lambda: refuse_lease_conflict(starting=bool(args.service)))
     if not args.service:
         print("All managed GPU services are stopped and the GPU is idle.")
 

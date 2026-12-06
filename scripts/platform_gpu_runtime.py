@@ -16,20 +16,18 @@ import yaml
 
 from member_gpu_lifecycle import LIFECYCLE_PORT
 
-from platform_compose import preview_cpu_job, preview_cpu_web
-from platform_cpu_jobs import CONTAINER_ID
-from platform_cpu_runtime import CpuDockerRuntime, RuntimeRefused, LABEL as CPU_LABEL
+from platform_compose import sandbox_compose
 from platform_image import assess_image
 from platform_member_storage import MemberStorage
+from platform_sandbox import CONTAINER_ID, RuntimeRefused, SandboxRuntime, private_network
 from platform_state import role, timestamp, utcnow, validate_spec
-from platform_web_runtime import private_network
 from service_runtime import hold_drain_services, probe
 
 GPU_LABEL = 'org.gnuvil.gpu.lease'
 GPU_UUID = re.compile(r'GPU-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}\Z')
 
 
-class GpuDockerRuntime(CpuDockerRuntime):
+class GpuDockerRuntime(SandboxRuntime):
     requires_persisted_proof = True
 
     def __init__(self, policy, membership, store, gpu, gpu_policy, *, web_services=(), storage=None, **kwargs):
@@ -106,13 +104,10 @@ class GpuDockerRuntime(CpuDockerRuntime):
         return (self.gpu.gpu_idle(self.gpu_policy['idle_memory_mib']) is True
                 and not self._running_gpu_containers())
 
-    def _preview(self, spec, image):
-        cpu_spec = {**spec, "gpu": False}
-        if spec["mode"] == "job":
-            return preview_cpu_job(cpu_spec, self.policy, image)
-        if spec["id"] not in self.web_services or spec["port"] == LIFECYCLE_PORT:
+    def _sandbox(self, spec, image):
+        if spec["mode"] == "service" and (spec["id"] not in self.web_services or spec["port"] == LIFECYCLE_PORT):
             raise RuntimeRefused("GPU web service has no approved lifecycle adapter")
-        return preview_cpu_web(cpu_spec, self.policy, image)
+        return sandbox_compose(spec, self.policy, image)
 
     def _storage_source(self, spec):
         return self.storage.source(spec["id"]) if self.storage else None
@@ -126,8 +121,7 @@ class GpuDockerRuntime(CpuDockerRuntime):
         assessment = assess_image(spec, self.policy, image)
         if assessment['declared_volume_count']:
             return False
-        # Reuse the CPU sandbox validation with the GPU flag removed; no job is run.
-        self._preview(spec, image)
+        self._sandbox(spec, image)  # Refuses unsupported specs before anything is created.
         self._storage_source(spec)
         flags = [line.split(':', 1)[1].split() for line in self.cpuinfo.read_text().splitlines()
                  if ':' in line and line.split(':', 1)[0].strip() == 'flags']
@@ -158,17 +152,16 @@ class GpuDockerRuntime(CpuDockerRuntime):
         if (device.get('Driver') != 'nvidia' or device.get('Count') != 0 or device.get('DeviceIDs') != [gpu_uuid]
                 or device.get('Capabilities') != [['gpu']] or device.get('Options') not in ({}, None)):
             raise RuntimeRefused('GPU device request mismatch')
-        # The CPU sandbox already checks non-root, seccomp, mounts, network,
-        # resource limits and image ID. Only its CPU label/device prohibition
-        # is adapted here after verifying the real GPU-specific values above.
+        # The shared sandbox check covers non-root, seccomp, mounts, network,
+        # resource limits and image ID. The one expected GPU request was
+        # verified above and is removed before applying its device prohibition.
         normalized = deepcopy(obj)
-        normalized['Config']['Labels'][CPU_LABEL] = str(lease['id'])
         normalized['HostConfig']['DeviceRequests'] = None
         if lease['spec']['mode'] == 'service':
             private_network(self.command, obj, project)
             normalized['HostConfig']['NetworkMode'] = 'none'
         MemberStorage.isolate_for_validation(normalized, source)
-        super()._validate_created(normalized, lease, image_id)
+        super()._validate_created(normalized, lease, image_id, GPU_LABEL)
 
     def start(self, lease):
         if not self.preflight(lease) or self.gpu_idle() is not True:
@@ -177,13 +170,11 @@ class GpuDockerRuntime(CpuDockerRuntime):
         uuid = self._uuid()
         image = self.inspector(spec['image'])
         assessment = assess_image(spec, self.policy, image)
-        preview = self._preview(spec, image)
+        compose = self._sandbox(spec, image)
         project = 'gnuvil-gpu-lease-' + str(lease_id)
         for label in ('com.docker.compose.project=' + project, GPU_LABEL + '=' + str(lease_id)):
             existing = self.command(('ps', '--all', '--quiet', '--no-trunc', '--filter', 'label=' + label), timeout=3).splitlines()
             if existing: raise RuntimeRefused('lease container already exists')
-        compose = yaml.safe_load(preview['compose'])
-        compose.pop('x-gnuvil-preview-only', None)
         compose['name'] = project
         definition = compose['services'][spec['id']]
         definition.update(image=assessment['image_id'], runtime='runc', labels={GPU_LABEL: str(lease_id)})

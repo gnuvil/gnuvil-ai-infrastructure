@@ -36,3 +36,11 @@ class PreflightTests(TestCase):
             checks.run("next", lambda: True)
         self.assertEqual(report.getvalue().splitlines(), ["FAIL: storage", "PASS: next"])
         self.assertEqual(checks.failed, 1)
+
+    def test_running_container_from_removed_cpu_features_fails_the_check(self):
+        with patch.object(preflight, "output", return_value="") as result:
+            self.assertTrue(preflight.no_removed_cpu_workloads())
+            labels = [call.args[-1] for call in result.call_args_list]
+            self.assertEqual(labels, ["label=org.gnuvil.cpu.run", "label=org.gnuvil.member-web"])
+            result.return_value = "a" * 64 + "\n"
+            self.assertFalse(preflight.no_removed_cpu_workloads())

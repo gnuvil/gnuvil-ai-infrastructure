@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import stat
 
-from platform_cpu_runtime import docker_command
+from platform_sandbox import docker_command
 from platform_image import assess_image, inspect_local
 from platform_state import LOCAL_IMAGE, role, timestamp, utcnow, validate_spec
 
@@ -34,7 +34,8 @@ class ImageDownloads:
                 raise PermissionError('이미지를 요청할 권한이 없습니다.')
             spec = validate_spec(json.loads(row['spec']), self.store.policy)
             if (row['deleted_at'] is not None or row['status'] != 'approved' or row['revision_status'] != 'approved'
-                    or row['current_revision'] != revision_id or spec != json.loads(row['current_spec']) or LOCAL_IMAGE.fullmatch(spec['image'])):
+                    or row['current_revision'] != revision_id or spec != json.loads(row['current_spec'])
+                    or not spec['gpu'] or LOCAL_IMAGE.fullmatch(spec['image'])):
                 raise ValueError('현재 승인된 Registry 이미지만 다운로드할 수 있습니다.')
             if db.execute("SELECT 1 FROM image_downloads WHERE revision_id=? AND status IN ('queued','downloading','recovery_required')", (revision_id,)).fetchone():
                 raise ValueError('이미 요청한 이미지입니다.')
@@ -120,7 +121,7 @@ class ImageDownloadWorker:
             try:
                 if self.membership.is_current_member(row['owner_uid']) is not True: raise ValueError('membership')
                 spec = validate_spec(json.loads(row['spec']), self.store.policy)
-                if LOCAL_IMAGE.fullmatch(spec['image']): raise ValueError('local image')
+                if not spec['gpu'] or LOCAL_IMAGE.fullmatch(spec['image']): raise ValueError('unsupported image')
                 info = json.loads(self.command(('info', '--format={{json .}}'), timeout=3))
                 root = info.get('DockerRootDir')
                 if not isinstance(root, str) or not root.startswith('/') or '\x00' in root: raise ValueError('storage')

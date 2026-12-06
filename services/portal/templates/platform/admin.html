@@ -1,0 +1,50 @@
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert, badge, empty %}
+{% set pending = services|selectattr('status', 'equalto', 'pending')|list|length %}
+<div data-tabs="admin">
+  <div class="tabs" role="tablist" aria-label="관리 영역">
+    <button type="button" class="tab" role="tab" data-tab="review" id="tab-review" aria-controls="panel-review" aria-selected="true">{{ icon('shield', 'icon-sm') }}등록 검토{% if pending %}<span class="badge badge-warning">{{ pending }}</span>{% endif %}</button>
+    <button type="button" class="tab" role="tab" data-tab="platform" id="tab-platform" aria-controls="panel-platform" aria-selected="false">{{ icon('server', 'icon-sm') }}실행기·정책</button>
+    <button type="button" class="tab" role="tab" data-tab="downloads" id="tab-downloads" aria-controls="panel-downloads" aria-selected="false">{{ icon('download', 'icon-sm') }}이미지 다운로드</button>
+    <button type="button" class="tab" role="tab" data-tab="deletions" id="tab-deletions" aria-controls="panel-deletions" aria-selected="false">{{ icon('trash', 'icon-sm') }}삭제 이력</button>
+  </div>
+
+  <section class="card card-body" role="tabpanel" id="panel-review" aria-labelledby="tab-review">
+    <div class="card-header"><h2 class="card-title">{{ icon('package') }}등록 요청</h2></div>
+    {% if truncated %}{% call alert('warning') %}표시할 수 있는 요청 수를 초과해 일부만 보여 줍니다. 운영자에게 문의하세요.{% endcall %}{% endif %}
+    {% if services %}
+      <div class="list">{% for service in services|selectattr('status', 'equalto', 'pending')|list + services|rejectattr('status', 'equalto', 'pending')|list %}{% include 'platform/service_item.html' %}{% endfor %}</div>
+    {% else %}{{ empty('package', '아직 등록 요청이 없습니다.') }}{% endif %}
+  </section>
+
+  <section class="card card-body" role="tabpanel" id="panel-platform" aria-labelledby="tab-platform" hidden>
+    <div class="card-header"><div><h2 class="card-title">{{ icon('server') }}실행기와 자원 정책</h2><p class="card-desc">Controller에 적용된 값입니다. 현재 호스트 사용량은 <a href="/">대시보드</a>에서 확인할 수 있습니다.</p></div></div>
+    {% if resource_policy %}
+    {% set limits = resource_policy.resources %}
+    {% set gpu = resource_policy.gpu_jobs %}
+    {% set leases = resource_policy.leases %}
+    <dl class="dl">
+      <div><dt>GPU 실행기</dt><dd>{{ badge('사용 가능', 'success') if gpu_available else (badge('사용 불가', 'danger') if gpu.enabled else badge('정책에서 비활성화', 'warning')) }} <a class="link" href="/platform/queue">GPU 작업 큐 · 복구</a></dd></div>
+      <div><dt>Discord 연동</dt><dd>{% if discord and discord.ok %}{{ badge('설정됨', 'success') if discord.configured else badge('설정 안 됨', 'neutral') }}{% else %}{{ badge('확인 불가', 'warning') }}{% endif %}</dd></div>
+      <div><dt>GPU 사용권</dt><dd>기본 {{ leases.default_minutes|minutes }} · 회당 {{ leases.extension_minutes|minutes }}씩 최대 {{ leases.max_extensions }}회 연장 · 회원당 대기 {{ leases.max_queued_per_member }}개</dd></div>
+      <div><dt>작업별 CPU</dt><dd>기본 {{ limits.default_cpus }}개 · 상한 {{ limits.max_cpus }}개</dd></div>
+      <div><dt>작업별 RAM</dt><dd>기본 {{ limits.default_memory_mib|mib }} · 상한 {{ limits.max_memory_mib|mib }}</dd></div>
+      <div><dt>작업별 프로세스</dt><dd>기본 {{ limits.default_pids }}개 · 상한 {{ limits.max_pids }}개</dd></div>
+      <div><dt>최소 여유 공간</dt><dd>GPU 작업 시작 시 RAM {{ gpu.min_free_memory_mib|mib }} · 디스크 {{ gpu.min_free_disk_mib|mib }}</dd></div>
+    </dl>
+    {% else %}{{ empty('server', '실행 정책을 불러올 수 없습니다.') }}{% endif %}
+    <p class="hint">서비스별 영구 저장소는 등록 검토의 각 서비스에서 확인합니다.</p>
+  </section>
+
+  <section class="card card-body" role="tabpanel" id="panel-downloads" aria-labelledby="tab-downloads" hidden>
+    <div class="card-header"><h2 class="card-title">{{ icon('download') }}이미지 다운로드 이력</h2></div>
+    {% include 'platform/downloads.html' %}
+  </section>
+
+  <section class="card card-body" role="tabpanel" id="panel-deletions" aria-labelledby="tab-deletions" hidden>
+    <div class="card-header"><div><h2 class="card-title">{{ icon('trash') }}서비스 삭제 처리 이력</h2><p class="card-desc">최근 40개 요청입니다. 데이터와 컨테이너 삭제 이력이 아닙니다.</p></div></div>
+    {% if deletion_history %}
+    <div class="list">{% for event in deletion_history %}<article class="item-body"><div class="item-head"><strong>{{ event.service_id }}</strong>{{ badge({'pending':'검토 중','approved':'승인됨','rejected':'거부됨','cancelled':'취소됨'}[event.status]) }}</div><p class="small break">요청자 {{ event.requested_by }} · 사유 {{ event.reason or '미입력' }}</p><p class="muted small">요청 <time datetime="{{ event.requested_at }}" data-local-time>{{ event.requested_at }}</time>{% if event.decided_at %} · 처리 {{ event.decided_by }} <time datetime="{{ event.decided_at }}" data-local-time>{{ event.decided_at }}</time>{% endif %}</p></article>{% endfor %}</div>
+    {% else %}{{ empty('trash', '삭제 처리 이력이 없습니다.') }}{% endif %}
+  </section>
+</div>

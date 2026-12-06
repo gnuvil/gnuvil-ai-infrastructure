@@ -27,7 +27,10 @@ class Principal:
 
 def validate_policy(policy):
     """Reject malformed policy before it can weaken validation or queue limits."""
-    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview", "cpu_jobs", "gpu_jobs"}:
+    if isinstance(policy, dict):
+        # An operator's checkout may still carry the retired CPU job section.
+        policy = {key: value for key, value in policy.items() if key != "cpu_jobs"}
+    if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview", "gpu_jobs"}:
         raise ValueError("잘못된 플랫폼 정책입니다.")
     roles, images, resources, leases = (policy[key] for key in ("roles", "images", "resources", "leases"))
     if (not isinstance(roles, dict) or set(roles) != {"member_group", "admin_group"}
@@ -55,19 +58,6 @@ def validate_policy(policy):
     bounded_int(execution["tmpfs_mib"], 1, 1024, "tmpfs_mib")
     bounded_int(execution["log_max_mib"], 1, 100, "log_max_mib")
     bounded_int(execution["log_max_files"], 1, 10, "log_max_files")
-    cpu_jobs = policy["cpu_jobs"]
-    if not isinstance(cpu_jobs, dict) or set(cpu_jobs) != {"enabled", "min_free_memory_mib", "min_free_disk_mib", "max_retained_containers", "poll_seconds", "max_active", "max_total_memory_mib", "max_queued_per_member", "max_runtime_seconds"}:
-        raise ValueError("잘못된 CPU 작업 정책입니다.")
-    if type(cpu_jobs["enabled"]) is not bool:
-        raise ValueError("CPU 실행 활성화 설정은 불리언이어야 합니다.")
-    bounded_int(cpu_jobs["min_free_memory_mib"], 1024, 1048576, "min_free_memory_mib")
-    bounded_int(cpu_jobs["min_free_disk_mib"], 1024, 1048576, "min_free_disk_mib")
-    bounded_int(cpu_jobs["max_retained_containers"], 1, 1000, "max_retained_containers")
-    bounded_int(cpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
-    bounded_int(cpu_jobs["max_active"], 1, 8, "max_active")
-    bounded_int(cpu_jobs["max_total_memory_mib"], 64, 1048576, "max_total_memory_mib")
-    bounded_int(cpu_jobs["max_queued_per_member"], 1, 100, "max_queued_per_member")
-    bounded_int(cpu_jobs["max_runtime_seconds"], 60, 604800, "max_runtime_seconds")
     gpu_jobs = policy["gpu_jobs"]
     gpu_fields = {"enabled", "min_free_memory_mib", "min_free_disk_mib", "max_retained_containers", "poll_seconds"}
     if (not isinstance(gpu_jobs, dict) or set(gpu_jobs) not in (gpu_fields, gpu_fields | {"drain_warning_seconds"})
@@ -79,7 +69,8 @@ def validate_policy(policy):
     bounded_int(gpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
     warning = bounded_int(gpu_jobs.get("drain_warning_seconds", 900), 30, 86400, "drain_warning_seconds")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
-    if not isinstance(leases, dict) or set(leases) != fields:
+    if (not isinstance(leases, dict) or set(leases) not in (fields, fields | {"extend_while_others_wait"})
+            or type(leases.get("extend_while_others_wait", False)) is not bool):
         raise ValueError("잘못된 사용권 정책입니다.")
     durations = leases["durations_minutes"]
     if (not isinstance(durations, list) or not durations
@@ -92,6 +83,7 @@ def validate_policy(policy):
     bounded_int(leases["max_queued_per_member"], 1, 100, "max_queued_per_member")
     normalized = deepcopy(policy)
     normalized["gpu_jobs"]["drain_warning_seconds"] = warning
+    normalized["leases"].setdefault("extend_while_others_wait", False)
     return normalized
 
 
@@ -115,38 +107,9 @@ def bounded_int(value, lower, upper, name):
     return value
 
 
-def validate_web_access(access):
-    if not isinstance(access, dict) or set(access) != {"scope", "entries"}:
-        raise ValueError("웹 서비스 접근 범위를 확인하세요.")
-    scope, entries = access["scope"], access["entries"]
-    if not isinstance(scope, str) or scope not in {"members", "admins", "owner", "groups", "users"}:
-        raise ValueError("웹 서비스 접근 범위를 확인하세요.")
-    if not isinstance(entries, list) or len(entries) > 12:
-        raise ValueError("웹 서비스 접근 목록을 확인하세요.")
-    if bool(entries) != (scope in {"groups", "users"}):
-        raise ValueError("지정 그룹 또는 사용자의 접근 목록을 확인하세요.")
-    for value in entries:
-        if (not isinstance(value, str) or not 1 <= len(value) <= 128 or value != value.strip()
-                or "|" in value or any(ord(char) < 32 or ord(char) == 127 for char in value)
-                or (scope == "users" and not re.fullmatch(r"[A-Za-z0-9._:@-]+", value))):
-            raise ValueError("Authentik 그룹 이름 또는 사용자 UID를 확인하세요.")
-    return {"scope": scope, "entries": sorted(set(entries))}
-
-
-def can_access_cpu_web(principal, policy, spec, owner_uid):
-    actor = role(principal, policy)
-    if actor == "admin":
-        return True
-    access = spec.get("web_access", {"scope": "members", "entries": []})
-    scope, entries = access["scope"], access["entries"]
-    return (scope == "members" or (scope in {"owner", "users"} and principal.uid == owner_uid)
-            or (scope == "groups" and not principal.groups.isdisjoint(entries))
-            or (scope == "users" and principal.uid in entries))
-
-
 def validate_spec(raw, policy):
     """Normalize an allowlisted registration request with server-side defaults."""
-    allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids", "environment", "web_access"}
+    allowed = {"id", "name", "description", "image", "mode", "gpu", "port", "cpus", "memory_mib", "pids", "environment"}
     if not isinstance(raw, dict) or set(raw) - allowed:
         raise ValueError("지원하지 않는 서비스 설정입니다.")
     sid = raw.get("id")
@@ -186,15 +149,15 @@ def validate_spec(raw, policy):
         if (not isinstance(key, str) or not ENV_NAME.fullmatch(key) or not isinstance(value, str)
                 or len(value) > 1024 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
             raise ValueError("환경변수의 이름 또는 값을 확인하세요.")
-    spec = {"id": sid, "name": name.strip(), "description": description, "image": image,
+    return {"id": sid, "name": name.strip(), "description": description, "image": image,
             "mode": mode, "gpu": raw["gpu"], "port": port, "cpus": cpus,
             "memory_mib": memory, "pids": pids, "environment": env}
-    if "web_access" in raw:
-        if mode != "service" or raw["gpu"]:
-            raise ValueError("접근 범위 설정은 CPU 웹 서비스에만 적용됩니다.")
-        access = validate_web_access(raw["web_access"])
-        if access["scope"] != "members":
-            spec["web_access"] = access
+
+
+def require_gpu(spec):
+    """The platform shares one GPU; CPU-only registrations are no longer accepted."""
+    if spec.get("gpu") is not True:
+        raise ValueError("GPU를 사용하는 서비스만 등록·변경·승인할 수 있습니다.")
     return spec
 
 
@@ -216,6 +179,11 @@ def gpu_drain_overdue(lease, warning_seconds, now):
     return now >= threshold
 
 
+def others_waiting(db, owner_uid):
+    """One GPU, one FIFO line: an extension would push back everyone queued."""
+    return db.execute("SELECT 1 FROM leases WHERE status='queued' AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
+
+
 def extend_ready_lease(db, row, policy, expected_extensions, now):
     if type(expected_extensions) is not int or expected_extensions < 0:
         raise ValueError("사용권의 현재 연장 횟수를 확인하세요.")
@@ -228,6 +196,8 @@ def extend_ready_lease(db, row, policy, expected_extensions, now):
     expires = datetime.fromisoformat(row["expires_at"])
     if expires <= now:
         raise ValueError("이미 만료된 사용권입니다.")
+    if not policy["leases"]["extend_while_others_wait"] and others_waiting(db, row["owner_uid"]):
+        raise ValueError("다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요.")
     new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
     db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))
     db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
@@ -251,7 +221,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22):
+            if version not in range(24):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -526,6 +496,13 @@ class Store:
                         WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1;
                     END""")
                 db.execute("PRAGMA user_version=22")
+                version = 22
+            if version == 22:
+                # Display only: members coordinate by name, never by account ID.
+                db.execute("""CREATE TABLE IF NOT EXISTS lease_owner_names (
+                    lease_id INTEGER PRIMARY KEY REFERENCES leases(id), name TEXT NOT NULL
+                )""")
+                db.execute("PRAGMA user_version=23")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -537,19 +514,19 @@ class Store:
     def notification_preferences(self, principal):
         role(principal, self.policy)
         with closing(self.connect()) as db:
-            row = db.execute("SELECT job_events, lease_events, service_events FROM notification_preferences WHERE owner_uid=?", (principal.uid,)).fetchone()
-        return {key: bool(row[key]) if row else False for key in ("job_events", "lease_events", "service_events")}
+            row = db.execute("SELECT lease_events, service_events FROM notification_preferences WHERE owner_uid=?", (principal.uid,)).fetchone()
+        return {key: bool(row[key]) if row else False for key in ("lease_events", "service_events")}
 
     def set_notification_preferences(self, principal, values):
         role(principal, self.policy)
-        keys = {"job_events", "lease_events", "service_events"}
+        keys = {"lease_events", "service_events"}
         if not isinstance(values, dict) or set(values) != keys or any(type(values[key]) is not bool for key in keys):
             raise ValueError("알림 설정을 확인하세요.")
         with self.transaction() as db:
             db.execute("""INSERT INTO notification_preferences(owner_uid, job_events, lease_events, service_events, updated_at)
-                          VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_uid) DO UPDATE SET job_events=excluded.job_events,
-                          lease_events=excluded.lease_events, service_events=excluded.service_events, updated_at=excluded.updated_at""",
-                       (principal.uid, int(values["job_events"]), int(values["lease_events"]), int(values["service_events"]), timestamp(utcnow())))
+                          VALUES (?, 0, ?, ?, ?) ON CONFLICT(owner_uid) DO UPDATE SET lease_events=excluded.lease_events,
+                          service_events=excluded.service_events, updated_at=excluded.updated_at""",
+                       (principal.uid, int(values["lease_events"]), int(values["service_events"]), timestamp(utcnow())))
 
     @contextmanager
     def transaction(self):
@@ -574,7 +551,7 @@ class Store:
 
     def register(self, principal, raw):
         role(principal, self.policy)
-        spec = validate_spec(raw, self.policy)
+        spec = require_gpu(validate_spec(raw, self.policy))
         with self.transaction() as db:
             created = timestamp(utcnow())
             encoded = json.dumps(spec, ensure_ascii=False, sort_keys=True)
@@ -594,7 +571,7 @@ class Store:
                 row = db.execute("SELECT spec FROM services WHERE id=? AND status='pending' AND deleted_at IS NULL", (service_id,)).fetchone()
                 if not row:
                     raise ValueError("승인 대기 중인 서비스가 아닙니다.")
-                spec = validate_spec(json.loads(row["spec"]), self.policy)
+                spec = require_gpu(validate_spec(json.loads(row["spec"]), self.policy))
                 if spec["id"] != service_id:
                     raise ValueError("서비스 명세가 일치하지 않습니다.")
             updated = db.execute("UPDATE services SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending' AND deleted_at IS NULL",
@@ -613,7 +590,7 @@ class Store:
 
     def request_spec_update(self, principal, service_id, changes):
         actor_role = role(principal, self.policy)
-        allowed = {"name", "description", "image", "cpus", "memory_mib", "pids", "environment", "web_access"}
+        allowed = {"name", "description", "image", "cpus", "memory_mib", "pids", "environment"}
         if not isinstance(changes, dict) or not changes or set(changes) - allowed:
             raise ValueError("변경할 수 없는 설정입니다.")
         with self.transaction() as db:
@@ -622,7 +599,7 @@ class Store:
                 raise PermissionError("서비스를 관리할 권한이 없습니다.")
             if service["deleted_at"] is not None or service["status"] != "approved":
                 raise ValueError("승인된 서비스만 이미지를 변경할 수 있습니다.")
-            old = json.loads(service["spec"])
+            old = require_gpu(json.loads(service["spec"]))
             spec = validate_spec({**old, **changes}, self.policy)
             if spec == old:
                 raise ValueError("현재 승인된 설정과 같습니다.")
@@ -644,30 +621,13 @@ class Store:
             if not row or row["status"] != "pending" or row["service_status"] != "approved" or row["service_deleted_at"] is not None:
                 raise ValueError("검토 대기 중인 이미지 변경이 아닙니다.")
             if approved:
-                spec = validate_spec(json.loads(row["spec"]), self.policy)
+                spec = require_gpu(validate_spec(json.loads(row["spec"]), self.policy))
                 if spec["id"] != row["service_id"]:
                     raise ValueError("서비스 명세가 일치하지 않습니다.")
                 db.execute("UPDATE services SET spec=? WHERE id=?", (json.dumps(spec, ensure_ascii=False, sort_keys=True), row["service_id"]))
             db.execute("UPDATE service_revisions SET status=?, decided_at=?, decided_by=? WHERE id=? AND status='pending'",
                        ("approved" if approved else "rejected", timestamp(utcnow()), principal.uid, revision_id))
             self._queue_service_notice(db, row["service_id"], revision_id, "revision_approved" if approved else "revision_rejected")
-
-    def attest_cpu_compatibility(self, principal, revision_id, evidence):
-        if role(principal, self.policy) != "admin":
-            raise PermissionError("관리자만 호환성 검증을 기록할 수 있습니다.")
-        if (type(revision_id) is not int or revision_id < 1 or not isinstance(evidence, str)
-                or not 10 <= len(evidence.strip()) <= 500 or any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
-            raise ValueError("호환성 확인 근거를 10~500자로 입력하세요.")
-        with self.transaction() as db:
-            row = db.execute("""SELECT r.spec, r.status, s.spec AS current_spec, s.status AS service_status, s.deleted_at AS service_deleted_at
-                                FROM service_revisions r JOIN services s ON s.id=r.service_id WHERE r.id=?""", (revision_id,)).fetchone()
-            if not row or row["status"] != "approved" or row["service_status"] != "approved" or row["service_deleted_at"] is not None:
-                raise ValueError("승인된 현재 버전이 아닙니다.")
-            spec = validate_spec(json.loads(row["spec"]), self.policy)
-            if spec != json.loads(row["current_spec"]) or spec["gpu"]:
-                raise ValueError("현재 승인된 CPU 서비스만 검증할 수 있습니다.")
-            db.execute("UPDATE service_revisions SET cpu_verified_by=?, cpu_verified_at=?, cpu_verified_note=? WHERE id=?",
-                       (principal.uid, timestamp(utcnow()), evidence.strip(), revision_id))
 
     def attest_gpu_compatibility(self, principal, revision_id, cpu_evidence, gpu_evidence):
         """Record manual CPU and V100 checks for the currently approved revision."""
@@ -725,7 +685,7 @@ class Store:
             db.execute("UPDATE service_deletion_requests SET status='cancelled', decided_by=?, decided_at=? WHERE id=?",
                        (principal.uid, timestamp(utcnow()), request_id))
 
-    def decide_service_deletion(self, principal, request_id, approved, *, verify_web_stopped=None):
+    def decide_service_deletion(self, principal, request_id, approved, *, verify_legacy_stopped=None):
         if role(principal, self.policy) != "admin":
             raise PermissionError("관리자 승인이 필요합니다.")
         if type(request_id) is not int or request_id < 1 or type(approved) is not bool:
@@ -738,31 +698,28 @@ class Store:
             now = timestamp(utcnow())
             if approved:
                 service_id = row["service_id"]
-                cpu_active = db.execute("""SELECT 1 FROM cpu_runs WHERE service_id=?
-                    AND status IN ('queued','blocked','starting','running','recovery_required') LIMIT 1""", (service_id,)).fetchone()
                 gpu_active = db.execute("""SELECT 1 FROM leases WHERE service_id=?
                     AND status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required') LIMIT 1""", (service_id,)).fetchone()
-                if cpu_active or gpu_active:
+                if gpu_active:
                     raise DeletionBlocked("대기·실행·복구 중인 작업이나 사용권이 있어 삭제할 수 없습니다. 먼저 안전하게 처리해 주세요.")
                 downloading = db.execute("""SELECT 1 FROM image_downloads i JOIN service_revisions r ON r.id=i.revision_id
                     WHERE r.service_id=? AND i.status IN ('downloading','recovery_required') LIMIT 1""", (service_id,)).fetchone()
                 if downloading:
                     raise DeletionBlocked("이미지 다운로드가 진행 중이거나 복구 대기 중입니다.")
-                spec = json.loads(row["spec"])
-                if spec["mode"] == "service" and not spec["gpu"]:
-                    web_pending = db.execute("""SELECT 1 FROM member_web_operations WHERE service_id=? AND status='pending' LIMIT 1""",
-                                             (service_id,)).fetchone()
-                    if web_pending:
-                        raise DeletionBlocked("웹 서비스 제어 요청이 처리 중입니다.")
-                    if verify_web_stopped is not None:
+                if not json.loads(row["spec"])["gpu"]:
+                    # Nothing can start these any more, but a container from before
+                    # the CPU features were removed may still be running.
+                    runs = [item[0] for item in db.execute("""SELECT id FROM cpu_runs WHERE service_id=?
+                        AND status IN ('starting','running','blocked','recovery_required') ORDER BY id""", (service_id,))]
+                    used_web = db.execute("SELECT 1 FROM member_web_operations WHERE service_id=? LIMIT 1",
+                                          (service_id,)).fetchone()
+                    if runs or used_web:
                         try:
-                            stopped = verify_web_stopped(service_id)
+                            stopped = verify_legacy_stopped is not None and verify_legacy_stopped(service_id, runs)
                         except Exception as exc:
-                            raise DeletionBlocked("웹 서비스 컨테이너의 종료 상태를 확인할 수 없습니다.") from exc
+                            raise DeletionBlocked("이전 CPU 컨테이너의 종료 상태를 확인할 수 없습니다.") from exc
                         if stopped is not True:
-                            raise DeletionBlocked("웹 서비스 컨테이너가 종료된 뒤 삭제 요청을 승인해 주세요.")
-                    elif db.execute("""SELECT 1 FROM member_web_operations WHERE service_id=? LIMIT 1""", (service_id,)).fetchone():
-                        raise DeletionBlocked("웹 서비스 컨테이너의 종료 상태를 확인할 수 없습니다.")
+                            raise DeletionBlocked("이전 CPU 컨테이너가 종료된 것을 확인한 뒤 삭제를 승인해 주세요.")
                 db.execute("""UPDATE image_downloads SET status='failed', reason='service archived', finished_at=?
                     WHERE status='queued' AND revision_id IN (SELECT id FROM service_revisions WHERE service_id=?)""",
                     (now, service_id))
@@ -810,6 +767,15 @@ class Store:
             db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
                        (cursor.lastrowid, revision["id"], revision["spec"]))
             return cursor.lastrowid
+
+    def record_lease_owner_name(self, principal, lease_id, name):
+        """Remember how to show the requester to other members. Never used for authorization."""
+        if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 48
+                or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)):
+            return
+        with self.transaction() as db:
+            db.execute("""INSERT OR IGNORE INTO lease_owner_names(lease_id, name)
+                SELECT id, ? FROM leases WHERE id=? AND owner_uid=?""", (name.strip(), lease_id, principal.uid))
 
     def cancel(self, principal, lease_id):
         actor_role = role(principal, self.policy)

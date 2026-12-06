@@ -27,9 +27,11 @@ class GpuQueue:
                         WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at,
                        coalesce(b.work_status,w.work_status) AS work_status, coalesce(b.checked_at,w.checked_at) AS checked_at,
                        coalesce(b.exit_code,w.exit_code) AS exit_code, b.name AS builtin_name, (b.lease_id IS NOT NULL) AS builtin,
+                       b.service AS builtin_key, n.name AS holder_name,
                        (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
                        FROM leases l LEFT JOIN services s ON s.id=l.service_id LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
                        LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
+                       LEFT JOIN lease_owner_names n ON n.lease_id=l.id
                        WHERE l.status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')
                        ORDER BY CASE WHEN l.status='queued' THEN 1 ELSE 0 END, l.id LIMIT 102""").fetchall()
         active, waiting = None, []
@@ -42,7 +44,8 @@ class GpuQueue:
                     'created_at': row['created_at'], 'started_at': row['started_at'],
                     'expires_at': row['expires_at'], 'extensions': row['extensions'],
                     'can_manage': can_manage, 'own': own, 'has_workload': bool(row['has_workload']),
-                    'work_status': row['work_status'], 'work_checked_at': row['checked_at'], 'builtin': bool(row['builtin'])}
+                    'work_status': row['work_status'], 'work_checked_at': row['checked_at'], 'builtin': bool(row['builtin']),
+                    'builtin_key': row['builtin_key'], 'holder_name': row['holder_name']}
             if can_manage: item['reason'] = row['reason']
             if can_manage: item['exit_code'] = row['exit_code']
             if actor == "admin":
@@ -61,11 +64,26 @@ class GpuQueue:
             item["estimated_start_at"] = timestamp(estimate) if estimate else None
             if estimate:
                 estimate += timedelta(minutes=item["requested_minutes"])
+        if active:
+            leases = self.store.policy['leases']
+            active_owner = next(row['owner_uid'] for row in rows if row['id'] == active['id'])
+            block = None
+            if active['extensions'] >= leases['max_extensions']:
+                block = 'limit'
+            elif not leases['extend_while_others_wait'] and any(
+                    row['status'] == 'queued' and row['owner_uid'] != active_owner for row in rows):
+                block = 'waiting'
+            active['extend_block'] = block
         return {'available': self.available, 'builtins': self.builtins, 'web_services': self.web_services, 'active': active, 'waiting': waiting,
                 'truncated': len(rows) > 101, 'max_extensions': self.store.policy['leases']['max_extensions'],
                 'extension_minutes': self.store.policy['leases']['extension_minutes']}
 
-    def request(self, principal, service_id, minutes):
+    def request(self, principal, service_id, minutes, *, name=None):
+        lease_id = self._enqueue(principal, service_id, minutes)
+        self.store.record_lease_owner_name(principal, lease_id, name)
+        return lease_id
+
+    def _enqueue(self, principal, service_id, minutes):
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
         try:
@@ -120,13 +138,14 @@ class GpuQueue:
 
         query = """SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
                           l.ended_at, l.reason, CASE WHEN r.lease_id IS NULL THEN coalesce(b.exit_code,w.exit_code) END AS exit_code,
-                          coalesce(b.name,l.service_id) AS service_name,
+                          coalesce(b.name,json_extract(s.spec,'$.name'),l.service_id) AS service_name,
                           CASE WHEN r.lease_id IS NULL THEN coalesce(b.work_status,w.work_status) END AS work_status,
                           ((w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AND c.lease_id IS NULL AND r.lease_id IS NULL) AS has_workload,
                           (w.lease_id IS NOT NULL AND l.status IN ('completed','failed') AND l.ended_at IS NOT NULL
                             AND c.finished_at IS NULL AND r.lease_id IS NULL) AS cleanup_allowed,
                           c.requested_at AS cleanup_requested_at, c.finished_at AS cleaned_at, r.recorded_at AS idle_recovered_at
                    FROM leases l LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
+                   LEFT JOIN services s ON s.id=l.service_id
                    LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
                    LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id
                    LEFT JOIN gpu_idle_recovery_events r ON r.lease_id=l.id"""
@@ -135,7 +154,7 @@ class GpuQueue:
             clauses.append("l.owner_uid=?")
             params.append(principal.uid)
         if service:
-            clauses.append("(instr(lower(l.service_id),lower(?))>0 OR instr(lower(b.name),lower(?))>0)")
+            clauses.append("(instr(lower(l.service_id),lower(?))>0 OR instr(lower(coalesce(b.name,json_extract(s.spec,'$.name'),'')),lower(?))>0)")
             params.extend((service, service))
         if status:
             clauses.append("l.status=?")
@@ -172,7 +191,7 @@ class GpuQueue:
 
     def cleanup(self, principal, lease_id, runtime):
         """Remove only an exited member workload and its empty private network."""
-        from platform_cpu_runtime import RuntimeRefused
+        from platform_sandbox import RuntimeRefused
         from service_runtime import ControlRefused
 
         if role(principal, self.store.policy) != "admin":
@@ -212,7 +231,7 @@ class GpuQueue:
 
     def recover_absent(self, principal, lease_id, runtime):
         """Close a failed lease only after Docker confirms absence and GPU idle."""
-        from platform_cpu_runtime import RuntimeRefused
+        from platform_sandbox import RuntimeRefused
         from service_runtime import ControlRefused
 
         if role(principal, self.store.policy) != "admin":
@@ -248,7 +267,7 @@ class GpuQueue:
 
     def recover(self, principal, lease_id, runtime):
         """Resolve a confirmed exited GPU job without signalling or deleting it."""
-        from platform_cpu_runtime import RuntimeRefused
+        from platform_sandbox import RuntimeRefused
         from service_runtime import ControlRefused
         if role(principal, self.store.policy) != 'admin':
             raise PermissionError('운영진 권한이 필요합니다.')

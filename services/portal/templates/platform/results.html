@@ -1,0 +1,23 @@
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert %}
+{% if gpu_logs %}
+<section class="card card-body" aria-labelledby="gpu-logs-title" data-reveal tabindex="-1">
+  <div class="card-header"><div><h2 id="gpu-logs-title" class="card-title">{{ icon('terminal') }}GPU 작업 #{{ gpu_logs.lease_id }} 로그</h2><p class="card-desc">최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p></div></div>
+  <pre class="code"><code>{{ gpu_logs.logs }}</code></pre>
+</section>
+{% endif %}
+{% if inspection %}
+<section class="card card-body" aria-labelledby="inspection-title" data-reveal tabindex="-1">
+  <div class="card-header"><h2 id="inspection-title" class="card-title">{{ icon('search') }}로컬 이미지 검사 결과</h2></div>
+  <p class="small">로컬 Docker가 보고한 이미지 ID 또는 저장소 다이제스트와 <code>linux/amd64</code>를 확인했습니다. 실제 코드 실행, 이미지 보안성이나 하드웨어 호환성은 확인하지 않았습니다.</p>
+  <dl class="dl">
+    <div><dt>이미지</dt><dd class="break">{{ inspection.inspection.image }}</dd></div>
+    <div><dt>이미지 ID</dt><dd class="break">{{ inspection.inspection.image_id }}</dd></div>
+    <div><dt>크기</dt><dd>{{ (inspection.inspection.size_bytes / 1048576)|round(1) }} MiB</dd></div>
+    <div><dt>노출 포트</dt><dd>{{ inspection.inspection.exposed_ports|join(', ') if inspection.inspection.exposed_ports else '선언 없음' }}</dd></div>
+    <div><dt>이미지 볼륨</dt><dd>{{ inspection.inspection.declared_volume_count }}개 선언</dd></div>
+    <div><dt>Health Check</dt><dd>{{ '선언됨' if inspection.inspection.image_healthcheck_declared else '선언 없음' }}</dd></div>
+  </dl>
+  {% call alert('warning') %}이 검사만으로 작업 실행이 승인되지는 않습니다.{% if inspection.plan.blockers %}<ul>{% for blocker in inspection.plan.blockers %}<li>· {{ blocker }}</li>{% endfor %}</ul>{% endif %}{% endcall %}
+</section>
+{% endif %}

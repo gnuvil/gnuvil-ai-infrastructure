@@ -54,14 +54,16 @@ class PlatformApiTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_notification_settings_are_private_and_strict(self):
-        settings = {"job_events": True, "lease_events": False, "service_events": True}
+        settings = {"lease_events": False, "service_events": True}
         self.assertTrue(self.call('platform-notification-update', settings)['ok'])
         self.assertEqual(self.call('platform-notification-settings', {})['preferences'], settings)
         self.assertFalse(any(self.call('platform-notification-settings', {}, uid='someone-else')['preferences'].values()))
         with self.assertRaises(ValueError):
             self.call('platform-notification-update', {**settings, 'owner_uid': 'someone-else'})
         with self.assertRaises(ValueError):
-            self.call('platform-notification-update', {**settings, 'job_events': 1})
+            self.call('platform-notification-update', {**settings, 'lease_events': 1})
+        with self.assertRaises(ValueError):
+            self.call('platform-notification-update', {**settings, 'job_events': True})
 
     def test_test_notification_requires_link_and_is_rate_limited(self):
         with self.assertRaises(ValueError):
@@ -73,19 +75,6 @@ class PlatformApiTests(unittest.TestCase):
             self.call('platform-notification-test', {})
         with self.assertRaises(ValueError):
             self.call('platform-notification-test', {}, uid='another')
-
-    def test_cpu_worker_is_disabled_by_default_and_missing_identity_fails_closed(self):
-        from copy import deepcopy
-        from unittest.mock import patch
-        dispatcher = Dispatcher(Path(self.temp.name) / 'disabled.db', POLICY, SECRET)
-        self.assertFalse(dispatcher.start_cpu_worker())
-        policy = deepcopy(POLICY)
-        policy['cpu_jobs']['enabled'] = True
-        enabled = Dispatcher(Path(self.temp.name) / 'missing.db', policy, SECRET)
-        with patch('platform_identity_lookup.read_api_token', side_effect=OSError('unavailable')):
-            self.assertFalse(enabled.start_cpu_worker())
-        self.assertFalse(enabled.cpu_enabled)
-        self.assertFalse(Path(self.temp.name, 'missing.db').exists())
 
     def test_gpu_worker_is_disabled_by_default_and_missing_identity_fails_closed(self):
         from copy import deepcopy
@@ -129,33 +118,6 @@ class PlatformApiTests(unittest.TestCase):
                 dispatcher._gpu_stop.set()
                 dispatcher._gpu_thread.join(timeout=2)
             self.assertFalse(dispatcher.gpu_enabled)
-
-    def test_cpu_worker_retries_lock_contention(self):
-        from copy import deepcopy
-        from unittest.mock import patch
-        policy = deepcopy(POLICY)
-        policy['cpu_jobs']['enabled'] = True
-        policy['cpu_jobs']['poll_seconds'] = 2
-        dispatcher = Dispatcher(Path(self.temp.name) / 'retry.db', policy, SECRET)
-        retried = threading.Event()
-        class Scheduler:
-            def __init__(self, *args): self.calls = 0
-            def recover_after_restart(self): pass
-            def tick(self):
-                self.calls += 1
-                if self.calls == 1: raise BlockingIOError('busy')
-                retried.set()
-        with patch('platform_identity_lookup.read_api_token', return_value='x' * 48), \
-             patch('platform_identity_lookup.AuthentikMembership'), \
-             patch('platform_cpu_runtime.CpuDockerRuntime'), \
-             patch('platform_cpu_jobs.CpuScheduler', Scheduler):
-            self.assertTrue(dispatcher.start_cpu_worker())
-            try:
-                self.assertTrue(retried.wait(4))
-                self.assertTrue(dispatcher.cpu_enabled)
-            finally:
-                dispatcher._cpu_stop.set()
-                dispatcher._cpu_thread.join(timeout=2)
 
     def test_real_unix_socket_rechecks_identity(self):
         path = str(Path(self.temp.name) / "controller.sock")
@@ -208,48 +170,18 @@ class PlatformApiTests(unittest.TestCase):
             self.assertFalse(result["plan"]["executable"])
             self.assertEqual(send(req("platform-inspect-image", {"revision": revision}, uid="other"))["code"], "forbidden")
             job = {**SPEC, "id": "cpu-job", "mode": "job", "gpu": False, "port": None}
-            self.assertTrue(send(req("platform-register", {"spec": job}))["ok"])
-            self.assertTrue(send(req("platform-decide", {"id": "cpu-job", "approved": True}, **admin))["ok"])
-            with dispatcher._store.connect() as db:
-                job_revision = db.execute("SELECT id FROM service_revisions WHERE service_id='cpu-job'").fetchone()[0]
-            dispatcher.inspector = lambda _: metadata(job)
-            preview = send(req("platform-preview-cpu", {"revision": job_revision}))
-            self.assertFalse(preview["preview"]["executable"])
-            self.assertIn("network_mode: none", preview["preview"]["compose"])
-            dispatcher.cpu_runtime = SimpleNamespace(logs=lambda _: "simulated log")
-            dispatcher.cpu_enabled = True
-            attest = {"revision": job_revision, "evidence": "Ivy Bridge AVX compatibility checked"}
-            self.assertEqual(send(req("platform-cpu-attest", attest))["code"], "forbidden")
-            self.assertTrue(send(req("platform-cpu-attest", attest, **admin))["ok"])
-            submitted = send(req("platform-cpu-submit", {"id": "cpu-job", "request_key": "socket-test-request-1"}))
-            self.assertTrue(submitted["ok"])
-            run_id = submitted["run_id"]
-            self.assertEqual(send(req("platform-cpu-cancel", {"run_id": run_id}, uid="other"))["code"], "forbidden")
-            from contextlib import nullcontext
-            from platform_cpu_jobs import CpuJobs
-            dispatcher.cpu_runtime = SimpleNamespace(exclusive=lambda: nullcontext(),
-                observe=lambda run: {"id": run["container_id"], "state": "exited", "exit_code": 0})
-            jobs = CpuJobs(dispatcher._store)
-            jobs.reserve_next()
-            jobs.mark_running(run_id, 'a' * 64)
-            jobs.recover_after_restart()
-            self.assertEqual(send(req("platform-cpu-recover", {"run_id": run_id}))["code"], "forbidden")
-            self.assertTrue(send(req("platform-cpu-recover", {"run_id": run_id}, **admin))["ok"])
-            query = {"service": "cpu-job", "status": "completed", "from": "", "to": "", "page": 1}
-            self.assertEqual(send(req("platform-cpu-history", query))["items"][0]["id"], run_id)
-            self.assertEqual(send(req("platform-cpu-history", query, uid="other"))["items"], [])
-            second = send(req("platform-cpu-submit", {"id": "cpu-job", "request_key": "socket-test-request-2"}))["run_id"]
-            jobs.reserve_next()
-            jobs.block_before_start(second, 'preflight_failed')
-            self.assertEqual(send(req("platform-cpu-retry", {"run_id": second}, uid="other"))["code"], "forbidden")
-            self.assertTrue(send(req("platform-cpu-retry", {"run_id": second}))["ok"])
-            self.assertTrue(send(req("platform-cpu-cancel", {"run_id": second}))["ok"])
-            deletion = send(req("platform-delete-request", {"id": "cpu-job", "reason": "끝난 실험"}))
+            self.assertEqual(send(req("platform-register", {"spec": job}))["code"], "invalid")
+            for action, data in (("platform-cpu-submit", {"id": SPEC["id"], "request_key": "socket-test-request-1"}),
+                                 ("platform-cpu-history", {}), ("platform-preview-cpu", {"revision": revision}),
+                                 ("platform-web-start", {"id": SPEC["id"]})):
+                with self.subTest(retired=action):
+                    self.assertFalse(send(req(action, data, **admin))["ok"])
+            deletion = send(req("platform-delete-request", {"id": SPEC["id"], "reason": "끝난 실험"}))
             self.assertTrue(deletion["ok"])
             args = {"request_id": deletion["request_id"], "approved": True}
             self.assertEqual(send(req("platform-delete-decide", args))["code"], "forbidden")
             self.assertTrue(send(req("platform-delete-decide", args, **admin))["ok"])
-            self.assertNotIn("cpu-job", [entry["id"] for entry in send(req("platform-catalog", {}))["services"]])
+            self.assertNotIn(SPEC["id"], [entry["id"] for entry in send(req("platform-catalog", {}))["services"]])
         finally:
             server.shutdown()
             thread.join(timeout=5)

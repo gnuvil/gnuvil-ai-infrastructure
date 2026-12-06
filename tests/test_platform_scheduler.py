@@ -180,6 +180,9 @@ class SchedulerTests(unittest.TestCase):
         self.tick()
         self.runtime.ready = "ready"
         self.tick()
+        with self.assertRaisesRegex(ValueError, "대기 중이어서"):
+            self.store.extend(MEMBER, self.first, expected_extensions=0, now=self.now + timedelta(minutes=59))
+        self.store.cancel(OTHER, self.second)  # Nobody is waiting any more.
         self.store.extend(MEMBER, self.first, expected_extensions=0, now=self.now + timedelta(minutes=59))
         self.tick(60)
         self.assertEqual(self.row(self.first)["status"], "ready")
@@ -319,7 +322,7 @@ class SchedulerTests(unittest.TestCase):
             db.execute("PRAGMA user_version=7")
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 22)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 23)
             row = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.first,)).fetchone()
             self.assertEqual(tuple(row), ("failed", "legacy_approval_unverified"))
             active = db.execute("SELECT status, reason FROM leases WHERE id=?", (self.second,)).fetchone()

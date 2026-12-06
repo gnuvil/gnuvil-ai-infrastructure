@@ -1,0 +1,24 @@
+{#- Shared building blocks. Styles live in services/portal/ui/app.css. -#}
+{%- from 'ui/icons.html' import icon -%}
+
+{%- macro alert(tone='info', flash=false) -%}
+<div class="alert{{ ' alert-' ~ tone if tone != 'info' }}" role="{{ 'alert' if tone == 'danger' else 'status' }}"{% if flash %} data-flash tabindex="-1"{% endif %}>
+  {{ icon({'info': 'info', 'warning': 'warning', 'danger': 'x-circle', 'success': 'check-circle'}[tone]) }}<div>{{ caller() }}</div>
+</div>
+{%- endmacro -%}
+
+{%- macro empty(icon_name, title, description=none) -%}
+<div class="empty">{{ icon(icon_name) }}<strong>{{ title }}</strong>{% if description %}<p>{{ description }}</p>{% endif %}{{ caller() if caller }}</div>
+{%- endmacro -%}
+
+{%- macro badge(text, tone='neutral', icon_name=none) -%}
+<span class="badge{{ ' badge-' ~ tone if tone != 'neutral' }}">{% if icon_name %}{{ icon(icon_name) }}{% endif %}{{ text }}</span>
+{%- endmacro -%}
+
+{%- macro help(label) -%}
+<span class="help"><details><summary aria-label="{{ label }}">{{ icon('help', 'icon-sm') }}</summary><span class="help-body">{{ caller() }}</span></details></span>
+{%- endmacro -%}
+
+{%- macro skeleton(label='불러오는 중입니다.') -%}
+<div aria-busy="true"><span class="sr-status">{{ label }}</span><span class="skeleton"></span><span class="skeleton skeleton-short"></span></div>
+{%- endmacro -%}

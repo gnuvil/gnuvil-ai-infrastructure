@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from test_portal import web
 from test_platform_state import POLICY, SPEC
+from legacy_cpu import insert_cpu_service
 from fastapi.testclient import TestClient
 import platform_ui
 from platform_api import Dispatcher
@@ -60,20 +61,25 @@ class PlatformWebTests(unittest.TestCase):
     def test_gateway_requires_both_proxy_secret_and_member_assertion(self):
         from unittest.mock import Mock
         runtime = Mock()
-        runtime.route.return_value = "172.20.0.2:7860"
-        self.dispatcher.web_runtime = runtime
+        runtime.web_services = {"member-app"}
+        runtime.web_route.return_value = "172.20.0.2:7860"
+        self.dispatcher.gpu_runtime = runtime
+        self.dispatcher.gpu_enabled = True
         path = "/internal/member-web-route"
         request = {**self.headers, "X-Member-Service": "member-app"}
         with patch.object(platform_ui, "MEMBER_ROUTE_TOKEN", "g" * 48):
             self.assertEqual(self.client.get(path, headers=request).status_code, 403)
-            runtime.route.assert_not_called()
+            runtime.web_route.assert_not_called()
             request["X-Member-Route-Token"] = "g" * 48
             self.assertEqual(self.client.get(path, headers={**request, "X-Authentik-Groups": "other"}).status_code, 403)
-            runtime.route.assert_not_called()
+            self.assertEqual(self.client.get(path, headers={**request, "X-Member-Service": "unlisted"}).status_code, 403)
+            runtime.web_route.assert_not_called()
             reply = self.client.get(path, headers=request)
             self.assertEqual(reply.status_code, 204)
             self.assertEqual(reply.headers["X-Gnuvil-Upstream"], "172.20.0.2:7860")
-            runtime.route.assert_called_once()
+            runtime.web_route.assert_called_once()
+            self.dispatcher.gpu_enabled = False
+            self.assertEqual(self.client.get(path, headers=request).status_code, 403)
 
     def test_builtin_gateway_fails_closed_without_current_worker(self):
         from unittest.mock import Mock
@@ -98,7 +104,7 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(listing.headers['cache-control'], 'no-store')
         self.assertEqual(self.client.get('/platform/local-images', headers={**self.headers, 'X-Authentik-Groups': 'other'}).status_code, 403)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
-        data = {'name': SPEC['name'], 'image': image, 'mode': 'job', 'gpu': 'no', 'port': ''}
+        data = {'name': SPEC['name'], 'image': image, 'mode': 'job', 'port': ''}
         review = self.client.post('/platform/review', headers=headers, data=data)
         self.assertEqual(review.status_code, 200)
         self.assertIn(image, review.text)
@@ -110,12 +116,14 @@ class PlatformWebTests(unittest.TestCase):
         page = self.client.get('/platform/settings', headers=self.headers)
         self.assertIn('Bot이 활성화되면', page.text)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
-        response = self.client.post('/platform/notification-settings', headers=headers, data={'job_events': 'yes'})
+        response = self.client.post('/platform/notification-settings', headers=headers, data={'lease_events': 'yes'})
         self.assertEqual(response.status_code, 200)
-        self.assertIn('name="job_events" value="yes" checked', response.text)
+        self.assertIn('name="lease_events" value="yes" checked', response.text)
         other = self.client.get('/platform/settings', headers={**self.headers, 'X-Authentik-Uid': 'other'})
-        self.assertNotIn('name="job_events" value="yes" checked', other.text)
+        self.assertNotIn('name="lease_events" value="yes" checked', other.text)
         self.assertEqual(self.client.post('/platform/notification-settings', headers=headers, data={'owner_uid': 'other'}).status_code, 400)
+        self.assertEqual(self.client.post('/platform/notification-settings', headers=headers, data={'job_events': 'yes'}).status_code, 400)
+        self.assertNotIn('job_events', page.text)
 
     def test_test_notification_status_is_visible_only_to_requester(self):
         store = self.dispatcher._get_store()
@@ -183,11 +191,12 @@ class PlatformWebTests(unittest.TestCase):
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
                    "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
         data = {"name": SPEC["name"], "description": "demo", "image": SPEC["image"],
-                "mode": "service", "gpu": "yes", "port": "7860", "cpus": "", "memory_mib": "", "pids": ""}
+                "mode": "service", "port": "7860", "cpus": "", "memory_mib": "", "pids": ""}
         self.assertEqual(self.client.post("/platform/review", headers=self.headers, data=data).status_code, 403)
         review = self.client.post("/platform/review", headers=headers, data=data)
         self.assertEqual(review.status_code, 200)
         self.assertIn("신청 내용을 확인", review.text)
+        self.assertEqual(self.client.post("/platform/review", headers=headers, data={**data, "gpu": "no"}).status_code, 400)
         data["id"] = "member-app"
         submitted = self.client.post("/platform/register", headers=headers, data=data)
         self.assertEqual(submitted.status_code, 200)
@@ -205,7 +214,7 @@ class PlatformWebTests(unittest.TestCase):
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
                    "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
         data = {"id": "member-app", "name": SPEC["name"], "description": "demo", "image": SPEC["image"],
-                "mode": "service", "gpu": "yes", "port": "7860"}
+                "mode": "service", "port": "7860"}
         self.assertEqual(self.client.post("/platform/register", headers=headers, data=data).status_code, 200)
         admin = {**headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
         self.assertEqual(self.client.post("/platform/decision", headers=admin, data={"id": "member-app", "decision": "approve"}).status_code, 200)
@@ -232,7 +241,7 @@ class PlatformWebTests(unittest.TestCase):
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
                    "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
         data = {"id": "member-app", "name": SPEC["name"], "image": SPEC["image"],
-                "mode": "service", "gpu": "yes", "port": "7860"}
+                "mode": "service", "port": "7860"}
         self.client.post("/platform/register", headers=headers, data=data)
         response = self.client.post("/platform/inspect-image", headers=headers, data={"revision": "1"})
         self.assertEqual(response.status_code, 200)
@@ -243,25 +252,20 @@ class PlatformWebTests(unittest.TestCase):
         other = {**headers, "X-Authentik-Uid": "other"}
         self.assertEqual(self.client.post("/platform/inspect-image", headers=other, data={"revision": "1"}).status_code, 403)
 
-    def test_approved_cpu_job_preview_is_never_a_start_action(self):
-        from test_platform_image import metadata
-        job = {**SPEC, "id": "cpu-job", "mode": "job", "gpu": False, "port": None}
-        self.dispatcher.inspector = lambda image: metadata(job)
-        self.client.get("/platform", headers=self.headers)
+    def test_retired_cpu_registration_offers_only_deletion(self):
+        store = self.dispatcher._get_store()
+        insert_cpu_service(store, owner="member")
+        page = self.client.get("/platform", headers=self.headers)
+        self.assertIn("CPU 전용 서비스 지원이 종료되었습니다", page.text)
+        self.assertIn('action="/platform/delete-request"', page.text)
+        for action in ("update-image", "update-settings", "cpu-submit", "preview-web", "member-web", "gpu-attest"):
+            self.assertNotIn(action, page.text)
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"],
                    "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
-        data = {"id": "cpu-job", "name": "테스트 작업", "image": job["image"], "mode": "job", "gpu": "no", "port": ""}
-        self.assertEqual(self.client.post("/platform/register", headers=headers, data=data).status_code, 200)
-        admin = {**headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
-        self.assertEqual(self.client.post("/platform/decision", headers=admin, data={"id": "cpu-job", "decision": "approve"}).status_code, 200)
-        page = self.client.get("/platform", headers=headers)
-        self.assertIn("CPU 작업 구성 미리보기", page.text)
-        response = self.client.post("/platform/preview-cpu", headers=headers, data={"revision": "1"})
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("이 구성을 직접 실행하지 말고", response.text)
-        self.assertIn("network_mode: none", response.text)
-        other = {**headers, "X-Authentik-Uid": "other"}
-        self.assertEqual(self.client.post("/platform/preview-cpu", headers=other, data={"revision": "1"}).status_code, 403)
+        for path in ("/platform/cpu-submit", "/platform/preview-cpu", "/platform/cpu-attest", "/platform/member-web/old-cpu"):
+            with self.subTest(retired=path):
+                self.assertEqual(self.client.post(path, headers=headers, data={}).status_code, 404)
+        self.assertNotIn("이전 CPU 서비스", self.client.get("/services", headers=self.headers).text)
 
     def test_duplicate_identity_headers_are_denied(self):
         headers = list(self.headers.items()) + [("X-Authentik-Groups", "gnuvil-admins")]
@@ -270,7 +274,7 @@ class PlatformWebTests(unittest.TestCase):
     def test_owner_requests_deletion_admin_approves_and_history_remains(self):
         self.client.get('/platform', headers=self.headers)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
-        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'gpu': 'no', 'port': '7860'}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'port': '7860'}
         self.client.post('/platform/register', headers=headers, data=data)
         admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
         self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
@@ -294,7 +298,7 @@ class PlatformWebTests(unittest.TestCase):
     def test_settings_update_requires_owner_and_admin_review(self):
         self.client.get('/platform', headers=self.headers)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
-        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'job', 'gpu': 'no', 'port': ''}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'job', 'port': ''}
         self.client.post('/platform/register', headers=headers, data=data)
         admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
         self.client.post('/platform/decision', headers=admin, data={'id': 'member-app', 'decision': 'approve'})
@@ -358,7 +362,7 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn('실행기가 연결되지 않았습니다', disabled.text)
         self.assertNotIn('대기열에 요청', disabled.text)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
-        data = {'id': 'member-gpu', 'name': '샘플 GPU', 'image': SPEC['image'], 'mode': 'job', 'gpu': 'yes', 'port': ''}
+        data = {'id': 'member-gpu', 'name': '샘플 GPU', 'image': SPEC['image'], 'mode': 'job', 'port': ''}
         self.client.post('/platform/register', headers=headers, data=data)
         admin = {**headers, 'X-Authentik-Uid': 'admin', 'X-Authentik-Groups': 'gnuvil-admins'}
         self.client.post('/platform/decision', headers=admin, data={'id': 'member-gpu', 'decision': 'approve'})
@@ -390,23 +394,10 @@ class PlatformWebTests(unittest.TestCase):
         self.assertEqual(self.client.post('/platform/gpu-cancel', headers=headers, data={'lease_id': '1'}).status_code, 200)
         self.assertIn('대기 중인 요청이 없습니다', self.client.get('/platform/queue', headers=self.headers).text)
 
-    def test_cpu_web_registration_reviews_restricted_access(self):
-        self.client.get("/platform/new", headers=self.headers)
-        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
-        fields = {"id": "private-app", "name": "Private app", "image": SPEC["image"], "mode": "service",
-                  "gpu": "no", "port": "8000", "access_scope": "groups", "access_entries": "demo-group\nsecond-group"}
-        review = self.client.post("/platform/review", headers=headers, data=fields)
-        self.assertEqual(review.status_code, 200)
-        self.assertIn("지정 Authentik 그룹과 운영진", review.text)
-        self.assertIn("demo-group, second-group", review.text)
-        self.assertEqual(self.client.post("/platform/register", headers=headers, data=fields).status_code, 200)
-        invalid = self.client.post("/platform/review", headers=headers, data={**fields, "mode": "job"})
-        self.assertEqual(invalid.status_code, 400)
-
     def test_catalog_and_service_details_show_only_approved(self):
         self.client.get('/platform', headers=self.headers)
         headers = {**self.headers, 'Origin': web.SETTINGS['public_origin'], 'X-CSRF-Token': self.client.cookies.get(web.COOKIE)}
-        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'gpu': 'no', 'port': '7860'}
+        data = {'id': 'member-app', 'name': '테스트 서비스', 'image': SPEC['image'], 'mode': 'service', 'port': '7860'}
         self.client.post('/platform/register', headers=headers, data=data)
         other = {**headers, 'X-Authentik-Uid': 'other'}
         self.assertNotIn('테스트 서비스', self.client.get('/services', headers=other).text)
@@ -417,14 +408,14 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn('href="/services/member/member-app"', page.text)
         self.assertEqual(self.client.get('/services/member/member-app', headers=other).status_code, 200)
         from unittest.mock import Mock
-        self.dispatcher.web_runtime = Mock()
-        self.dispatcher.web_runtime.route.return_value = "172.20.0.2:7860"
+        self.dispatcher.gpu_runtime = Mock(web_services={"member-app"})
+        self.dispatcher.gpu_runtime.web_route.return_value = "172.20.0.2:7860"
+        self.dispatcher.gpu_enabled = True
         with patch.object(platform_ui, "MEMBER_DOMAIN", "apps.example.com"):
             detail = self.client.get('/services/member/member-app', headers=other)
             self.assertIn("https://member-member-app.apps.example.com", detail.text)
             self.assertNotIn("172.20.0.2", detail.text)
-            self.assertNotIn("CPU 웹 서비스 관리", detail.text)
-            self.dispatcher.web_runtime.route.side_effect = PermissionError
+            self.dispatcher.gpu_runtime.web_route.side_effect = PermissionError
             restricted = self.client.get('/services/member/member-app', headers=other)
             self.assertNotIn("https://member-member-app.apps.example.com", restricted.text)
         self.assertEqual(self.client.get('/services/member/missing', headers=other).status_code, 404)

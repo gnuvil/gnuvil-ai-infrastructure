@@ -25,3 +25,6 @@ __pycache__/
 /state/
 /logs/
 .DS_Store
+
+# UI build dependencies (build output in services/portal/static is committed)
+node_modules/

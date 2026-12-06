@@ -1,0 +1,26 @@
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import badge, empty %}
+{% if image_downloads.downloads %}
+<div class="list">
+  {% for download in image_downloads.downloads %}
+  <article class="item-body">
+    <div class="item-head"><strong>요청 {{ download.id }} · 승인 버전 {{ download.revision_id }}</strong>{{ badge({'queued':'대기 중','downloading':'다운로드 중','completed':'완료','failed':'실패','recovery_required':'운영진 확인 필요'}[download.status], {'queued':'neutral','downloading':'info','completed':'success','failed':'danger','recovery_required':'warning'}[download.status]) }}<span class="muted small"><time data-local-time datetime="{{ download.created_at }}">{{ download.created_at }}</time></span></div>
+    {% if download.image_id %}<p class="muted small break">{{ download.image_id }}</p>{% endif %}
+    {% if download.reason %}<p class="small">{{ {
+      'approval changed':'승인 버전이 변경되었습니다.',
+      'service archived':'서비스가 보관 처리되어 다운로드가 취소되었습니다.',
+      'storage reserve exhausted':'다운로드 중 저장 공간이 부족해졌습니다.',
+      'identity or storage unavailable':'회원 자격 또는 저장 공간을 확인할 수 없습니다.',
+      'controller restarted during download':'다운로드 중 컨트롤러가 재시작되었습니다.',
+      'operator verified Docker is idle':'운영진이 Docker 상태를 확인했습니다.'
+    }.get(download.reason, '다운로드 결과를 확인해 주세요.') }}</p>{% endif %}
+    {% if section == 'admin' and image_downloads.available and download.status == 'recovery_required' %}
+    <form action="/platform/image-download/clear" method="post" class="row">
+      <input type="hidden" name="id" value="{{ download.id }}">
+      <label class="check"><input type="checkbox" class="checkbox" name="confirmed" value="yes" required> Docker에서 다운로드 종료와 저장 공간을 확인했습니다.</label>
+      <button class="btn btn-secondary btn-sm" type="submit">실패로 기록하고 대기열 재개</button>
+    </form>{% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% else %}{{ empty('download', '이미지 다운로드 이력이 없습니다.') }}{% endif %}

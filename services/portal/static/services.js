@@ -1,8 +1,10 @@
+// Client-side search and filtering of the service cards.
 (() => {
-  const search = document.getElementById('service-search');
-  const type = document.getElementById('service-type');
-  const category = document.getElementById('service-category');
   function filter() {
+    const search = document.getElementById('service-search');
+    if (!search) return;
+    const type = document.getElementById('service-type');
+    const category = document.getElementById('service-category');
     const query = search.value.trim().toLocaleLowerCase();
     let visible = 0, builtin = 0;
     for (const card of document.querySelectorAll('.service-card')) {
@@ -11,11 +13,18 @@
     }
     const count = document.querySelector('#dashboard .service-count');
     if (count) count.textContent = `표시 중 ${builtin}개`;
-    const empty = document.getElementById('service-filter-empty');
-    empty.hidden = visible !== 0;
+    document.getElementById('service-filter-empty').hidden = visible !== 0;
   }
-  search.addEventListener('input', filter);
-  type.addEventListener('change', filter);
-  category.addEventListener('change', filter);
+  // The built-in cards are replaced on every refresh; apply the filter again.
   document.body.addEventListener('htmx:afterSwap', filter);
+
+  window.GnuvilUI.register(page => {
+    const search = page.querySelector('#service-search');
+    if (!search) return undefined;
+    search.addEventListener('input', filter);
+    page.querySelector('#service-type').addEventListener('change', filter);
+    page.querySelector('#service-category').addEventListener('change', filter);
+    filter();
+    return undefined;
+  });
 })();

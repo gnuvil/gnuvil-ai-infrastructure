@@ -14,7 +14,7 @@ import sys
 
 import yaml
 
-from platform_cpu_runtime import RuntimeRefused
+from platform_sandbox import LEGACY_JOB_LABEL, LEGACY_WEB_LABEL, RuntimeRefused
 from platform_identity_lookup import read_api_token
 from platform_member_storage import MemberStorage
 from platform_state import validate_policy
@@ -78,6 +78,13 @@ def docker_baseline(image_downloads, containerd_root):
     return all(path.is_absolute() and path.is_dir() and shutil.disk_usage(path).free >= 10 * 1024**3 for path in roots)
 
 
+def no_removed_cpu_workloads():
+    """CPU-only features are gone: nothing may still be running from them."""
+    cli = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
+    return not any(output(*cli, "ps", "--quiet", "--filter", "label=" + label).strip()
+                   for label in (LEGACY_JOB_LABEL, LEGACY_WEB_LABEL))
+
+
 def storage_ready(root, policy):
     path = Path("/etc/gnuvil-ai/member-storage.yaml")
     limits = yaml.load(read_api_token(path), Loader=UniqueKeyLoader)
@@ -116,6 +123,7 @@ def main():
     checks.run("Linux amd64 with AVX on all CPUs", hardware)
     checks.run("Docker, Compose, seccomp, resource limits and optional disk reserve",
                lambda: docker_baseline("downloads" in selected, args.containerd_root))
+    checks.run("no running containers from the removed CPU-only features", no_removed_cpu_workloads)
     checks.run("persistent data mount", lambda: args.data_root.is_absolute() and args.data_root.is_mount())
     checks.run("root-only platform state directory", lambda: private_directory(args.data_root / "state/platform"))
     if selected.intersection({"gpu", "downloads", "discord-buttons"}):
