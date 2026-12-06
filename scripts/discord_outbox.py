@@ -3,17 +3,49 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from discord_bot_client import DeliveryError, DeliveryRateLimited
-from platform_discord import notice_text
+from discord_messages import notice_embed, portal_button
 from platform_discord_control import ButtonRefused
-from platform_state import timestamp, utcnow
+from platform_state import extension_blocker, timestamp, utcnow
 
 MAX_ATTEMPTS = 7
 
 
 class Outbox:
-    def __init__(self, store, client, controls):
+    def __init__(self, store, client, controls, *, portal_origin=None):
         self.store, self.client, self.controls = store, client, controls
+        self.portal = portal_button(portal_origin)
         self.resume_delivery_at = None
+
+    def _lease_view(self, lease_id, now):
+        """What a notice may show about a lease, read fresh at delivery time."""
+        with closing(self.store.connect()) as db:
+            row = db.execute("""SELECT l.*, coalesce(b.name, json_extract(s.spec, '$.name'), l.service_id) AS name
+                FROM leases l LEFT JOIN services s ON s.id=l.service_id
+                LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
+            if not row:
+                return None
+            policy = self.store.policy["leases"]
+            return {"name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
+                    "extensions": row["extensions"], "max_extensions": policy["max_extensions"],
+                    "extension_minutes": policy["extension_minutes"],
+                    "position": db.execute("SELECT count(*) FROM leases WHERE status='queued' AND id<=?",
+                                           (lease_id,)).fetchone()[0] if row["status"] == "queued" else None,
+                    "extend_blocker": extension_blocker(db, row, self.store.policy, now) if row["status"] == "ready" else None}
+
+    def _buttons(self, event, lease_id, discord_id, view, now):
+        """Link first, then the signed controls the lease can really use right now."""
+        buttons = [self.portal] if self.portal and event == "ready" else []
+        if self.controls is not None and event in {"ready", "expiring", "extended"}:
+            actions = [("연장", "extend", 1), ("반환", "release", 2)]
+            for label, action, style in actions:
+                if action == "extend" and (view is None or view["extend_blocker"]):
+                    continue  # Never offer an extension the policy would refuse.
+                try:
+                    buttons.append({"label": label, "style": style,
+                                    "custom_id": self.controls.issue(lease_id, discord_id, action, now)})
+                except ButtonRefused:
+                    break  # A stale notice has no actionable buttons.
+        return buttons
 
     @staticmethod
     def _warning_threshold(expires, now):
@@ -77,18 +109,20 @@ class Outbox:
                 db.execute("UPDATE discord_outbox SET delivered_at=?, last_error=? WHERE id=? AND delivered_at IS NULL",
                            (timestamp(now), "stale" if stale else "disabled", row["id"]))
             return True
-        content = notice_text(row["event"], row["threshold"])
-        if row["category"] != "test":
-            content += f" (번호 {row['object_id']})"
-        buttons = []
-        if self.controls is not None and row['category'] == 'lease' and row['event'] in {'ready', 'expiring', 'extended'}:
-            try:
-                buttons = [{'label': label, 'custom_id': self.controls.issue(row['object_id'], row['discord_id'], action, now)}
-                           for label, action in [('연장', 'extend'), ('반환', 'release')]]
-            except ButtonRefused:
-                pass  # A stale ready notification has no actionable buttons.
+        is_lease = row["category"] == "lease"
+        view = self._lease_view(row["object_id"], now) if is_lease else None
+        buttons = self._buttons(row["event"], row["object_id"], row["discord_id"], view, now) if is_lease else []
+        embed = notice_embed(row["event"], threshold=row["threshold"], lease=view, now=now,
+                             number=row["object_id"] if row["category"] != "test" else None,
+                             extend_button=any(item.get("style") == 1 for item in buttons))
         try:
-            self.client.send_dm(row['discord_id'], content, buttons=buttons)
+            self.client.send_dm(row["discord_id"], embeds=[embed], buttons=buttons)
+        except ValueError:
+            # A message that can never be valid must not block every notice behind it.
+            with self.store.transaction() as db:
+                db.execute("UPDATE discord_outbox SET delivered_at=?, last_error='delivery_abandoned' WHERE id=? AND delivered_at IS NULL",
+                           (timestamp(now), row["id"]))
+            return True
         except DeliveryError as error:
             attempts = row["attempts"] + 1
             delay = min(3600, 30 * (2 ** min(attempts - 1, 7)))
