@@ -237,7 +237,7 @@ class Scheduler:
             finish("refused", "이미 끝난 사용권입니다.")
             return
         if not callable(getattr(self.runtime, "takedown", None)):
-            finish("failed", "이 실행기는 서비스 내리기를 지원하지 않습니다. 서버에서 `sudo make gpu-takedown LEASE=번호`를 실행하세요.")
+            finish("failed", "이 실행기는 서비스 내리기를 지원하지 않습니다. 서버 배포 폴더에서 `sudo python3 scripts/gpu-switch.py takedown --lease 번호`를 실행하세요.")
             return
         try:
             self.runtime.takedown(lease["service_id"], lease_id, force=bool(request["force"]))
@@ -250,7 +250,7 @@ class Scheduler:
             return
         except Exception as error:
             LOG.warning("GPU lease %d takedown failed: %s: %s", lease_id, type(error).__name__, str(error)[:300])
-            finish("failed", f"서비스를 내리지 못했습니다({type(error).__name__}). 서버에서 `sudo make gpu-takedown LEASE={lease_id} FORCE=1`을 실행하세요.")
+            finish("failed", f"서비스를 내리지 못했습니다({type(error).__name__}). 서버 배포 폴더에서 `sudo python3 scripts/gpu-switch.py takedown --lease {lease_id} --force`를 실행하세요.")
             return
         ended = timestamp(utcnow())
         with self.store.transaction() as db:

@@ -70,7 +70,7 @@
             <label class="check"><input type="checkbox" class="checkbox" name="confirm" value="yes" required> 이 사용권을 끝내고 서비스를 내립니다.</label>
             <div><button type="submit" class="btn btn-danger" id="lease-takedown"{% if takedown_pending %} disabled{% endif %}>{{ icon('wrench') }}서비스 내리기</button></div>
           </form>
-          <p class="hint">웹이 응답하지 않을 때는 AI 서버에서 <code>sudo make gpu-takedown LEASE={{ lease.id }}</code>(강제 종료는 <code>FORCE=1</code> 추가)를 실행하세요.</p>
+          <p class="hint">웹이 응답하지 않을 때는 AI 서버의 배포 폴더에서 <code>sudo python3 scripts/gpu-switch.py takedown --lease {{ lease.id }}</code>(강제 종료는 <code>--force</code> 추가)를 실행하세요.</p>
         </div>
       </details>
       {% endif %}
