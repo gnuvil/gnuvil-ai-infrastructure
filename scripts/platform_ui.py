@@ -56,6 +56,11 @@ def _instant(value):
     return parsed if parsed.tzinfo else None
 
 
+def _who(item):
+    """Who asked, in words a member would use; the portal already shows these names in the queue."""
+    return "나" if item.get("own") else (item.get("holder_name") or "다른 회원")
+
+
 def lease_view(result, now=None):
     """Presentation-only numbers for the lease card, its timeline and the header pill."""
     view = {"minutes_remaining": None, "progress": None, "slots": [], "horizon": 0, "mine": [], "next": None}
@@ -73,23 +78,25 @@ def lease_view(result, now=None):
             if started and expires > started:
                 view["progress"] = min(100, max(0, round((now - started) / (expires - started) * 100)))
         length = view["minutes_remaining"] if view["minutes_remaining"] is not None else active.get("requested_minutes", 0)
-        blocks.append(("mine" if active.get("own") else "active", max(1, length), f"{active.get('service_name')} · 사용 중"))
+        blocks.append({"kind": "mine" if active.get("own") else "active", "length": max(1, length),
+                       "title": f"{active.get('service_name')} · {_who(active)} · 사용 중", "name": active.get("service_name"),
+                       "who": _who(active), "note": "사용 중", "minutes": None,
+                       "ends_at": active.get("expires_at") if view["minutes_remaining"] is not None else None})
     for position, lease in enumerate(waiting, 1):
         kind = "mine" if lease.get("own") else ("wait" if position % 2 else "wait alt")
-        blocks.append((kind, max(1, lease.get("requested_minutes", 0)),
-                       f"{position}번째 · {lease.get('service_name')} · {humanize_minutes(lease.get('requested_minutes'))}"))
+        asked = humanize_minutes(lease.get("requested_minutes"))
+        blocks.append({"kind": kind, "length": max(1, lease.get("requested_minutes", 0)),
+                       "title": f"{position}번째 · {lease.get('service_name')} · {_who(lease)} · {asked}",
+                       "name": lease.get("service_name"), "who": _who(lease), "note": f"{position}번째 대기",
+                       "minutes": lease.get("requested_minutes"), "starts_at": lease.get("estimated_start_at")})
     # Show at least two hours so a short reservation does not look like a full day.
-    booked = sum(length for _, length, _ in blocks)
+    booked = sum(block["length"] for block in blocks)
     view["horizon"] = horizon = max(120, booked)
     if booked < horizon:
-        blocks.append(("free", horizon - booked, "예약 없음"))
-    offset = 0
-    for kind, length, title in blocks:
-        x = round(offset * 1000 / horizon, 2)
-        width = min(max(round(length * 1000 / horizon, 2), 4), 1000 - x)
-        if width > 0:
-            view["slots"].append({"kind": kind, "x": x, "width": round(width, 2), "title": title})
-        offset += length
+        blocks.append({"kind": "free", "length": horizon - booked, "title": "예약 없음"})
+    for block in blocks:
+        # Whole percents are enough: segments grow in proportion, so rounding never leaves a gap.
+        view["slots"].append({**block, "percent": max(1, round(block["length"] * 100 / horizon))})
     return view
 
 

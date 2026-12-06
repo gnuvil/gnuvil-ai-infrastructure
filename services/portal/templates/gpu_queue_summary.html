@@ -18,7 +18,8 @@
         <p class="muted small">{{ '내가' if holder.own else (holder.holder_name ~ '님이' if holder.holder_name else '다른 회원이') }} 사용 중 · {{ holder.requested_minutes|minutes }} 신청</p>
         {% if holder.status == 'ready' and lease_view.minutes_remaining is not none %}
           <div><span class="muted small">남은 시간</span>
-            <div class="lease-remaining" data-countdown="{{ holder.expires_at }}">{{ lease_view.minutes_remaining|minutes }}</div></div>
+            <div class="lease-remaining" data-countdown="{{ holder.expires_at }}">{{ lease_view.minutes_remaining|minutes }}</div>
+            <div class="small muted">종료 예정 <time class="strong" data-local-time="clock" datetime="{{ holder.expires_at }}">{{ holder.expires_at }}</time></div></div>
           {% if lease_view.progress is not none %}<progress class="progress" max="100" value="{{ lease_view.progress }}" aria-label="사용 시간 경과 비율"></progress>{% endif %}
         {% elif holder.status in ['blocked', 'recovery_required'] %}
           <p class="small">종료 상태를 확인할 때까지 다음 회원에게 GPU를 넘기지 않습니다.</p>
