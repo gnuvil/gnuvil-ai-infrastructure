@@ -30,6 +30,30 @@
   });
   markTheme();
 
+  // ---- profile image (preference is scoped to the authenticated account) ----
+  const account = document.querySelector('[data-avatar-account]');
+  const avatar = account?.querySelector('[data-avatar-url]');
+  const avatarKey = account && `gnuvil-avatar:${account.dataset.avatarAccount}`;
+  let avatarMode = 'gravatar';
+  try { if (avatarKey && localStorage.getItem(avatarKey) === 'initials') avatarMode = 'initials'; } catch (_) {}
+  function applyAvatar() {
+    const preference = document.getElementById('avatar-preference');
+    if (preference) preference.value = avatarMode;
+    if (!avatar) return;
+    avatar.hidden = true;
+    if (avatarMode === 'initials') avatar.removeAttribute('src');
+    else avatar.src = avatar.dataset.avatarUrl;
+  }
+  avatar?.addEventListener('load', () => { avatar.hidden = avatarMode !== 'gravatar'; });
+  avatar?.addEventListener('error', () => { avatar.hidden = true; });
+  document.addEventListener('change', event => {
+    if (event.target.id !== 'avatar-preference' || !avatarKey) return;
+    avatarMode = event.target.value === 'initials' ? 'initials' : 'gravatar';
+    try { localStorage.setItem(avatarKey, avatarMode); } catch (_) {}
+    applyAvatar();
+  });
+  applyAvatar();
+
   // ---- sidebar ----
   const labelToggle = () => {
     const open = mobile.matches ? layout.classList.contains('menu-open') : !root.classList.contains('sidebar-collapsed');
@@ -103,6 +127,8 @@
     cleanups = UI.pages.map(init => init(main)).filter(Boolean);
     UI.formatTimes(main);
     markTheme();
+    const avatarPreference = document.getElementById('avatar-preference');
+    if (avatarPreference) avatarPreference.value = avatarMode;
     for (const tabs of main.querySelectorAll('[data-tabs]')) selectTab(tabs, remembered(tabs));
   };
   const unmount = () => { for (const cleanup of cleanups.splice(0)) cleanup(); };

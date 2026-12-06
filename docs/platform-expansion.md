@@ -195,7 +195,7 @@ GPU 사용권 알림을 켠 회원은 만료 30분·10분·1분 전에 연장·�
 sudo /usr/bin/python3 scripts/platform-preflight.py --feature gpu --feature downloads --feature storage --feature gateway --feature builtin-gateway --feature discord-buttons
 ```
 
-데이터나 containerd 경로를 변경한 환경은 `--data-root`와 `--containerd-root`를 같은 값으로 전달한다. 명령은 로컬 Docker 정보, 하드웨어, 마운트와 필요한 파일 권한만 조회하며 비밀값이나 Docker 응답 원문을 출력하지 않는다. 체크아웃 보호, Docker 격리, V100 및 R580 기준, 저장 공간, 게이트웨이·Discord 준비 조건의 항목별 결과를 보고한다. 실제 Compose 실행, GPU 추론, Authentik 역할 전달, NPM 우회 방지, Discord DM·버튼 및 OAuth 콜백 로그 검증은 이 검사와 별도로 진행한다.
+데이터나 containerd 경로를 변경한 환경은 `--data-root`와 `--containerd-root`를 같은 값으로 전달한다. `/srv/ai-data`가 영구 루트 파일시스템의 디렉터리이고 `/srv/ai-data/models`가 별도 ext4 마운트인 운영 구성은 기본 마운트 검사에서 거부된다. 운영자가 `findmnt`와 `fstab`, 디렉터리 소유권을 확인한 후에만 `--root-data-uuid <루트 UUID> --models-uuid <모델 디스크 UUID>`를 함께 지정해 해당 구성을 검증할 수 있다. 이 선택지는 두 UUID, ext4, 부팅 시 마운트 및 디렉터리 권한을 확인하며 마운트를 생성하거나 데이터를 옮기지 않는다. 명령은 로컬 Docker 정보, 하드웨어, 마운트와 필요한 파일 권한만 조회하며 비밀값이나 Docker 응답 원문을 출력하지 않는다. 체크아웃 보호, Docker 격리, V100 및 R580 기준, 저장 공간, 게이트웨이·Discord 준비 조건의 항목별 결과를 보고한다. 실제 Compose 실행, GPU 추론, Authentik 역할 전달, NPM 우회 방지, Discord DM·버튼 및 OAuth 콜백 로그 검증은 이 검사와 별도로 진행한다.
 
 ### Python GPU 앱에서 안전 종료 연결
 
