@@ -9,7 +9,7 @@ from platform_state import DeletionBlocked, ExtensionRefused, ReservationRefused
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
-from platform_update import Mailbox, UpdateRefused, gpu_impact
+from platform_update import Mailbox, UpdateRefused, gpu_impact, needs_idle_gpu
 
 
 class FeatureDisabled(Exception):
@@ -92,8 +92,10 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             raise PermissionError("운영진 권한이 필요합니다.")
         with closing(store.connect()) as db:
             impact = gpu_impact(db)
-        return {"ok": True, "enabled": updater is not None, "impact": impact,
-                "update": updater.read() if updater else {}}
+        state = updater.read() if updater else {}
+        return {"ok": True, "enabled": updater is not None, "impact": impact, "update": state,
+                "needs_idle_gpu": {operation: needs_idle_gpu(state.get(key, {}).get("plan", {}))
+                                   for operation, key in (("apply", "check"), ("rollback", "rollback"))}}
     if action == "platform-update-request" and set(data) in ({"operation"}, {"operation", "expected"}):
         if role(principal, store.policy) != "admin":
             raise PermissionError("운영진 권한이 필요합니다.")
@@ -102,12 +104,11 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         operation = data["operation"]
         if operation == "check" and set(data) != {"operation"}:
             raise ValueError("Invalid update check")
-        if operation in {"apply", "rollback"}:
+        def gpu_check():
             with closing(store.connect()) as db:
-                impact = gpu_impact(db)
-            if impact["active"] or impact["near"]:
-                raise UpdateRefused("활성 GPU 사용권이 있거나 25분 이내에 예약이 시작됩니다.")
-        updater.submit(operation, principal.uid, data.get("expected"))
+                return gpu_impact(db)
+
+        updater.submit(operation, principal.uid, data.get("expected"), gpu_check=gpu_check)
         return {"ok": True}
     if action == "platform-builtin-gpu-access" and set(data) == {"id"}:
         authorize = getattr(gpu_runtime, "authorize_access", None)

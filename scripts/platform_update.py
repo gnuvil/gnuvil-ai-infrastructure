@@ -29,6 +29,16 @@ class UpdateRefused(ValueError):
     pass
 
 
+def needs_idle_gpu(plan):
+    # Older status records may not have a plan. Keep their conservative guard.
+    return plan.get("controller") is not False or plan.get("migration") is not False
+
+
+def require_idle_window(impact):
+    if impact["active"] or impact["near"]:
+        raise UpdateRefused("활성 GPU 사용권이 있거나 25분 이내에 예약이 시작됩니다.")
+
+
 def utc_stamp():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -69,32 +79,39 @@ class Mailbox:
     def reservation_admission(self):
         with self.lock():
             job = self.read().get("job", {})
-            if job.get("status") in BUSY and job.get("operation") in {"apply", "rollback"}:
+            if (job.get("status") in BUSY and job.get("operation") in {"apply", "rollback"}
+                    and job.get("needs_idle_gpu", True)):
                 raise UpdateRefused("플랫폼 업데이트가 끝난 뒤 예약을 다시 요청하세요.")
             yield
 
-    def submit(self, operation, actor, expected=None):
+    def submit(self, operation, actor, expected=None, *, gpu_check=None):
         with self.lock():
             data = self.read()
             if data.get("job", {}).get("status") in BUSY:
                 raise UpdateRefused("이미 업데이트 작업을 처리 중입니다.")
             source = target = None
+            plan = {}
             if operation == "apply":
-                plan = data.get("check", {})
-                if not plan.get("applicable") or expected != plan.get("target"):
+                check = data.get("check", {})
+                if not check.get("applicable") or expected != check.get("target"):
                     raise UpdateRefused("적용 가능한 최신 버전을 다시 확인하세요.")
-                source, target = plan["current"], plan["target"]
+                source, target = check["current"], check["target"]
+                plan = check.get("plan", {})
             elif operation == "rollback":
                 previous = data.get("rollback", {})
                 if not previous.get("available") or expected != previous.get("target"):
                     raise UpdateRefused("롤백 가능한 이전 버전이 없습니다.")
                 source, target = previous["current"], previous["target"]
+                plan = previous.get("plan", {})
             elif operation != "check":
                 raise UpdateRefused("허용되지 않은 업데이트 요청입니다.")
             if operation != "check" and not all(isinstance(sha, str) and SHA.fullmatch(sha) for sha in (source, target)):
                 raise UpdateRefused("업데이트 커밋을 확인하세요.")
+            gpu_guard = operation != "check" and needs_idle_gpu(plan)
+            if gpu_guard and gpu_check is not None:
+                require_idle_window(gpu_check())
             data["job"] = {"operation": operation, "actor": actor, "source": source, "target": target,
-                           "status": "pending", "phase": "실행기 대기", "requested_at": utc_stamp(), "log": []}
+                           "needs_idle_gpu": gpu_guard, "status": "pending", "phase": "실행기 대기", "requested_at": utc_stamp(), "log": []}
             self.save(data)
 
     def begin(self):
@@ -266,8 +283,7 @@ class Worker:
     def check_gpu(self):
         with self.database_connection() as db:
             impact = gpu_impact(db)
-        if impact["active"] or impact["near"]:
-            raise UpdateRefused("활성 GPU 사용권이 있거나 25분 이내에 예약이 시작됩니다.")
+        require_idle_window(impact)
         probe = """import runpy, sys
 sys.path.insert(0, 'scripts')
 from platform_gpu_runtime import GpuDockerRuntime
@@ -333,7 +349,10 @@ Store(sys.argv[1], load_yaml('configs/platform-policy.yaml'))
 
     def build_portal(self, checkout):
         self.phase("포털 이미지 빌드")
-        self.run("/usr/bin/make", "portal-build", cwd=checkout, timeout=480, log=True)
+        try:
+            self.run("/usr/bin/make", "portal-build", cwd=checkout, timeout=480, log=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise UpdateRefused("포털 이미지 빌드에 실패했습니다. 업데이트 실행기 journal의 Docker 로그를 확인하세요.") from exc
 
     def activate(self, plan):
         if plan["controller"]:
@@ -365,11 +384,19 @@ Store(sys.argv[1], load_yaml('configs/platform-policy.yaml'))
         if job["operation"] == "rollback" and plan["migration"]:
             raise UpdateRefused("데이터베이스 코드가 변경되어 웹 롤백을 지원하지 않습니다.")
 
+        job["needs_idle_gpu"] = needs_idle_gpu(plan)
         self.phase("대상 커밋 및 Compose 사전 검증")
-        with tempfile.TemporaryDirectory(dir=self.mailbox.directory, prefix="verify-") as temp:
+        # The deployment parent already passed the root ownership check.
+        # Persistent data directories can legitimately have other owners.
+        with tempfile.TemporaryDirectory(dir=self.root.parent, prefix=".gnuvil-verify-") as temp:
             stage = Path(temp) / "checkout"
+            docker_config = Path(temp) / "docker-config"
+            docker_config.mkdir(mode=0o700)
             self.git("worktree", "add", "--detach", str(stage), target, timeout=90)
             try:
+                # Buildx writes client state. Keep it private and writable
+                # without exposing /root to the systemd service.
+                self.env["DOCKER_CONFIG"] = str(docker_config)
                 self.run("/usr/bin/python3", "-I", str(self.root / "scripts/check-controller-files.py"), str(stage))
                 for name in ("portal.yaml", "platform-policy.yaml"):
                     path = "configs/" + name
@@ -378,10 +405,14 @@ Store(sys.argv[1], load_yaml('configs/platform-policy.yaml'))
                 self.run("/usr/bin/python3", str(stage / "scripts/validate.py"), cwd=stage, timeout=60, log=True)
                 self.critical_deploy(job, plan, stage)
             finally:
+                self.env.pop("DOCKER_CONFIG", None)
                 self.git("worktree", "remove", "--force", str(stage), timeout=30)
 
-    def critical_deploy(self, job, plan, stage):
-        source, target = job["source"], job["target"]
+    @contextmanager
+    def gpu_deployment_guard(self, plan):
+        if not needs_idle_gpu(plan):
+            yield
+            return
         self.phase("GPU 사용권·예약 및 유휴 상태 확인")
         with GPU_LOCK.open("a") as lock:
             try:
@@ -389,6 +420,11 @@ Store(sys.argv[1], load_yaml('configs/platform-policy.yaml'))
             except BlockingIOError as exc:
                 raise UpdateRefused("GPU 제어가 진행 중입니다. 잠시 후 다시 요청하세요.") from exc
             self.check_gpu()
+            yield
+
+    def critical_deploy(self, job, plan, stage):
+        source, target = job["source"], job["target"]
+        with self.gpu_deployment_guard(plan):
             if plan["discord"]:
                 plan["discord"] = self.active(DISCORD)
             if plan["migration"]:
@@ -434,7 +470,7 @@ Store(sys.argv[1], load_yaml('configs/platform-policy.yaml'))
                     self.phase("이전 커밋 복구 완료")
                 raise
             if not plan["migration"] and job["operation"] == "apply":
-                self.data["rollback"] = {"available": True, "current": target, "target": source}
+                self.data["rollback"] = {"available": True, "current": target, "target": source, "plan": plan}
 
     def work(self):
         with self.mailbox.lock("worker.lock", nonblocking=True):

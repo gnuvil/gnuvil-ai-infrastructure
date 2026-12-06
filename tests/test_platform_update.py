@@ -104,7 +104,7 @@ class PlatformUpdateTests(unittest.TestCase):
         self.assertEqual(status["checkout"], SOURCE)
         self.assertFalse(status["check"]["applicable"])
 
-    def test_apply_checks_gpu_builds_candidate_and_restores_on_health_failure(self):
+    def test_portal_apply_skips_gpu_and_restores_on_health_failure(self):
         job = {"source": SOURCE, "target": TARGET, "operation": "apply", "log": []}
         self.worker.data = {"job": job}
         plan = changes_for(["services/portal/templates/index.html"])
@@ -116,13 +116,83 @@ class PlatformUpdateTests(unittest.TestCase):
                 patch.object(self.worker, "activate", side_effect=[UpdateRefused("상태 검사 실패"), None]):
             with self.assertRaisesRegex(UpdateRefused, "상태 검사 실패"):
                 self.worker.critical_deploy(job, plan, stage)
-        gpu.assert_called_once()
+        gpu.assert_not_called()
         self.assertEqual(build.call_args_list, [call(stage), call(self.worker.root)])
         self.assertEqual(git.call_args_list, [
             call("switch", "--detach", "--no-overwrite-ignore", TARGET),
             call("switch", "--detach", "--no-overwrite-ignore", SOURCE),
         ])
         self.assertEqual(self.mailbox.read()["job"]["phase"], "이전 커밋 복구 완료")
+
+    def test_portal_apply_and_rollback_allow_active_gpu_and_new_reservations(self):
+        now = timestamp(datetime.now(timezone.utc))
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at)
+                          VALUES ('member','builtin:studio','builtin:studio',60,'','ready',?)""", (now,))
+
+        for operation, key, flag in (("apply", "check", "applicable"), ("rollback", "rollback", "available")):
+            request = {"action": "platform-update-request", "data": {"operation": operation, "expected": TARGET},
+                       "identity": {"uid": ADMIN.uid, "groups": list(ADMIN.groups)[0], "token": SECRET}}
+            for path, allowed in (("services/portal/app.py", True), ("scripts/service-controller.py", False)):
+                with self.subTest(operation=operation, path=path):
+                    self.mailbox.save({key: {flag: True, "current": SOURCE, "target": TARGET, "plan": changes_for([path])}})
+                    if allowed:
+                        self.assertTrue(handle(self.store, request, SECRET, updater=self.mailbox)["ok"])
+                        self.assertFalse(self.mailbox.read()["job"]["needs_idle_gpu"])
+                        with self.mailbox.reservation_admission():
+                            pass
+                    else:
+                        with self.assertRaisesRegex(UpdateRefused, "활성 GPU 사용권"):
+                            handle(self.store, request, SECRET, updater=self.mailbox)
+                        self.assertNotIn("job", self.mailbox.read())
+
+    def test_controller_deploy_rechecks_gpu_before_checkout_or_restart(self):
+        job = {"source": SOURCE, "target": TARGET, "operation": "apply", "log": []}
+        self.worker.data = {"job": job}
+        plan = changes_for(["scripts/service-controller.py"])
+        with patch("platform_update.GPU_LOCK", self.mailbox.directory / "gpu.lock"), \
+                patch.object(self.worker, "check_gpu", side_effect=UpdateRefused("GPU 사용 중")) as gpu, \
+                patch.object(self.worker, "git") as git, patch.object(self.worker, "activate") as activate:
+            with self.assertRaisesRegex(UpdateRefused, "GPU 사용 중"):
+                self.worker.critical_deploy(job, plan, self.mailbox.directory / "stage")
+        gpu.assert_called_once()
+        git.assert_not_called()
+        activate.assert_not_called()
+
+    def test_deploy_uses_private_docker_config_under_protected_checkout_parent(self):
+        job = {"source": SOURCE, "target": TARGET, "operation": "apply", "log": []}
+        self.worker.data = {"job": job}
+        project = self.mailbox.directory / "project"
+        project.mkdir()
+        self.worker.root = project
+        (project / "configs").mkdir()
+        for name in ("portal.yaml", "platform-policy.yaml"):
+            (project / "configs" / name).write_text("{}")
+
+        def git(*args, **kwargs):
+            if args[0] == "ls-remote":
+                return f"{TARGET}\trefs/heads/main"
+            if args[:2] == ("worktree", "add"):
+                (Path(args[3]) / "configs").mkdir(parents=True)
+            return ""
+
+        config_paths = []
+
+        def inspect_runtime(job, plan, checkout):
+            config = Path(self.worker.env["DOCKER_CONFIG"])
+            config_paths.append(config)
+            self.assertEqual(config.parent, checkout.parent)
+            self.assertEqual(config.parent.parent, project.parent)
+            self.assertEqual(config.stat().st_mode & 0o777, 0o700)
+            (config / "buildx").mkdir()
+
+        with patch.object(self.worker, "git", side_effect=git), patch.object(self.worker, "local_head", return_value=SOURCE), \
+                patch.object(self.worker, "compare", return_value=["services/portal/app.py"]), \
+                patch.object(self.worker, "changed_local_inputs", return_value=False), patch.object(self.worker, "run"), \
+                patch.object(self.worker, "critical_deploy", side_effect=inspect_runtime):
+            self.worker.deploy(job)
+        self.assertFalse(config_paths[0].exists())
+        self.assertNotIn("DOCKER_CONFIG", self.worker.env)
 
     def test_status_dir_must_be_private(self):
         os.chmod(self.mailbox.directory, 0o755)
