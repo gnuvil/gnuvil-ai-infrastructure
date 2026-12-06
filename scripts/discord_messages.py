@@ -14,6 +14,8 @@ BLUE, GREEN, AMBER, ORANGE, RED, GRAY = 0x3B82F6, 0x22C55E, 0xF59E0B, 0xF97316, 
 FOOTER = "Gnuvil AI Lab"
 
 STYLE = {
+    "reserved": ("📅", BLUE), "reservation_upcoming": ("⏰", ORANGE), "reservation_delayed": ("⚠️", AMBER),
+    "reservation_cancelled": ("📅", GRAY), "reservation_failed": ("❌", RED),
     "queued": ("⏳", BLUE), "starting": ("🚀", AMBER), "ready": ("✅", GREEN), "expiring": ("⏰", ORANGE),
     "extended": ("➕", GREEN), "expired": ("⌛", GRAY), "completed": ("🏁", GRAY), "failed": ("❌", RED),
     "blocked": ("⛔", RED), "recovery_required": ("🛠️", RED), "test": ("🔔", BLUE),
@@ -74,6 +76,14 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
         description = SERVICE_ADVICE
     if lease:
         fields.append(("서비스", plain(lease["name"])))
+        if lease.get("scheduled_at"):
+            for label, field in (("예약 시작", "scheduled_at"), ("예약 종료", "scheduled_end")):
+                stamp = int(datetime.fromisoformat(lease[field]).timestamp())
+                fields.append((label, f"<t:{stamp}:f>"))
+            if event == "ready":
+                title = "✅ 예약한 GPU 서비스가 준비되었습니다"
+            if event == "reservation_delayed":
+                description = lease.get("reservation_delay")
         if event == "queued":
             fields.append(("사용 시간", duration(lease["minutes"])))
             if lease.get("position"):

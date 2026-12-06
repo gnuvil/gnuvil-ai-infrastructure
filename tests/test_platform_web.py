@@ -38,6 +38,48 @@ class PlatformWebTests(unittest.TestCase):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
 
+    def test_update_page_enforces_authentik_and_csrf_and_reads_persisted_job(self):
+        from platform_update import Mailbox
+
+        directory = Path(self.tmp.name) / "updates"
+        directory.mkdir(mode=0o700)
+        self.dispatcher.updater = Mailbox(directory)
+        path = "/platform/admin/updates"
+        admin = {**self.headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 403)
+        self.assertEqual(self.client.get(path + "/status", headers=self.headers).status_code, 403)
+        page = self.client.get(path, headers=admin)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("업데이트 확인", page.text)
+        self.assertEqual(self.client.post(path, headers=admin, data={"operation": "check"}).status_code, 403)
+        headers = {**admin, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        self.assertEqual(self.client.post(path, headers=headers, data={"operation": "check"}).status_code, 200)
+        self.assertIn("실행기 대기", self.client.get(path + "/status", headers=admin).text)
+        self.assertEqual(self.client.post(path, headers=headers, data={"operation": "check"}).status_code, 409)
+
+    def test_reservation_request_and_conflict_use_same_portal_flow(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+
+        self.dispatcher.gpu_enabled = True
+        self.dispatcher.gpu_runtime = SimpleNamespace(builtins={"studio": "Studio"})
+        moment = datetime(2026, 12, 6, tzinfo=timezone.utc)
+        data = {"id": "builtin:studio", "minutes": "60", "mode": "reservation",
+                "date": "2026-12-06", "scheduled_at": "2026-12-06T10:00"}
+        with patch("platform_gpu_queue.utcnow", return_value=moment):
+            page = self.client.get("/platform/queue", headers=self.headers)
+            self.assertIn("시간 지정 예약", page.text)
+            slots = self.client.get("/platform/gpu-availability?day=2026-12-06&minutes=60", headers=self.headers).json()
+            self.assertIn(data["scheduled_at"], [slot["start"] for slot in slots["slots"]])
+            headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+            booked = self.client.post("/platform/gpu-request", headers=headers, data=data)
+            self.assertEqual(booked.status_code, 200)
+            self.assertIn("예약 확정", booked.text)
+            self.assertIn("예약 취소", booked.text)
+            conflict = self.client.post("/platform/gpu-request", headers=headers, data=data)
+            self.assertEqual(conflict.status_code, 400)
+            self.assertIn("GPU 반환 여유 시간과 겹칩니다", conflict.text)
+
     def test_gravatar_requires_trusted_identity_and_valid_single_email(self):
         email = 'Member@Example.org'
         digest = hashlib.sha256(email.lower().encode()).hexdigest()

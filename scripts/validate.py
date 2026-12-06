@@ -63,21 +63,14 @@ if docker:
                                 "published": "8080", "protocol": "tcp"}]:
         raise ValueError("Portal must only publish 127.0.0.1:8080")
     mounts = service.get("volumes", [])
-    if len(mounts) != 12 or any(not mount.get("read_only") for mount in mounts):
+    if len(mounts) != 3 or any(not mount.get("read_only") for mount in mounts):
         raise ValueError("Portal mounts must be restricted and read-only")
-    if {mount["target"] for mount in mounts} != {"/etc/gnuvil-ai/portal.yaml", "/run/gnuvil-ai", "/run/gnuvil-identity/token",
-                                                   "/app/app.py", "/app/service_config.py", "/app/identity.py", "/app/platform_state.py",
-                                                   "/app/platform_auth.py", "/app/platform_ui.py", "/app/platform-policy.yaml",
-                                                   "/app/templates", "/app/static"}:
-        raise ValueError("Portal may not mount Docker or other host paths")
     expected_sources = {
-        "/app/app.py": root / "services/portal/app.py", "/app/templates": root / "services/portal/templates",
-        "/app/static": root / "services/portal/static", "/app/service_config.py": root / "scripts/service_config.py",
-        "/app/identity.py": root / "scripts/identity.py", "/app/platform_state.py": root / "scripts/platform_state.py",
-        "/app/platform_auth.py": root / "scripts/platform_auth.py", "/app/platform_ui.py": root / "scripts/platform_ui.py",
-        "/app/platform-policy.yaml": root / "configs/platform-policy.yaml", "/etc/gnuvil-ai/portal.yaml": root / "configs/portal.yaml",
+        "/etc/gnuvil-ai/portal.yaml": root / "configs/portal.yaml",
         "/run/gnuvil-ai": Path("/run/gnuvil-ai"), "/run/gnuvil-identity/token": Path("/etc/gnuvil-ai/portal-identity-token"),
     }
+    if {mount["target"] for mount in mounts} != set(expected_sources):
+        raise ValueError("Portal may only mount its configuration, identity token and controller socket directory")
     if any(Path(mount.get("source", "")).resolve() != expected_sources[mount["target"]].resolve() for mount in mounts):
         raise ValueError("Portal mount sources must match their declared paths")
     proxy = config["services"].get("portal-proxy")

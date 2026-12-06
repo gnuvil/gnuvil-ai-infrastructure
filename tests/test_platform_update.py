@@ -1,0 +1,130 @@
+"""Fixed update operations with a local mailbox and injected host actions."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import call, patch
+
+from test_platform_state import ADMIN, MEMBER, POLICY
+from platform_api import handle
+from platform_state import Store, timestamp
+from platform_update import Mailbox, UpdateRefused, Worker, changes_for, gpu_impact
+
+SOURCE, TARGET = "a" * 40, "b" * 40
+SECRET = "a" * 48
+
+
+class PlatformUpdateTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.store = Store(root / "platform.sqlite3", POLICY)
+        directory = root / "updates"
+        directory.mkdir(mode=0o700)
+        self.mailbox = Mailbox(directory)
+        self.worker = Worker(root, Path(self.store.path), self.mailbox)
+
+    def test_admin_only_and_request_contains_no_commands(self):
+        def request(actor, action, data):
+            return handle(self.store, {"action": action, "data": data,
+                          "identity": {"uid": actor.uid, "groups": list(actor.groups)[0], "token": SECRET}},
+                          SECRET, updater=self.mailbox)
+
+        for action, data in (("platform-update-status", {}), ("platform-update-request", {"operation": "check"})):
+            with self.assertRaises(PermissionError):
+                request(MEMBER, action, data)
+        self.assertTrue(request(ADMIN, "platform-update-request", {"operation": "check"})["ok"])
+        with self.assertRaises(ValueError):
+            request(ADMIN, "platform-update-request", {"operation": "command", "command": "git status"})
+        self.assertEqual(self.mailbox.read()["job"]["actor"], ADMIN.uid)
+
+    def test_concurrent_requests_pin_one_commit_and_interruption_is_persistent(self):
+        self.mailbox.save({"check": {"applicable": True, "current": SOURCE, "target": TARGET}})
+        with self.assertRaises(UpdateRefused):
+            self.mailbox.submit("apply", ADMIN.uid, SOURCE)
+
+        def submit(actor):
+            try:
+                self.mailbox.submit("apply", actor.uid, TARGET)
+                return True
+            except UpdateRefused:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(submit, (ADMIN, MEMBER))), 1)
+        self.assertEqual(self.mailbox.begin()["job"]["target"], TARGET)
+        with self.assertRaises(UpdateRefused):
+            with self.mailbox.reservation_admission():
+                self.fail("예약을 차단해야 합니다")
+        reopened = Mailbox(self.mailbox.directory)
+        self.assertIsNone(reopened.begin())
+        self.assertEqual(reopened.read()["last"]["status"], "failed")
+        with reopened.reservation_admission():
+            pass
+
+    def test_update_refuses_unsupported_paths_and_selects_affected_services(self):
+        self.assertFalse(any(changes_for(["docs/portal.md"]).values()))
+        plan = changes_for(["services/portal/templates/index.html"])
+        self.assertTrue(plan["portal"] and plan["build"])
+        self.assertFalse(plan["controller"])
+        self.assertTrue(changes_for(["scripts/platform_state.py"])["migration"])
+        for path in ("ansible/playbook.yaml", "services/comfyui/Dockerfile", "scripts/platform_update.py", "compose.yaml"):
+            with self.assertRaises(UpdateRefused):
+                changes_for([path])
+
+    def test_gpu_guard_checks_active_and_near_reservations(self):
+        starts = datetime.now(timezone.utc) + timedelta(minutes=20)
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at,scheduled_at)
+                VALUES ('member','builtin:studio','builtin:studio',60,'','queued',?,?)""",
+                       (timestamp(starts), timestamp(starts)))
+        with closing(self.store.connect()) as db:
+            self.assertTrue(gpu_impact(db)["near"])
+        with patch.object(self.worker, "run") as run:
+            with self.assertRaisesRegex(UpdateRefused, "25분"):
+                self.worker.check_gpu()
+            run.assert_not_called()
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='recovery_required'")
+        with closing(self.store.connect()) as db:
+            self.assertEqual(gpu_impact(db)["active"], "recovery_required")
+
+    def test_worker_persists_safe_failure_and_retains_last_result(self):
+        self.mailbox.save({"check": {"applicable": True, "current": SOURCE, "target": TARGET}})
+        self.mailbox.submit("apply", ADMIN.uid, TARGET)
+        with patch.object(self.worker, "protected"), patch.object(self.worker, "local_head", return_value=SOURCE), \
+                patch.object(self.worker, "deploy", side_effect=UpdateRefused("사전 검증 실패")):
+            self.worker.work()
+        status = self.mailbox.read()
+        self.assertEqual(status["last"]["error"], "사전 검증 실패")
+        self.assertEqual(status["checkout"], SOURCE)
+        self.assertFalse(status["check"]["applicable"])
+
+    def test_apply_checks_gpu_builds_candidate_and_restores_on_health_failure(self):
+        job = {"source": SOURCE, "target": TARGET, "operation": "apply", "log": []}
+        self.worker.data = {"job": job}
+        plan = changes_for(["services/portal/templates/index.html"])
+        stage = self.mailbox.directory / "stage"
+        with patch("platform_update.GPU_LOCK", self.mailbox.directory / "gpu.lock"), \
+                patch.object(self.worker, "check_gpu") as gpu, \
+                patch.object(self.worker, "build_portal") as build, \
+                patch.object(self.worker, "git") as git, \
+                patch.object(self.worker, "activate", side_effect=[UpdateRefused("상태 검사 실패"), None]):
+            with self.assertRaisesRegex(UpdateRefused, "상태 검사 실패"):
+                self.worker.critical_deploy(job, plan, stage)
+        gpu.assert_called_once()
+        self.assertEqual(build.call_args_list, [call(stage), call(self.worker.root)])
+        self.assertEqual(git.call_args_list, [
+            call("switch", "--detach", "--no-overwrite-ignore", TARGET),
+            call("switch", "--detach", "--no-overwrite-ignore", SOURCE),
+        ])
+        self.assertEqual(self.mailbox.read()["job"]["phase"], "이전 커밋 복구 완료")
+
+    def test_status_dir_must_be_private(self):
+        os.chmod(self.mailbox.directory, 0o755)
+        with self.assertRaises(UpdateRefused):
+            Mailbox(self.mailbox.directory)

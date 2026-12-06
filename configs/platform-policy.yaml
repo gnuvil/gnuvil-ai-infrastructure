@@ -34,3 +34,10 @@ leases:
   # false: nobody can extend while another member is waiting for the GPU.
   extend_while_others_wait: false
   max_queued_per_member: 2
+  reservations:
+    horizon_days: 14
+    max_per_member: 3
+    slot_minutes: 30
+    startup_minutes: 5
+    shutdown_minutes: 10
+    reminder_minutes: 15

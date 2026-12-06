@@ -1,0 +1,21 @@
+[Unit]
+Description=Gnuvil AI Lab platform update worker
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+{% if ai_gpu_service_root %}
+Environment=GNUVIL_GPU_SERVICE_ROOT={{ ai_gpu_service_root }}
+{% endif %}
+EnvironmentFile=-/etc/gnuvil-ai/platform.env
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/gnuvil-ai/platform_update.py {{ ai_project_root }} {{ ai_data_root }}/state/platform/updates
+TimeoutStartSec=20min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true

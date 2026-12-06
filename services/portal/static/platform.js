@@ -115,3 +115,59 @@
     return undefined;
   });
 })();
+
+function setupReservationForm(page) {
+  const form = page.querySelector('[data-reservation-form]');
+  if (!form) return;
+  const { mode, date, minutes, scheduled_at: start } = form.elements;
+  const fields = form.querySelector('[data-reservation-fields]');
+  const feedback = form.querySelector('[data-reservation-feedback]');
+  const submit = form.querySelector('button[type="submit"]');
+  let request = null;
+
+  async function refresh() {
+    if (request) request.abort();
+    const scheduled = mode.value === 'reservation';
+    fields.hidden = !scheduled;
+    date.required = scheduled;
+    start.required = scheduled;
+    submit.disabled = scheduled;
+    feedback.textContent = '';
+    start.replaceChildren(new Option('시작 시각 선택', ''));
+    if (!scheduled || !date.value) return;
+
+    const current = new AbortController();
+    request = current;
+    const query = new URLSearchParams({ day: date.value, minutes: minutes.value });
+    feedback.textContent = '예약 가능 시각을 확인하는 중입니다.';
+    try {
+      const response = await fetch('/platform/gpu-availability?' + query, { signal: current.signal });
+      const result = await response.json();
+      if (current.signal.aborted) return;
+      if (!result.ok) {
+        feedback.textContent = result.message || '예약 가능 시각을 확인할 수 없습니다.';
+        return;
+      }
+      for (const slot of result.slots) {
+        const option = new Option(slot.start.slice(11), slot.start);
+        option.dataset.end = slot.end.replace('T', ' ');
+        start.add(option);
+      }
+      feedback.textContent = result.slots.length
+        ? '예약 가능한 시작 시각을 선택하세요.'
+        : result.reasons.join(' ') || '이 날짜에는 예약 가능한 시각이 없습니다.';
+    } catch (error) {
+      if (!current.signal.aborted) feedback.textContent = '예약 가능 시각을 확인할 수 없습니다.';
+    }
+  }
+
+  start.addEventListener('change', () => {
+    submit.disabled = !start.value;
+    feedback.textContent = start.value ? '종료 예정 ' + start.selectedOptions[0].dataset.end + ' (KST)' : '시작 시각을 선택하세요.';
+  });
+  for (const field of [mode, date, minutes]) field.addEventListener('change', refresh);
+  refresh();
+  return () => request?.abort();
+}
+
+window.GnuvilUI.register(setupReservationForm);

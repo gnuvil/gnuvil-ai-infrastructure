@@ -1,0 +1,64 @@
+{% from 'ui/macros.html' import alert, badge %}
+{% set update = result.get('update', {}) %}
+{% set check = update.check or {} %}
+{% set job = update.job or {} %}
+{% set last = update.last or {} %}
+{% set rollback = update.rollback or {} %}
+{% set busy = job.status in ['pending', 'running'] %}
+{% set impact = result.impact or {} %}
+{% set states = {'pending':'대기 중','running':'진행 중','succeeded':'성공','failed':'실패'} %}
+<div id="platform-update-status" class="stack" hx-get="/platform/admin/updates/status" hx-trigger="every 10s" hx-swap="outerHTML" hx-sync="this:drop" data-live>
+  {% if not result.ok %}
+    {% call alert('warning') %}업데이트 상태를 가져올 수 없습니다. 연결이 복구되면 자동으로 다시 확인합니다.{% endcall %}
+  {% elif not result.enabled %}
+    {% call alert('info') %}업데이트 실행기가 비활성화되어 있습니다. 운영자 문서의 Ansible 설정을 확인하세요.{% endcall %}
+  {% else %}
+  <section class="card card-body stack-sm">
+    <h2>배포 버전</h2>
+    <dl class="dl">
+      <div><dt>현재 배포</dt><dd class="break"><code>{{ update.deployed or check.current or '확인 대기' }}</code></dd></div>
+      {% if update.checkout and update.deployed and update.checkout != update.deployed %}<div><dt>현재 Git 체크아웃</dt><dd class="break"><code>{{ update.checkout }}</code> · 배포 상태 확인 필요</dd></div>{% endif %}
+      <div><dt>GitHub main</dt><dd class="break"><code>{{ check.target or '미확인' }}</code>{% if check.checked_at %} · <time data-local-time datetime="{{ check.checked_at }}">{{ check.checked_at }}</time>{% endif %}</dd></div>
+      {% if check %}<div><dt>버전 비교</dt><dd>로컬 {{ check.ahead }}개 앞섬 · main {{ check.behind }}개 앞섬 · 파일 {{ check.changed_count }}개 변경</dd></div>{% endif %}
+      <div><dt>업데이트 가능 여부</dt><dd>{% if check.applicable %}{{ badge('업데이트 가능', 'success') }}{% elif check.reason %}{{ check.reason }}{% elif check and not check.behind %}최신 상태{% else %}업데이트 확인 필요{% endif %}</dd></div>
+      {% if last.finished_at %}<div><dt>마지막 배포 시도</dt><dd><time data-local-time datetime="{{ last.finished_at }}">{{ last.finished_at }}</time> · {{ states[last.status] }}{% if last.error %} · {{ last.error }}{% endif %}</dd></div>{% endif %}
+      <div><dt>GPU 영향</dt><dd>{% if impact.active %}진행 중인 GPU 사용권이 있습니다.{% else %}진행 중인 GPU 사용권 없음{% endif %}
+        {% if impact.upcoming %} · 다음 예약 <time data-local-time datetime="{{ impact.upcoming }}">{{ impact.upcoming }}</time>{% endif %}
+        {% if impact.near %} · 25분 이내 예약으로 배포 제한{% endif %}</dd></div>
+    </dl>
+    <p class="hint">배포 중 GPU 사용권 시작을 잠시 보류합니다. 활성 사용권 또는 25분 이내 예약이 있으면 실행을 거부합니다.</p>
+    <div class="row">
+      <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="check"><button class="btn btn-secondary" type="submit"{% if busy %} disabled{% endif %}>업데이트 확인</button></form>
+      {% if check.applicable %}
+      <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="apply"><input type="hidden" name="expected" value="{{ check.target }}"><button class="btn btn-primary" type="submit" data-confirm="확인한 GitHub main 커밋을 배포할까요? 포털이 잠시 재시작될 수 있습니다."{% if busy or impact.active or impact.near %} disabled{% endif %}>업데이트 실행</button></form>
+      {% endif %}
+      {% if rollback.available %}
+      <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="rollback"><input type="hidden" name="expected" value="{{ rollback.target }}"><button class="btn btn-secondary" type="submit" data-confirm="직전 배포 커밋으로 롤백할까요?"{% if busy or impact.active or impact.near %} disabled{% endif %}>이전 버전으로 롤백</button></form>
+      {% endif %}
+    </div>
+    {% if check.plan and check.plan.migration %}<p class="hint">데이터베이스 코드가 변경됩니다. 이 버전으로 배포한 뒤에는 호스트에서 복구해야 합니다.</p>{% endif %}
+    {% if last.backup %}<p class="hint">SQLite 백업 <code>{{ last.backup }}</code> · 이 배포의 롤백은 호스트에서 처리해야 합니다.</p>{% endif %}
+  </section>
+  {% if job %}
+  <section class="card card-body stack-sm" aria-label="업데이트 작업 상태">
+    <h2>진행 상태</h2>
+    <p role="status">{{ badge(states[job.status], 'danger' if job.status == 'failed' else 'info') }} {{ job.phase }}</p>
+    {% if job.error %}<p>{{ job.error }}</p>{% endif %}
+    {% if job.log %}<ol class="list small">{% for entry in job.log %}<li><time data-local-time datetime="{{ entry.at }}">{{ entry.at }}</time> · {{ entry.message }}</li>{% endfor %}</ol>{% endif %}
+    <p class="hint">호스트 세부 로그는 <code>journalctl -u gnuvil-ai-update.service</code>에서 확인할 수 있습니다.</p>
+  </section>
+  {% endif %}
+  {% if last.log and job.operation == 'check' %}
+  <details class="disclosure"><summary>마지막 배포 단계 기록</summary><ol class="disclosure-body list small">
+    {% for entry in last.log %}<li><time data-local-time datetime="{{ entry.at }}">{{ entry.at }}</time> · {{ entry.message }}</li>{% endfor %}
+  </ol></details>
+  {% endif %}
+  {% if check.changed or check.commits %}
+  <section class="card card-body stack-sm">
+    <h2>GitHub main 변경 사항</h2>
+    <ol class="list small">{% for commit in check.commits %}<li><a class="link" href="https://github.com/gnuvil/gnuvil-ai-infrastructure/commit/{{ commit.sha }}">{{ commit.sha[:8] }}</a> · {{ commit.date }} · {{ commit.subject }}</li>{% endfor %}</ol>
+    <details class="disclosure"><summary>변경된 파일 {{ check.changed_count }}개</summary><ul class="disclosure-body small">{% for file in check.changed %}<li class="break">{{ file }}</li>{% endfor %}{% if check.changed_count > check.changed|length %}<li>외 {{ check.changed_count - check.changed|length }}개</li>{% endif %}</ul></details>
+  </section>
+  {% endif %}
+  {% endif %}
+</div>

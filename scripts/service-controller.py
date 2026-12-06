@@ -22,6 +22,7 @@ import time
 
 from service_config import load_yaml, portal_spec, validate_portal
 from platform_api import Dispatcher
+from platform_update import Mailbox
 from platform_sandbox import legacy_cpu_stopped
 from service_runtime import ControlRefused, container_state, idle_for
 from model_manager import ModelManager
@@ -127,6 +128,8 @@ class Controller:
             os.environ.get("PLATFORM_STATE_PATH", "/srv/ai-data/state/platform/platform.sqlite3"),
             load_yaml(ROOT / "configs/platform-policy.yaml"), os.environ.get("PLATFORM_IDENTITY_TOKEN", ""),
             legacy_stopped=legacy_cpu_stopped)
+        if os.environ.get("PLATFORM_UPDATE_DIR"):
+            self.platform.updater = Mailbox(os.environ["PLATFORM_UPDATE_DIR"])
         self.policy = gpu.read_policy()
         self.compose = gpu.compose_config()
         gpu.validate_compose(self.policy, self.compose)
@@ -334,7 +337,7 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(payload)
             if request == {"action": "snapshot"}:
                 result = {"ok": True, "data": self.server.controller.snapshot()}
-            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-admin-audit", "platform-builtin-gpu-access", "platform-web-route", "platform-image-download-list", "platform-image-download-request", "platform-image-download-clear", "platform-local-images", "platform-registration-image", "platform-storage-status", "platform-gpu-queue", "platform-gpu-history", "platform-gpu-logs", "platform-gpu-cleanup", "platform-gpu-recover", "platform-gpu-recover-absent", "platform-gpu-request", "platform-gpu-cancel", "platform-gpu-extend", "platform-gpu-release", "platform-notification-settings", "platform-notification-update", "platform-notification-test", "platform-discord-status", "platform-discord-begin", "platform-discord-finish", "platform-discord-unlink", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-gpu-attest", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
+            elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-admin-audit", "platform-update-status", "platform-update-request", "platform-builtin-gpu-access", "platform-web-route", "platform-image-download-list", "platform-image-download-request", "platform-image-download-clear", "platform-local-images", "platform-registration-image", "platform-storage-status", "platform-gpu-queue", "platform-gpu-availability", "platform-gpu-history", "platform-gpu-logs", "platform-gpu-cleanup", "platform-gpu-recover", "platform-gpu-recover-absent", "platform-gpu-request", "platform-gpu-cancel", "platform-gpu-extend", "platform-gpu-release", "platform-notification-settings", "platform-notification-update", "platform-notification-test", "platform-discord-status", "platform-discord-begin", "platform-discord-finish", "platform-discord-unlink", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-gpu-attest", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
                 result = self.server.controller.platform.dispatch(request)
             elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
                 result = {"ok": True, "data": self.server.controller.history(request["seconds"])}

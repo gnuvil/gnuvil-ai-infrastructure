@@ -13,7 +13,7 @@
     <div class="lease-now">
       <span class="muted small strong">지금 GPU</span>
       {% if holder %}
-        <div class="row">{{ badge(lease_status(holder.status), lease_tone(holder.status)) }}{% if holder.own %}{{ badge('내 사용권', 'primary') }}{% endif %}</div>
+        <div class="row">{{ badge(lease_status(holder.status), lease_tone(holder.status)) }}{% if holder.scheduled_at %}{{ badge('시간 지정 예약', 'success') }}{% endif %}{% if holder.own %}{{ badge('내 사용권', 'primary') }}{% endif %}</div>
         <div class="lease-service">{{ holder.service_name }}</div>
         <p class="muted small">{{ '내가' if holder.own else (holder.holder_name ~ '님이' if holder.holder_name else '다른 회원이') }} 사용 중 · {{ holder.requested_minutes|minutes }} 신청</p>
         {% if holder.status == 'ready' and lease_view.minutes_remaining is not none %}
@@ -49,6 +49,10 @@
       </div>
     </div>
   </div>
-  <div class="card-body">{% include 'gpu_timeline.html' %}</div>
+  <div class="card-body stack">
+    {% include 'gpu_timeline.html' %}
+    {% set reservations = queue_summary.reservations %}
+    {% include 'gpu_reservations.html' %}
+  </div>
   {% endif %}
 </section>

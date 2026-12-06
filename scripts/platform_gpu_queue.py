@@ -1,11 +1,13 @@
 """Member-facing GPU queue views and controls, independent of its runtime."""
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import json
 import re
 import sqlite3
 
-from platform_state import gpu_drain_overdue, role, timestamp, utcnow
+from platform_state import (KST, ReservationRefused, extension_blocker, gpu_drain_overdue, lease_request_time,
+                            reservation_block, reservation_constraints, reservation_end, reservation_padding,
+                            role, timestamp, utcnow)
 
 
 class GpuQueueUnavailable(Exception):
@@ -20,9 +22,11 @@ class GpuQueue:
 
     def snapshot(self, principal):
         actor = role(principal, self.store.policy)
+        now = utcnow()
         with closing(self.store.connect()) as db:
+            db.execute("BEGIN")
             rows = db.execute("""SELECT l.id, l.owner_uid, l.service_id, l.status, l.requested_minutes,
-                       l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, s.spec,
+                       l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, l.scheduled_at, l.reservation_delay, s.spec,
                        (SELECT min(e.recorded_at) FROM gpu_lease_events e
                         WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at,
                        coalesce(b.work_status,w.work_status) AS work_status, coalesce(b.checked_at,w.checked_at) AS checked_at,
@@ -33,9 +37,11 @@ class GpuQueue:
                        LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
                        LEFT JOIN lease_owner_names n ON n.lease_id=l.id
                        WHERE l.status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')
-                       ORDER BY CASE WHEN l.status='queued' THEN 1 ELSE 0 END, l.id LIMIT 102""").fetchall()
-        active, waiting = None, []
-        for row in rows[:101]:
+                       ORDER BY CASE WHEN l.status='queued' THEN 1 ELSE 0 END, l.scheduled_at, l.id""").fetchall()
+            current = next((row for row in rows if row["status"] != "queued"), None)
+            extend_block = extension_blocker(db, current, self.store.policy, now) if current else None
+        active, waiting, reservations = None, [], []
+        for row in rows:
             own = row['owner_uid'] == principal.uid
             can_manage = own or actor == 'admin'
             name = row['builtin_name'] or (json.loads(row['spec'])['name'] if row['spec'] else row['service_id'])
@@ -51,41 +57,106 @@ class GpuQueue:
             if actor == "admin":
                 item["owner_uid"] = row["owner_uid"]
                 item["drain_overdue"] = gpu_drain_overdue(row, self.store.policy["gpu_jobs"]["drain_warning_seconds"], utcnow())
-            if row['status'] == 'queued': waiting.append(item)
-            else: active = item
-        # Estimate from the current reservation only. Never extrapolate when
-        # there is no known expiry or the GPU is draining or awaiting recovery.
-        estimate = None
+            if row["scheduled_at"]:
+                item["scheduled_at"] = row["scheduled_at"]
+                item["scheduled_end"] = timestamp(reservation_end(row))
+                item["reservation_delay"] = row["reservation_delay"]
+                if row["status"] == "queued" and not self.available and datetime.fromisoformat(row["scheduled_at"]) <= now:
+                    item["reservation_delay"] = "GPU 사용권 실행기 응답을 기다리는 중입니다."
+            if row["status"] != "queued":
+                active = item
+            elif row["scheduled_at"]:
+                reservations.append(item)
+            else:
+                waiting.append(item)
+        scheduling = self.store.policy["leases"]["reservations"]
+        startup, shutdown = reservation_padding(self.store.policy)
+        estimate = now if self.available and not active and reservations else None
         if self.available and active and active["status"] == "ready" and active["expires_at"]:
-            expires = datetime.fromisoformat(active["expires_at"])
-            if expires > utcnow():
-                estimate = expires
-        for item in waiting:
-            item["estimated_start_at"] = timestamp(estimate) if estimate else None
-            if estimate:
-                estimate += timedelta(minutes=item["requested_minutes"])
+            expiry = datetime.fromisoformat(active["expires_at"])
+            if expiry > now:
+                estimate = expiry + shutdown if reservations else expiry
+        windows = [(datetime.fromisoformat(item["scheduled_at"]), datetime.fromisoformat(item["scheduled_end"]) + shutdown)
+                   for item in reservations]
+        if windows and windows[0][0] <= now:
+            estimate = None
+        remaining = waiting[:101]
+        for item in remaining:
+            item["estimated_start_at"] = None
+        # Simulate the same first-fitting FIFO rule across the reservation gaps.
+        for start, end in windows + [(None, None)]:
+            if estimate is None:
+                break
+            available = []
+            for item in remaining:
+                length = timedelta(minutes=item["requested_minutes"])
+                if windows:
+                    length += startup + shutdown
+                if start and estimate + length > start:
+                    available.append(item)
+                    continue
+                item["estimated_start_at"] = timestamp(estimate)
+                estimate += length
+            remaining = available
+            if end:
+                estimate = max(estimate, end)
         if active:
-            leases = self.store.policy['leases']
-            active_owner = next(row['owner_uid'] for row in rows if row['id'] == active['id'])
-            block = None
-            if active['extensions'] >= leases['max_extensions']:
-                block = 'limit'
-            elif not leases['extend_while_others_wait'] and any(
-                    row['status'] == 'queued' and row['owner_uid'] != active_owner for row in rows):
-                block = 'waiting'
-            active['extend_block'] = block
-        return {'available': self.available, 'builtins': self.builtins, 'web_services': self.web_services, 'active': active, 'waiting': waiting,
-                'truncated': len(rows) > 101, 'max_extensions': self.store.policy['leases']['max_extensions'],
-                'extension_minutes': self.store.policy['leases']['extension_minutes']}
+            active["extend_block_reason"] = extend_block
+            if not extend_block:
+                active["extend_block"] = None
+            elif active["extensions"] >= self.store.policy["leases"]["max_extensions"]:
+                active["extend_block"] = "limit"
+            elif "대기 중" in extend_block:
+                active["extend_block"] = "waiting"
+            else:
+                active["extend_block"] = "unavailable"
+        return {"available": self.available, "builtins": self.builtins, "web_services": self.web_services,
+                "active": active, "waiting": waiting[:101], "reservations": [item for index, item in enumerate(reservations) if index < 150 or item["own"]],
+                "reservations_truncated": len(reservations) > 150, "reservation_policy": scheduling,
+                "reservation_from": now.astimezone(KST).date().isoformat(),
+                "reservation_until": (now.astimezone(KST) + timedelta(days=scheduling["horizon_days"])).date().isoformat(),
+                "truncated": len(waiting) > 101, "max_extensions": self.store.policy["leases"]["max_extensions"],
+                "extension_minutes": self.store.policy["leases"]["extension_minutes"]}
 
-    def request(self, principal, service_id, minutes, *, name=None):
-        lease_id = self._enqueue(principal, service_id, minutes)
+    def availability(self, principal, day, minutes):
+        role(principal, self.store.policy)
+        if not self.available:
+            raise GpuQueueUnavailable("GPU 사용권 실행기가 연결되지 않았습니다.")
+        if (type(minutes) is not int or minutes not in self.store.policy["leases"]["durations_minutes"]
+                or not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)):
+            raise ReservationRefused("예약 날짜와 사용 시간을 확인하세요.")
+        now = utcnow()
+        try:
+            midnight = datetime.combine(date.fromisoformat(day), time.min, KST)
+        except ValueError as exc:
+            raise ReservationRefused("예약 날짜를 확인하세요.") from exc
+        horizon = self.store.policy["leases"]["reservations"]["horizon_days"]
+        if not now.astimezone(KST).date() <= midnight.date() <= (now.astimezone(KST) + timedelta(days=horizon)).date():
+            raise ReservationRefused("예약 가능 기간을 벗어났습니다.")
+        with closing(self.store.connect()) as db:
+            db.execute("BEGIN")
+            constraints = reservation_constraints(db, principal, self.store.policy, now)
+        options, reasons = [], set()
+        step = self.store.policy["leases"]["reservations"]["slot_minutes"]
+        for offset in range(0, 1440, step):
+            start = midnight + timedelta(minutes=offset)
+            reason = reservation_block(start, minutes, self.store.policy, constraints)
+            if reason:
+                reasons.add(reason)
+            else:
+                end = start + timedelta(minutes=minutes)
+                options.append({"start": start.isoformat(timespec="minutes")[:16],
+                                "end": end.isoformat(timespec="minutes")[:16]})
+        return {"slots": options, "reasons": sorted(reasons)}
+
+    def request(self, principal, service_id, minutes, *, name=None, scheduled_at=None):
+        lease_id = self._enqueue(principal, service_id, minutes, scheduled_at)
         self.store.record_lease_owner_name(principal, lease_id, name)
         return lease_id
 
-    def _enqueue(self, principal, service_id, minutes):
+    def _enqueue(self, principal, service_id, minutes, scheduled_at):
         if not self.available:
-            raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
+            raise GpuQueueUnavailable("GPU 사용권 실행기가 연결되지 않았습니다.")
         try:
             if isinstance(service_id, str) and service_id.startswith("builtin:"):
                 key = service_id.removeprefix("builtin:")
@@ -94,17 +165,17 @@ class GpuQueue:
                 if key not in self.builtins or type(minutes) is not int or minutes not in settings["durations_minutes"]:
                     raise ValueError("내장 서비스 또는 사용 시간을 확인하세요.")
                 with self.store.transaction() as db:
-                    count = db.execute("SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'", (principal.uid,)).fetchone()[0]
-                    if count >= settings["max_queued_per_member"]:
-                        raise ValueError("대기 작업 수 제한에 도달했습니다.")
-                    cursor = db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at)
-                        VALUES (?,?,?,?, '', 'queued', ?)""", (principal.uid, service_id, service_id, minutes, timestamp(utcnow())))
+                    now = utcnow()
+                    scheduled = lease_request_time(db, principal, minutes, scheduled_at, self.store.policy, now)
+                    cursor = db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at,scheduled_at)
+                        VALUES (?,?,?,?, '', 'queued', ?, ?)""", (principal.uid, service_id, service_id, minutes, timestamp(now), scheduled))
                     db.execute("INSERT INTO builtin_gpu_leases(lease_id,service,name) VALUES (?,?,?)",
                                (cursor.lastrowid, key, self.builtins[key]))
                     return cursor.lastrowid
-            return self.store.request_lease(principal, service_id, service_id, minutes, allowed_modes={"job", "service"} if service_id in self.web_services else {"job"})
+            modes = {"job", "service"} if isinstance(service_id, str) and service_id in self.web_services else {"job"}
+            return self.store.request_lease(principal, service_id, service_id, minutes, allowed_modes=modes, scheduled_at=scheduled_at)
         except sqlite3.IntegrityError as exc:
-            raise ValueError('이미 해당 서비스에 대한 대기 또는 사용권이 있습니다.') from exc
+            raise ValueError("이미 해당 서비스에 대한 대기 또는 사용권이 있습니다.") from exc
 
     def cancel(self, principal, lease_id):
         if type(lease_id) is not int or lease_id < 1:
@@ -137,7 +208,7 @@ class GpuQueue:
             raise ValueError("GPU 이력 검색 날짜를 확인하세요.")
 
         query = """SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
-                          l.ended_at, l.reason, CASE WHEN r.lease_id IS NULL THEN coalesce(b.exit_code,w.exit_code) END AS exit_code,
+                          l.ended_at, l.reason, l.scheduled_at, CASE WHEN r.lease_id IS NULL THEN coalesce(b.exit_code,w.exit_code) END AS exit_code,
                           coalesce(b.name,json_extract(s.spec,'$.name'),l.service_id) AS service_name,
                           CASE WHEN r.lease_id IS NULL THEN coalesce(b.work_status,w.work_status) END AS work_status,
                           ((w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AND c.lease_id IS NULL AND r.lease_id IS NULL) AS has_workload,

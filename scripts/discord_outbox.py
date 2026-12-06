@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from discord_bot_client import DeliveryError, DeliveryRateLimited
 from discord_messages import notice_embed, portal_button
 from platform_discord_control import ButtonRefused
-from platform_state import extension_blocker, timestamp, utcnow
+from platform_state import extension_blocker, reservation_end, timestamp, utcnow
 
 MAX_ATTEMPTS = 7
 
@@ -28,13 +28,17 @@ class Outbox:
             return {"name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
                     "extensions": row["extensions"], "max_extensions": policy["max_extensions"],
                     "extension_minutes": policy["extension_minutes"],
-                    "position": db.execute("SELECT count(*) FROM leases WHERE status='queued' AND id<=?",
-                                           (lease_id,)).fetchone()[0] if row["status"] == "queued" else None,
+                    "scheduled_at": row["scheduled_at"],
+                    "scheduled_end": timestamp(reservation_end(row)) if row["scheduled_at"] else None,
+                    "reservation_delay": row["reservation_delay"], "status": row["status"],
+                    "position": db.execute("SELECT count(*) FROM leases WHERE status='queued' AND scheduled_at IS NULL AND id<=?",
+                                           (lease_id,)).fetchone()[0] if row["status"] == "queued" and not row["scheduled_at"] else None,
                     "extend_blocker": extension_blocker(db, row, self.store.policy, now) if row["status"] == "ready" else None}
 
     def _buttons(self, event, lease_id, discord_id, view, now):
         """Link first, then the signed controls the lease can really use right now."""
-        buttons = [self.portal] if self.portal and event == "ready" else []
+        buttons = [self.portal] if self.portal and (event == "ready" or event == "reserved"
+                                                     or event.startswith("reservation_")) else []
         if self.controls is not None and event in {"ready", "expiring", "extended"}:
             actions = [("연장", "extend", 1), ("반환", "release", 2)]
             for label, action, style in actions:
@@ -104,13 +108,16 @@ class Outbox:
         is_reminder = row["event"] == "expiring"
         stale = is_reminder and (row["lease_status"] != "ready" or row["current_expiry"] != row["reminder_expiry"]
             or self._warning_threshold(row["reminder_expiry"], now) != row["threshold"])
+        is_lease = row["category"] == "lease"
+        view = self._lease_view(row["object_id"], now) if permitted and is_lease else None
+        if row["event"] in {"reservation_upcoming", "reservation_delayed"}:
+            stale = (not view or view["status"] != "queued"
+                     or (row["event"] == "reservation_upcoming" and datetime.fromisoformat(view["scheduled_at"]) <= now))
         if not permitted or stale:
             with self.store.transaction() as db:
                 db.execute("UPDATE discord_outbox SET delivered_at=?, last_error=? WHERE id=? AND delivered_at IS NULL",
                            (timestamp(now), "stale" if stale else "disabled", row["id"]))
             return True
-        is_lease = row["category"] == "lease"
-        view = self._lease_view(row["object_id"], now) if is_lease else None
         buttons = self._buttons(row["event"], row["object_id"], row["discord_id"], view, now) if is_lease else []
         embed = notice_embed(row["event"], threshold=row["threshold"], lease=view, now=now,
                              number=row["object_id"] if row["category"] != "test" else None,

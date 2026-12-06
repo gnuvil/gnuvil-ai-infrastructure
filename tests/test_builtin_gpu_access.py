@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, call, patch
 
 from test_platform_state import ADMIN, MEMBER, OTHER, POLICY
 from platform_builtin_gpu import BuiltinRuntime
@@ -61,6 +61,23 @@ class BuiltinJobTests(unittest.TestCase):
 
 
 class BuiltinAccessTests(unittest.TestCase):
+    def test_companion_can_finish_accepted_jobs_before_primary_admission_closes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "platform.db", POLICY)
+            service = {"mode": "service", "probe_socket": "/run/gnuvil-comfyui/lifecycle.sock",
+                       "companion_probe_sockets": ["/run/gnuvil-studio/lifecycle.sock"], "companions": ["studio"]}
+            runtime = BuiltinRuntime(POLICY, Mock(), store, Mock(), {"services": {"comfyui": service}},
+                                     project="project", compose={})
+            lease = GpuQueue(store, available=True, builtins=runtime.builtins).request(MEMBER, "builtin:comfyui", 30)
+            with patch.object(runtime, "_owned_builtin"), patch(
+                "platform_builtin_gpu.hold_drain_services", side_effect=[False, True, True]
+            ) as drain:
+                self.assertEqual(runtime.drain("builtin:comfyui", lease), "busy")
+                drain.assert_called_once_with([{"probe_socket": "/run/gnuvil-studio/lifecycle.sock"}])
+                self.assertEqual(runtime.drain("builtin:comfyui", lease), "idle")
+                self.assertEqual(drain.call_args_list[-2:], [call([{"probe_socket": "/run/gnuvil-studio/lifecycle.sock"}]),
+                                                           call([runtime._spec("comfyui")])])
+
     def test_owner_companion_expiry_and_workload_changes(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "platform.db", POLICY)

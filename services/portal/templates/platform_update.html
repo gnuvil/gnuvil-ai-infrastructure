@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert %}
+{% set active_page = 'admin' %}
+{% block title %}플랫폼 업데이트{% endblock %}
+{% block crumbs %}<a href="/platform/admin">관리자</a>{{ icon('chevron-right') }}{% endblock %}
+{% block page_name %}플랫폼 업데이트{% endblock %}
+{% block content %}
+<div class="platform stack" data-csrf="{{ csrf }}">
+  <div class="page-header"><div><h1>플랫폼 업데이트</h1><p>GitHub main을 기준으로 배포된 버전을 확인하고 업데이트를 요청합니다.</p></div><a class="btn btn-secondary" href="/platform/admin">{{ icon('arrow-left') }}관리자</a></div>
+  {% if message %}{% call alert(message_tone, flash=true) %}{{ message }}{% endcall %}{% endif %}
+  {% include 'platform_update_status.html' %}
+</div>
+{% endblock %}

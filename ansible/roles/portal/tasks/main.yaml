@@ -8,6 +8,22 @@
   changed_when: false
   check_mode: false
 
+- name: Validate the site-managed GPU service tree
+  when: ai_gpu_service_root | length > 0
+  block:
+    - name: Require a safe absolute GPU service tree path
+      ansible.builtin.assert:
+        that: ai_gpu_service_root is match('^/[A-Za-z0-9_./-]+/services$')
+
+    - name: Verify the protected site-managed GPU checkout
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - "{{ ai_project_root }}/scripts/check-controller-files.py"
+          - "{{ ai_gpu_service_root | dirname }}"
+      changed_when: false
+      check_mode: false
+
 - name: Create the dedicated portal socket group
   ansible.builtin.group:
     name: gnuvil-portal
@@ -133,6 +149,9 @@
     - not member_gateway_enabled | bool
     - disabled_member_gateway_unit.stat.exists | default(false)
     - not ansible_check_mode
+
+- name: Configure the optional platform update worker
+  ansible.builtin.import_tasks: update.yaml
 
 - name: Install the host controller systemd unit
   ansible.builtin.template:
