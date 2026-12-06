@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime
 import json
 import ipaddress
+import time
 
 from platform_sandbox import RuntimeRefused, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
@@ -11,6 +12,10 @@ from service_config import service_spec
 from service_runtime import ControlRefused, hold_drain_services, http_ready, lifecycle_probes, probe
 
 NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "gpu-smoke": "GPU 진단 (gpu-smoke)"}
+# A web page fires many requests at once. Re-inspecting the containers for each one
+# exceeded the portal's 4 s budget while a model loaded, so a confirmed container
+# match is reused briefly; the lease's owner, state and expiry are read every time.
+PROOF_REUSE_SECONDS = 10
 
 
 class BuiltinRuntime(GpuDockerRuntime):
@@ -18,6 +23,7 @@ class BuiltinRuntime(GpuDockerRuntime):
         super().__init__(policy, membership, store, gpu, gpu_policy, **kwargs)
         self.project, self.compose = project, compose
         self.builtins = {key: name for key, name in NAMES.items() if key in gpu_policy["services"]}
+        self._verified = {}
 
     def authorize_access(self, principal, target):
         """Authorize each new proxy request against the running lease owner."""
@@ -35,8 +41,15 @@ class BuiltinRuntime(GpuDockerRuntime):
         if binding is None:
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
         proof = json.loads(binding["workload"])
-        if target not in proof["targets"] or self._proof(group, local_only=True) != proof:
+        if target not in proof["targets"]:
             raise PermissionError("사용권과 실행 중인 서비스가 일치하지 않습니다.")
+        key, clock = (group, binding["lease_id"], binding["workload"]), time.monotonic()
+        if self._verified.get(key, 0) <= clock:
+            if self._proof(group, local_only=True) != proof:
+                self._verified.pop(key, None)
+                raise PermissionError("사용권과 실행 중인 서비스가 일치하지 않습니다.")
+            self._verified = {item: until for item, until in self._verified.items() if until > clock}
+            self._verified[key] = clock + PROOF_REUSE_SECONDS
         # A return or expiry may have occurred while inspecting the containers.
         with closing(self.store.connect()) as db:
             ready = db.execute("SELECT 1 FROM leases WHERE id=? AND status IN ('ready','recovery_required') AND expires_at>?",

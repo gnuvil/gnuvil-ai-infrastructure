@@ -84,6 +84,11 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
                 title = "✅ 예약한 GPU 서비스가 준비되었습니다"
             if event == "reservation_delayed":
                 description = lease.get("reservation_delay")
+        if event == "failed" and lease.get("reason") == "admin_takedown":
+            # Not the member's job failing: an administrator ended the lease on purpose.
+            title = "🛑 운영진이 GPU 서비스를 내렸습니다"
+            color = GRAY
+            description = "운영진이 서비스를 내리고 사용권을 끝냈습니다. 계속 쓰려면 다시 신청해 주세요."
         if event == "queued":
             fields.append(("사용 시간", duration(lease["minutes"])))
             if lease.get("position"):

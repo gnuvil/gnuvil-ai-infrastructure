@@ -19,7 +19,7 @@ from member_gpu_lifecycle import LIFECYCLE_PORT
 from platform_compose import sandbox_compose
 from platform_image import assess_image
 from platform_member_storage import MemberStorage
-from platform_sandbox import CONTAINER_ID, RuntimeRefused, SandboxRuntime, WorkloadChanged, private_network
+from platform_sandbox import CHECK_TIMEOUT, CONTAINER_ID, RuntimeRefused, SandboxRuntime, WorkloadChanged, private_network
 from platform_state import role, timestamp, utcnow, validate_spec
 from service_runtime import hold_drain_services, probe
 
@@ -40,7 +40,7 @@ class GpuDockerRuntime(SandboxRuntime):
         return self.gpu.gpu_lock()
 
     def _uuid(self):
-        result = self.gpu.run(('nvidia-smi', '--query-gpu=uuid,compute_cap', '--format=csv,noheader,nounits'), timeout=3)
+        result = self.gpu.run(('nvidia-smi', '--query-gpu=uuid,compute_cap', '--format=csv,noheader,nounits'), timeout=CHECK_TIMEOUT)
         lines = result.strip().splitlines()
         if len(lines) != 1:
             raise RuntimeRefused('one V100 GPU is required')
@@ -51,7 +51,7 @@ class GpuDockerRuntime(SandboxRuntime):
 
     def _running_gpu_containers(self):
         found = set()
-        ids = self.command(('ps', '--quiet', '--no-trunc'), timeout=3).splitlines()
+        ids = self.command(('ps', '--quiet', '--no-trunc'), timeout=CHECK_TIMEOUT).splitlines()
         if len(ids) > 256 or len(ids) != len(set(ids)) or any(not CONTAINER_ID.fullmatch(item) for item in ids):
             raise RuntimeRefused('running container inventory unavailable')
         for container_id in ids:
@@ -134,7 +134,7 @@ class GpuDockerRuntime(SandboxRuntime):
         if available < spec['memory_mib'] + limits['min_free_memory_mib']: return False
         root = self._info()
         if shutil.disk_usage(root).free // 1048576 < limits['min_free_disk_mib']: return False
-        ids = self.command(('ps', '--all', '--quiet', '--no-trunc', '--filter', 'label=' + GPU_LABEL), timeout=3).splitlines()
+        ids = self.command(('ps', '--all', '--quiet', '--no-trunc', '--filter', 'label=' + GPU_LABEL), timeout=CHECK_TIMEOUT).splitlines()
         if any(not CONTAINER_ID.fullmatch(item) for item in ids): return False
         return len(ids) < limits['max_retained_containers']
 

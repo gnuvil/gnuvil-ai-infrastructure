@@ -265,33 +265,57 @@ class Scheduler:
         LOG.warning("GPU lease %d was taken down by an administrator", lease_id)
 
     def _heal(self, row, now):
-        """Give a lease back once its exact workload is verified again after a failed check."""
+        """Continue a lease whose failed check said nothing about its workload, once that workload is verified again.
+
+        Still running: back to ready (or draining when expired or returned), or back to
+        starting if it never became ready. Exited: closed like a normal stop, but only
+        once the GPU is confirmed idle. Anything unverifiable stays for an administrator.
+        """
         lease_id = row["id"]
-        if not row["expires_at"]:
-            return  # It never became ready: an administrator decides.
         try:
             if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
                 return
             result = self.runtime.work_result(row["service_id"], lease_id) if hasattr(self.runtime, "work_result") else "running"
+            idle = result in {"completed", "failed"} and self.runtime.gpu_idle() is True
         except Exception as error:
             if lease_id not in self.heal_logged:
                 LOG.warning("GPU lease %d is still unverified: %s: %s", lease_id, type(error).__name__, str(error)[:300])
                 self.heal_logged.add(lease_id)
             return
-        if result != "running":
-            return  # The workload ended: the administrator's recovery or takedown closes it.
-        expired = datetime.fromisoformat(row["expires_at"]) <= now
-        if expired or row["release_requested_at"]:
+        ended = None
+        if result in {"completed", "failed"}:
+            if not idle:
+                return  # The GPU must be seen free before anyone else can have it.
+            target, reason, ended = result, "workload exited", timestamp(now)
+        elif result != "running":
+            return
+        elif not row["expires_at"]:
+            target, reason = "starting", None  # Readiness decides again and sets the expiry.
+        elif datetime.fromisoformat(row["expires_at"]) <= now or row["release_requested_at"]:
+            expired = datetime.fromisoformat(row["expires_at"]) <= now
             target, reason = "draining", "lease expired" if expired else "released early"
         else:
             target, reason = "ready", None
         with self.store.transaction() as db:
-            changed = db.execute("""UPDATE leases SET status=?, reason=? WHERE id=? AND status='recovery_required'
-                                    AND reason=?""", (target, reason, lease_id, row["reason"])).rowcount
+            changed = db.execute("""UPDATE leases SET status=?, reason=?, ended_at=coalesce(?, ended_at)
+                                    WHERE id=? AND status='recovery_required' AND reason=?""",
+                                 (target, reason, ended, lease_id, row["reason"])).rowcount
+            if changed and target in {"ready", "starting"}:
+                self._quiet_recovery(db, lease_id, now)
         if changed:
             self.heal_logged.discard(lease_id)
             self.failing_since.pop(lease_id, None)
             LOG.warning("GPU lease %d verified again after '%s'; now %s", lease_id, row["reason"], target)
+
+    @staticmethod
+    def _quiet_recovery(db, lease_id, now):
+        """A hiccup the member never heard about stays silent; one they heard about ends with the update."""
+        unsent = db.execute("""SELECT 1 FROM discord_outbox WHERE category='lease' AND object_id=?
+                               AND event='recovery_required' AND delivered_at IS NULL""", (lease_id,)).fetchone()
+        if unsent:
+            db.execute("""UPDATE discord_outbox SET delivered_at=?, last_error='stale'
+                          WHERE category='lease' AND object_id=? AND delivered_at IS NULL
+                          AND event IN ('recovery_required', 'ready', 'starting')""", (timestamp(now), lease_id))
 
     def _active(self, row, now):
         state, lease_id = row["status"], row["id"]
@@ -301,89 +325,7 @@ class Scheduler:
         if state in {"blocked", "recovery_required"}:
             return
         try:
-            # CLI administrators may override leases while holding the same GPU
-            # lock. Before every later transition, positively verify that the
-            # exact lease-bound workload is still the one running. A stale or
-            # unverifiable observation must never drain or stop a replacement.
-            if state in {"ready", "draining", "stopping"}:
-                if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
-                    self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
-                    return
-            if state == "starting":
-                readiness = self.runtime.readiness(row["service_id"], lease_id)
-                if readiness == "ready":
-                    if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
-                        self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
-                    else:
-                        # Recheck the next booking under the same write lock as the expiry.
-                        with self.store.transaction() as db:
-                            upcoming = next_reservation(db)
-                            _, shutdown = reservation_padding(self.store.policy)
-                            if row["scheduled_at"]:
-                                expires = min(reservation_end(row), upcoming - shutdown) if upcoming else reservation_end(row)
-                                minutes = None
-                            else:
-                                minutes = allocation_minutes(row, now, upcoming, shutdown, self.store.policy)
-                                expires = now + timedelta(minutes=minutes or 0)
-                            if expires <= now:
-                                db.execute("""UPDATE leases SET status='draining', reason='allocation window no longer fits', expires_at=?
-                                    WHERE id=? AND status='starting'""", (timestamp(expires), lease_id))
-                                if row["scheduled_at"]:
-                                    reservation_notice(db, lease_id, "reservation_failed")
-                            else:
-                                db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?, allocated_minutes=?
-                                    WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), minutes, lease_id))
-                elif readiness in {"completed", "failed"}:
-                    if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
-                        self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
-                    elif self.runtime.gpu_idle() is True:
-                        self._update(lease_id, state, readiness, "workload exited", started_at=timestamp(now), ended_at=timestamp(now))
-                elif readiness != "starting":
-                    self._update(lease_id, state, "recovery_required", "readiness uncertain or failed")
-            elif state == "ready":
-                if hasattr(self.runtime, "work_result"):
-                    result = self.runtime.work_result(row["service_id"], lease_id)
-                    if result in {"completed", "failed"}:
-                        if self.runtime.gpu_idle() is True:
-                            self._update(lease_id, state, result, "workload exited", ended_at=timestamp(now))
-                        return
-                    if result != "running":
-                        self._update(lease_id, state, "recovery_required", "workload status could not be verified")
-                        return
-                self.failing_since.pop(lease_id, None)  # Verified: any earlier failure was transient.
-                if datetime.fromisoformat(row["expires_at"]) <= now:
-                    # A concurrent extension is serialized with this transition;
-                    # recheck the current expiry under the same write transaction.
-                    with self.store.transaction() as db:
-                        db.execute("UPDATE leases SET status='draining', reason='lease expired' WHERE id=? AND status='ready' AND expires_at<=?",
-                                   (lease_id, timestamp(now)))
-            elif state == "draining":
-                # A busy response must leave new submissions blocked across ticks.
-                result = self.runtime.drain(row["service_id"], lease_id)
-                if result == "idle":
-                    self._update(lease_id, state, "stopping", row["reason"])
-                elif result != "busy":
-                    self._update(lease_id, state, "recovery_required", "drain could not be verified")
-                elif (self.warned_drain_lease_id != lease_id
-                      and gpu_drain_overdue(row, self.store.policy["gpu_jobs"]["drain_warning_seconds"], now)):
-                    logging.getLogger("gnuvil.controller").warning(
-                        "GPU lease %d is still draining and requires operator attention", lease_id)
-                    self.warned_drain_lease_id = lease_id
-            elif state == "stopping":
-                # stop() must not force kill, and must identify the same lease.
-                if self.runtime.stop(row["service_id"], lease_id) is not True:
-                    self._update(lease_id, state, "recovery_required", "graceful stop could not be verified")
-                elif self.runtime.gpu_idle() is True:
-                    outcome = self.runtime.work_result(row["service_id"], lease_id) if hasattr(self.runtime, "work_result") else "completed"
-                    if outcome not in {"completed", "failed"}:
-                        self._update(lease_id, state, "recovery_required", "workload exit could not be verified")
-                    else:
-                        if row["reason"] == "allocation window no longer fits":
-                            self._update(lease_id, state, "failed", row["reason"], ended_at=timestamp(now))
-                        else:
-                            self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
-                else:
-                    self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
+            self._advance(row, now)
         except WorkloadChanged as error:
             # A different container or another GPU workload is never waited out.
             LOG.warning("GPU lease %d workload changed while %s: %s", lease_id, state, error)
@@ -391,10 +333,103 @@ class Scheduler:
             self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
         except Exception as error:
             LOG.warning("GPU lease %d check failed while %s: %s: %s", lease_id, state, type(error).__name__, str(error)[:300])
-            if state == "ready":
-                # One slow docker, nvidia-smi or probe call must not strand a working lease.
-                first = self.failing_since.setdefault(lease_id, now)
-                if now - first < TRANSIENT_GRACE:
-                    return
+            # One slow docker, nvidia-smi or probe call must not strand a lease in any
+            # step. Nothing moves to the next member while a check is failing.
+            first = self.failing_since.setdefault(lease_id, now)
+            if now - first < TRANSIENT_GRACE:
+                if state == "ready" and datetime.fromisoformat(row["expires_at"]) <= now:
+                    # Expiry needs no runtime call; the drain step re-verifies the workload.
+                    with self.store.transaction() as db:
+                        db.execute("""UPDATE leases SET status='draining', reason='lease expired'
+                                      WHERE id=? AND status='ready' AND expires_at<=?""", (lease_id, timestamp(now)))
+                return
             self.failing_since.pop(lease_id, None)
             self._update(lease_id, state, "recovery_required", "runtime check failed")
+        else:
+            self.failing_since.pop(lease_id, None)
+
+    def _advance(self, row, now):
+        """One verified step for an active lease; `_active` judges any exception."""
+        state, lease_id = row["status"], row["id"]
+        # CLI administrators may override leases while holding the same GPU
+        # lock. Before every later transition, positively verify that the
+        # exact lease-bound workload is still the one running. A stale or
+        # unverifiable observation must never drain or stop a replacement.
+        if state in {"ready", "draining", "stopping"}:
+            if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
+                return
+        if state == "starting":
+            readiness = self.runtime.readiness(row["service_id"], lease_id)
+            if readiness == "ready":
+                if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                    self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
+                else:
+                    # Recheck the next booking under the same write lock as the expiry.
+                    with self.store.transaction() as db:
+                        upcoming = next_reservation(db)
+                        _, shutdown = reservation_padding(self.store.policy)
+                        if row["scheduled_at"]:
+                            expires = min(reservation_end(row), upcoming - shutdown) if upcoming else reservation_end(row)
+                            minutes = None
+                        else:
+                            minutes = allocation_minutes(row, now, upcoming, shutdown, self.store.policy)
+                            expires = now + timedelta(minutes=minutes or 0)
+                        if expires <= now:
+                            db.execute("""UPDATE leases SET status='draining', reason='allocation window no longer fits', expires_at=?
+                                WHERE id=? AND status='starting'""", (timestamp(expires), lease_id))
+                            if row["scheduled_at"]:
+                                reservation_notice(db, lease_id, "reservation_failed")
+                        else:
+                            db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?, allocated_minutes=?
+                                WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), minutes, lease_id))
+            elif readiness in {"completed", "failed"}:
+                if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                    self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
+                elif self.runtime.gpu_idle() is True:
+                    self._update(lease_id, state, readiness, "workload exited", started_at=timestamp(now), ended_at=timestamp(now))
+            elif readiness != "starting":
+                self._update(lease_id, state, "recovery_required", "readiness uncertain or failed")
+        elif state == "ready":
+            if hasattr(self.runtime, "work_result"):
+                result = self.runtime.work_result(row["service_id"], lease_id)
+                if result in {"completed", "failed"}:
+                    if self.runtime.gpu_idle() is True:
+                        self._update(lease_id, state, result, "workload exited", ended_at=timestamp(now))
+                    return
+                if result != "running":
+                    self._update(lease_id, state, "recovery_required", "workload status could not be verified")
+                    return
+            if datetime.fromisoformat(row["expires_at"]) <= now:
+                # A concurrent extension is serialized with this transition;
+                # recheck the current expiry under the same write transaction.
+                with self.store.transaction() as db:
+                    db.execute("UPDATE leases SET status='draining', reason='lease expired' WHERE id=? AND status='ready' AND expires_at<=?",
+                               (lease_id, timestamp(now)))
+        elif state == "draining":
+            # A busy response must leave new submissions blocked across ticks.
+            result = self.runtime.drain(row["service_id"], lease_id)
+            if result == "idle":
+                self._update(lease_id, state, "stopping", row["reason"])
+            elif result != "busy":
+                self._update(lease_id, state, "recovery_required", "drain could not be verified")
+            elif (self.warned_drain_lease_id != lease_id
+                  and gpu_drain_overdue(row, self.store.policy["gpu_jobs"]["drain_warning_seconds"], now)):
+                logging.getLogger("gnuvil.controller").warning(
+                    "GPU lease %d is still draining and requires operator attention", lease_id)
+                self.warned_drain_lease_id = lease_id
+        elif state == "stopping":
+            # stop() must not force kill, and must identify the same lease.
+            if self.runtime.stop(row["service_id"], lease_id) is not True:
+                self._update(lease_id, state, "recovery_required", "graceful stop could not be verified")
+            elif self.runtime.gpu_idle() is True:
+                outcome = self.runtime.work_result(row["service_id"], lease_id) if hasattr(self.runtime, "work_result") else "completed"
+                if outcome not in {"completed", "failed"}:
+                    self._update(lease_id, state, "recovery_required", "workload exit could not be verified")
+                else:
+                    if row["reason"] == "allocation window no longer fits":
+                        self._update(lease_id, state, "failed", row["reason"], ended_at=timestamp(now))
+                    else:
+                        self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
+            else:
+                self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
