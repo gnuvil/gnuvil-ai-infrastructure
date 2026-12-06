@@ -1,6 +1,8 @@
 ---
 ai_timezone: Asia/Seoul
 ai_project_root: /opt/gnuvil-ai
+# Optional protected service tree for site-managed GPU releases.
+ai_gpu_service_root: ""
 ai_data_root: /srv/ai-data
 ai_data_owner: root
 ai_data_group: root

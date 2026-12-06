@@ -170,6 +170,12 @@ class Worker:
         self.env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8",
                     "COMPOSE_DISABLE_ENV_FILE": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
                     "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+        gpu_service_root = os.environ.get("GNUVIL_GPU_SERVICE_ROOT")
+        if gpu_service_root:
+            service_dir = Path(gpu_service_root)
+            if not service_dir.is_absolute() or service_dir.name != "services" or service_dir.resolve() != service_dir:
+                raise UpdateRefused("운영 GPU 서비스 디렉터리의 경로를 확인하세요.")
+            self.env["GNUVIL_GPU_SERVICE_ROOT"] = gpu_service_root
         self.data = None
 
     def phase(self, label):
@@ -249,6 +255,10 @@ class Worker:
         if not (self.root / ".git").is_dir() or (self.root / ".git/objects/info/alternates").exists():
             raise UpdateRefused("독립 Git 클론이 필요합니다.")
         self.run("/usr/bin/python3", "-I", str(self.root / "scripts/check-controller-files.py"), str(self.root))
+
+        if service_dir := self.env.get("GNUVIL_GPU_SERVICE_ROOT"):
+            self.run("/usr/bin/python3", "-I", str(self.root / "scripts/check-controller-files.py"),
+                     str(Path(service_dir).parent))
 
     def database_connection(self):
         return closing(sqlite3.connect(self.database.as_uri() + "?mode=rw", uri=True, timeout=5))

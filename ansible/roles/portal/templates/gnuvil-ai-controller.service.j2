@@ -12,6 +12,9 @@ Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=COMPOSE_DISABLE_ENV_FILE=1
 Environment=PLATFORM_STATE_PATH={{ ai_data_root }}/state/platform/platform.sqlite3
+{% if ai_gpu_service_root %}
+Environment=GNUVIL_GPU_SERVICE_ROOT={{ ai_gpu_service_root }}
+{% endif %}
 EnvironmentFile=-/etc/gnuvil-ai/platform.env
 Environment=GNUVIL_LLM_MODEL_DIR={{ ai_data_root }}/models/llamacpp
 {% if platform_update_enabled %}
