@@ -184,7 +184,7 @@ def timestamp(value):
 def gpu_drain_overdue(lease, warning_seconds, now):
     if lease["status"] != "draining":
         return False
-    started_at = lease["expires_at"] if lease["reason"] == "lease expired" else lease["release_requested_at"]
+    started_at = lease["expires_at"] if lease["reason"] in {"lease expired", "allocation window no longer fits"} else lease["release_requested_at"]
     if not started_at:
         return False
     threshold = datetime.fromisoformat(started_at) + timedelta(seconds=warning_seconds)
@@ -232,7 +232,9 @@ def reservation_constraints(db, principal, policy, now):
         elif active["scheduled_at"]:
             earliest = max(earliest, reservation_end(active) + shutdown)
         elif active["status"] == "starting":
-            earliest = now + startup + timedelta(minutes=active["requested_minutes"]) + shutdown
+            ready = now + startup
+            allotted = allocation_minutes(active, ready, next_reservation(db), shutdown, policy)
+            earliest = ready + timedelta(minutes=allotted or active["requested_minutes"]) + shutdown
         else:
             earliest = max(earliest, now + shutdown)
     count = db.execute("""SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'
@@ -259,6 +261,76 @@ def reservation_block(start, minutes, policy, constraints):
     if any(start < booked_end and booked_start < end + shutdown for booked_start, booked_end in intervals):
         return "다른 예약 또는 GPU 반환 여유 시간과 겹칩니다."
     return None
+
+
+def request_duration(db, policy, minutes, mode, minimum, scheduled_at, now):
+    durations = policy["leases"]["durations_minutes"]
+    if type(minutes) is not int or minutes not in durations:
+        raise ReservationRefused("허용된 사용 시간을 선택하세요.")
+    if mode == "fixed" and minimum is None:
+        return minutes, None
+    if scheduled_at is not None:
+        raise ReservationRefused("시간 지정 예약은 고정 사용 시간만 선택할 수 있습니다.")
+    if mode == "flexible" and type(minimum) is int and min(durations) <= minimum <= minutes:
+        return minutes, minimum
+    if mode == "until" and minimum is None:
+        upcoming = next_reservation(db)
+        if upcoming and upcoming > now:
+            return max(durations), min(durations)
+        raise ReservationRefused("다가오는 확정 예약이 없습니다. 고정 또는 유연한 사용 시간을 선택하세요.")
+    raise ReservationRefused("최소 사용 시간은 정책 최솟값 이상, 희망 시간 이하여야 합니다.")
+
+
+def allocation_minutes(lease, ready_at, upcoming, shutdown, policy):
+    """Return the authorized whole minutes that fit this gap."""
+    desired = lease["requested_minutes"]
+    minimum = lease["minimum_minutes"] or desired
+    if upcoming is None:
+        return (max(minimum, min(desired, policy["leases"]["default_minutes"]))
+                if lease["duration_mode"] == "until" else desired)
+    available = (upcoming - shutdown - ready_at).total_seconds() // 60
+    actual = min(desired, int(available))
+    return actual if actual >= minimum else None
+
+
+def forecast_allocations(waiting, reservations, active, policy, now, *, available=True, include_idle=False):
+    """Schedule queued requests in the first gap that can accommodate them."""
+    startup, shutdown = reservation_padding(policy)
+    windows = sorted((datetime.fromisoformat(row["scheduled_at"]), reservation_end(row) + shutdown) for row in reservations)
+    if not available or (windows and windows[0][0] <= now):
+        return {}
+    if active:
+        if active["status"] != "ready" or not active["expires_at"]:
+            return {}
+        expiry = datetime.fromisoformat(active["expires_at"])
+        if expiry <= now:
+            return {}
+        estimate = expiry + shutdown if windows else expiry
+    elif windows or include_idle:
+        estimate = now
+    else:
+        return {}
+    forecast = {}
+    remaining = waiting
+    for index, (start, end) in enumerate(windows + [(None, None)]):
+        deferred = []
+        for job in remaining:
+            ready = estimate + startup if windows else estimate
+            minutes = allocation_minutes(job, ready, start, shutdown, policy)
+            if minutes is None:
+                # The gap only gets shorter. A later request can backfill it
+                # without affecting this request's first feasible gap.
+                deferred.append(job)
+                continue
+            forecast[job["id"]] = (ready, minutes, index > 0, start is None and job["duration_mode"] == "until")
+            finish = ready + timedelta(minutes=minutes)
+            estimate = finish + shutdown if windows else finish
+        remaining = deferred
+        if end:
+            estimate = max(estimate, end)
+        if not remaining:
+            break
+    return forecast
 
 
 def lease_request_time(db, principal, minutes, scheduled_at, policy, now):
@@ -304,14 +376,34 @@ def extension_blocker(db, row, policy, now):
         return "연장 가능 횟수를 모두 사용했습니다."
     if datetime.fromisoformat(row["expires_at"]) <= now:
         return "이미 만료된 사용권입니다."
-    if not policy["leases"]["extend_while_others_wait"] and others_waiting(db, row["owner_uid"]):
-        return "다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요."
-    upcoming = next_reservation(db)
+    reservations = pending_reservations(db)
     _, shutdown = reservation_padding(policy)
     expiry = datetime.fromisoformat(row["expires_at"]) + timedelta(minutes=policy["leases"]["extension_minutes"])
-    if upcoming and expiry + shutdown > upcoming:
-        return "다음 시간 지정 예약과 겹쳐 연장할 수 없습니다."
+    if reservations and expiry + shutdown > datetime.fromisoformat(reservations[0]["scheduled_at"]):
+        return "다음 시간 지정 예약 또는 GPU 반환 여유 시간과 겹쳐 연장할 수 없습니다."
+    if not policy["leases"]["extend_while_others_wait"]:
+        if others_waiting(db, row["owner_uid"]):
+            return "다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요."
+        return None
+    waiting = db.execute("""SELECT id, requested_minutes, minimum_minutes, duration_mode FROM leases
+        WHERE status='queued' AND scheduled_at IS NULL ORDER BY id""").fetchall()
+    if not waiting:
+        return None
+    before = forecast_allocations(waiting, reservations, row, policy, now)
+    after = forecast_allocations(waiting, reservations, dict(row, expires_at=timestamp(expiry)), policy, now)
+    for job in waiting:
+        previous, updated = before.get(job["id"]), after.get(job["id"])
+        if not previous or not updated:
+            return "대기 중인 요청의 예상 배정을 확인할 수 없어 연장할 수 없습니다."
+        if updated[1] < previous[1]:
+            return "대기 중인 요청의 예상 할당 시간이 줄어들어 연장할 수 없습니다."
+        if updated[0] > previous[0]:
+            return "대기 중인 요청의 예상 시작이 늦어져 연장할 수 없습니다."
     return None
+
+
+class ExtensionRefused(ValueError):
+    """A policy refusal safe to show to the requesting member."""
 
 
 def extend_ready_lease(db, row, policy, expected_extensions, now):
@@ -323,7 +415,7 @@ def extend_ready_lease(db, row, policy, expected_extensions, now):
         raise ValueError("이미 사용권이 연장되었습니다. 갱신된 사용권을 확인하세요.")
     blocked = extension_blocker(db, row, policy, now)
     if blocked:
-        raise ValueError(blocked)
+        raise ExtensionRefused(blocked)
     expires = datetime.fromisoformat(row["expires_at"])
     new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
     db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))
@@ -348,7 +440,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(25):
+            if version not in range(26):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -651,6 +743,14 @@ class Store:
                         WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1;
                     END""")
                 db.execute("PRAGMA user_version=24")
+                version = 24
+            if version == 24:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(leases)")}
+                for column, definition in (("duration_mode", "TEXT NOT NULL DEFAULT 'fixed'"),
+                                           ("minimum_minutes", "INTEGER"), ("allocated_minutes", "INTEGER")):
+                    if column not in columns:
+                        db.execute(f"ALTER TABLE leases ADD COLUMN {column} {definition}")
+                db.execute("PRAGMA user_version=25")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -878,39 +978,40 @@ class Store:
                        ('approved' if approved else 'rejected', principal.uid, now, request_id))
             self._queue_service_notice(db, row["service_id"], request_id, "deletion_approved" if approved else "deletion_rejected")
 
-    def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None, scheduled_at=None):
+    def lease_revision(self, db, principal, service_id, *, allowed_modes=None):
+        service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not service or service["deleted_at"] is not None or service["status"] != "approved" or not json.loads(service["spec"])["gpu"]:
+            raise ValueError("승인된 GPU 서비스가 아닙니다.")
+        if allowed_modes is not None and json.loads(service["spec"])["mode"] not in allowed_modes:
+            raise ValueError("현재는 GPU 일회성 작업만 요청할 수 있습니다.")
+        if service["owner_uid"] != principal.uid and role(principal, self.policy) != "admin":
+            raise PermissionError("서비스 소유자 또는 관리자만 요청할 수 있습니다.")
+        revision = db.execute("""SELECT id, spec FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?
+                                 ORDER BY id DESC LIMIT 1""", (service_id, service["spec"])).fetchone()
+        if not revision:
+            raise ValueError("현재 승인된 서비스 버전을 확인할 수 없습니다.")
+        validate_spec(json.loads(revision["spec"]), self.policy)
+        check = db.execute("""SELECT checked_by, checked_at, cpu_evidence, gpu_evidence FROM gpu_compatibility_checks
+                              WHERE revision_id=?""", (revision["id"],)).fetchone()
+        if not check or not all(check[key] for key in ("checked_by", "checked_at", "cpu_evidence", "gpu_evidence")):
+            raise ValueError("운영진의 CPU 및 V100 호환성 검증이 필요합니다.")
+        return revision
+
+    def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None,
+                      scheduled_at=None, duration_mode="fixed", minimum_minutes=None):
         role(principal, self.policy)
-        settings = self.policy["leases"]
-        if type(minutes) is not int or minutes not in settings["durations_minutes"]:
-            raise ValueError("허용된 사용 시간을 선택하세요.")
-        if not isinstance(gpu_group, str) or not SERVICE_ID.fullmatch(gpu_group):
-            raise ValueError("GPU 그룹을 확인하세요.")
+        if not isinstance(gpu_group, str) or not SERVICE_ID.fullmatch(gpu_group) or gpu_group != service_id:
+            raise ValueError("서비스의 GPU 그룹이 일치하지 않습니다.")
         if not isinstance(purpose, str) or len(purpose) > 500:
             raise ValueError("작업 목적은 500자 이하여야 합니다.")
         with self.transaction() as db:
-            service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
-            if not service or service["deleted_at"] is not None or service["status"] != "approved" or not json.loads(service["spec"])["gpu"]:
-                raise ValueError("승인된 GPU 서비스가 아닙니다.")
-            if allowed_modes is not None and json.loads(service["spec"])["mode"] not in allowed_modes:
-                raise ValueError("현재는 GPU 일회성 작업만 요청할 수 있습니다.")
-            if service["owner_uid"] != principal.uid and role(principal, self.policy) != "admin":
-                raise PermissionError("서비스 소유자 또는 관리자만 요청할 수 있습니다.")
-            # Until group mapping is defined by a trusted policy, each service is its own group.
-            if gpu_group != service_id:
-                raise ValueError("서비스의 GPU 그룹이 일치하지 않습니다.")
+            revision = self.lease_revision(db, principal, service_id, allowed_modes=allowed_modes)
             now = utcnow()
+            minutes, minimum = request_duration(db, self.policy, minutes, duration_mode, minimum_minutes, scheduled_at, now)
             scheduled = lease_request_time(db, principal, minutes, scheduled_at, self.policy, now)
-            revision = db.execute("""SELECT id, spec FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?
-                                     ORDER BY id DESC LIMIT 1""", (service_id, service["spec"])).fetchone()
-            if not revision:
-                raise ValueError("현재 승인된 서비스 버전을 확인할 수 없습니다.")
-            validate_spec(json.loads(revision["spec"]), self.policy)
-            check = db.execute("""SELECT checked_by, checked_at, cpu_evidence, gpu_evidence FROM gpu_compatibility_checks
-                                  WHERE revision_id=?""", (revision["id"],)).fetchone()
-            if not check or not all(check[key] for key in ("checked_by", "checked_at", "cpu_evidence", "gpu_evidence")):
-                raise ValueError("운영진의 CPU 및 V100 호환성 검증이 필요합니다.")
-            cursor = db.execute("INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at, scheduled_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)",
-                                (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(now), scheduled))
+            cursor = db.execute("""INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status,
+                                created_at, scheduled_at, duration_mode, minimum_minutes) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
+                                (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(now), scheduled, duration_mode, minimum))
             db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
                        (cursor.lastrowid, revision["id"], revision["spec"]))
             return cursor.lastrowid

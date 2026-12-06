@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_state import DeletionBlocked, ReservationRefused, SERVICE_ID, role, validate_spec
+from platform_state import DeletionBlocked, ExtensionRefused, ReservationRefused, SERVICE_ID, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
@@ -139,11 +139,16 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)}
     if action == "platform-gpu-availability" and set(data) == {"day", "minutes"}:
         return {"ok": True, **GpuQueue(store, available=gpu_enabled).availability(principal, data["day"], data["minutes"])}
-    if (action == "platform-gpu-request" and {"id", "minutes"} <= set(data) <= {"id", "minutes", "name", "scheduled_at"}
+    if (action in {"platform-gpu-request", "platform-gpu-preview"} and {"id", "minutes"} <= set(data)
+            <= {"id", "minutes", "name", "scheduled_at", "duration_mode", "minimum_minutes"}
             and ("scheduled_at" not in data or isinstance(data["scheduled_at"], str))):
         queue = GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ()))
+        options = {"scheduled_at": data.get("scheduled_at"), "duration_mode": data.get("duration_mode", "fixed"),
+                   "minimum_minutes": data.get("minimum_minutes")}
+        if action == "platform-gpu-preview":
+            return {"ok": True, **queue.snapshot(principal, preview={"service_id": data["id"], "minutes": data["minutes"], **options})}
         with updater.reservation_admission() if updater and "scheduled_at" in data else nullcontext():
-            return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"), scheduled_at=data.get("scheduled_at"))}
+            return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"), **options)}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
@@ -518,6 +523,8 @@ class Dispatcher:
             return {"ok": False, "code": "gpu_unavailable", "message": str(error)}
         except UpdateRefused as error:
             return {"ok": False, "code": "update_blocked", "message": str(error)}
+        except ExtensionRefused as error:
+            return {"ok": False, "code": "extension_blocked", "message": str(error)}
         except ReservationRefused as error:
             return {"ok": False, "code": "reservation_conflict", "message": str(error)}
         except (ValueError, TypeError):

@@ -92,26 +92,33 @@ def lease_view(result, now=None):
                        "title": f"{position}번째 · {lease.get('service_name')} · {_who(lease)} · {asked}",
                        "name": lease.get("service_name"), "who": _who(lease), "note": f"{position}번째 대기",
                        "minutes": lease.get("requested_minutes"), "starts_at": lease.get("estimated_start_at")})
-    if result.get("reservations"):
+    preview = result.get("preview")
+    if result.get("reservations") or preview:
         # Plot real clock positions when reservations introduce gaps in the FIFO forecast.
         ranges = []
         if active and view["minutes_remaining"] and expires:
             ranges.append((now, expires, blocks[0]))
-        padding = (result.get("reservation_policy") or {}).get("startup_minutes", 0)
         for lease, block in zip(waiting, blocks[1:] if active else blocks):
-            start = _instant(lease.get("estimated_start_at"))
-            if start:
-                ranges.append((start, start + timedelta(minutes=lease["requested_minutes"] + padding), block))
-        for lease in result["reservations"]:
+            start, end = _instant(lease.get("estimated_start_at")), _instant(lease.get("estimated_end_at"))
+            if start and end:
+                ranges.append((start, end, {**block, "minutes": lease["estimated_minutes"]}))
+        for lease in result.get("reservations", []):
             start, end = _instant(lease.get("scheduled_at")), _instant(lease.get("scheduled_end"))
             if start and end:
                 ranges.append((start, end, {"kind": "reserved", "name": lease["service_name"], "who": _who(lease),
                                            "starts_at": lease["scheduled_at"], "ends_at": lease["scheduled_end"],
                                            "title": f"{lease['service_name']} · {_who(lease)} · 시간 지정 예약"}))
         horizon = min(720, max([120, *(ceil((end - now).total_seconds() / 60) for _, end, _ in ranges)]))
+        if preview and preview.get("estimated_start_at"):
+            start, end = _instant(preview["estimated_start_at"]), _instant(preview["estimated_end_at"])
+            ranges.append((start, end, {"kind": "preview", "name": preview["service_name"], "who": "신청 미리보기",
+                                       "starts_at": preview["estimated_start_at"], "ends_at": preview["estimated_end_at"],
+                                       "minutes": preview["estimated_minutes"], "title": "신청 미리보기 · 확정 전"}))
+            horizon = max(horizon, ceil((end - now).total_seconds() / 60))
+            view["has_preview"] = True
         cutoff, cursor = now + timedelta(minutes=horizon), now
         view["horizon"] = horizon
-        view["has_reservations"] = True
+        view["has_reservations"] = bool(result.get("reservations"))
 
         def append_slot(start, end, block):
             percent = round((end - start).total_seconds() * 100 / (horizon * 60))
@@ -430,6 +437,26 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         return templates.TemplateResponse(request=request, name="gpu_pill.html" if compact else "gpu_queue_summary.html",
             context={"queue_summary": result, "lease_view": view})
 
+    @app.get("/platform/gpu-preview")
+    async def platform_gpu_preview(request: Request, service: str, minutes: int,
+                                   scheduled_at: str | None = None, duration_mode: str = "fixed",
+                                   minimum_minutes: int | None = None):
+        data = {"id": service, "minutes": minutes, "duration_mode": duration_mode}
+        if scheduled_at is not None:
+            data["scheduled_at"] = scheduled_at
+        if minimum_minutes is not None:
+            data["minimum_minutes"] = minimum_minutes
+        try:
+            result = await call(request, "platform-gpu-preview", data)
+        except PermissionError:
+            return JSONResponse({"message": "회원 인증 또는 권한을 확인해 주세요."}, status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            return JSONResponse({"message": "예상 배정을 확인할 수 없습니다."}, status_code=503)
+        if not result.get("ok"):
+            return JSONResponse(result, status_code=403 if result.get("code") == "forbidden" else 400)
+        timeline = templates.get_template("gpu_timeline.html").render(lease_view=lease_view(result))
+        return JSONResponse({"ok": True, "preview": result["preview"], "timeline": timeline})
+
     @app.get("/platform/gpu-availability")
     async def platform_gpu_availability(request: Request, day: str, minutes: int):
         try:
@@ -457,7 +484,10 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             identity(request)
             fields = await form(request)
             action = request.url.path.rsplit('/', 1)[-1]
-            if action == "gpu-request" and set(fields) in ({"id", "minutes"}, {"id", "minutes", "mode", "date", "scheduled_at"}):
+            reservation_fields = {"id", "minutes", "mode", "date", "scheduled_at"}
+            if action == "gpu-request" and set(fields) in ({"id", "minutes"}, reservation_fields,
+                                                            reservation_fields | {"duration_mode"},
+                                                            reservation_fields | {"duration_mode", "minimum_minutes"}):
                 value = fields["minutes"]
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
                     raise ValueError("사용 시간을 확인하세요.")
@@ -469,6 +499,14 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                     data["scheduled_at"] = fields["scheduled_at"]
                 elif mode != "queue":
                     raise ValueError("요청 방식을 확인하세요.")
+                if mode == "queue":
+                    duration_mode = fields.get("duration_mode", "fixed")
+                    data["duration_mode"] = duration_mode
+                    if duration_mode == "flexible":
+                        minimum = fields.get("minimum_minutes", "")
+                        if not re.fullmatch(r"[0-9]{1,4}", minimum):
+                            raise ValueError("최소 사용 시간을 확인하세요.")
+                        data["minimum_minutes"] = int(minimum)
                 if name := display_name(request):
                     data["name"] = name[:48]
             elif action == "gpu-recover-absent" and set(fields) == {"lease_id", "confirm"} and fields["confirm"] == "yes":

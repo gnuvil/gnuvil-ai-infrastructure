@@ -15,7 +15,7 @@
       {% if holder %}
         <div class="row">{{ badge(lease_status(holder.status), lease_tone(holder.status)) }}{% if holder.scheduled_at %}{{ badge('시간 지정 예약', 'success') }}{% endif %}{% if holder.own %}{{ badge('내 사용권', 'primary') }}{% endif %}</div>
         <div class="lease-service">{{ holder.service_name }}</div>
-        <p class="muted small">{{ '내가' if holder.own else (holder.holder_name ~ '님이' if holder.holder_name else '다른 회원이') }} 사용 중 · {{ holder.requested_minutes|minutes }} 신청</p>
+        <p class="muted small">{{ '내가' if holder.own else (holder.holder_name ~ '님이' if holder.holder_name else '다른 회원이') }} 사용 중 · {% if holder.allocated_minutes %}{{ holder.allocated_minutes|minutes }} 배정{% else %}{{ holder.requested_minutes|minutes }} 신청{% endif %}</p>
         {% if holder.status == 'ready' and lease_view.minutes_remaining is not none %}
           <div><span class="muted small">남은 시간</span>
             <div class="lease-remaining" data-countdown="{{ holder.expires_at }}">{{ lease_view.minutes_remaining|minutes }}</div>

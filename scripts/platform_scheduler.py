@@ -14,7 +14,7 @@ import subprocess
 from platform_sandbox import RuntimeRefused
 from service_runtime import ControlRefused
 
-from platform_state import (GPU_ACTIVE as ACTIVE, gpu_drain_overdue, next_reservation, pending_reservations,
+from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, gpu_drain_overdue, next_reservation, pending_reservations,
                             reservation_end, reservation_notice, reservation_padding, timestamp, utcnow, validate_spec)
 
 
@@ -136,12 +136,12 @@ class Scheduler:
             start = datetime.fromisoformat(reservation["scheduled_at"]) if reservation else None
             if start and start <= now:
                 row = reservation
-            elif start:
-                minutes = (start - now - startup - shutdown).total_seconds() // 60
-                row = db.execute("""SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL
-                    AND requested_minutes<=? ORDER BY id LIMIT 1""", (minutes,)).fetchone()
             else:
-                row = db.execute("SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL ORDER BY id LIMIT 1").fetchone()
+                waiting = db.execute("SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL ORDER BY id")
+                # A skipped request cannot meet its minimum anywhere later in
+                # this shrinking gap, so filling the gap preserves its next slot.
+                row = next((item for item in waiting if allocation_minutes(
+                    item, now + startup, start, shutdown, self.store.policy) is not None), None)
             if not row:
                 return
             lease = self._current(db, row["id"])
@@ -177,8 +177,8 @@ class Scheduler:
                            ("예약 종료까지 서비스를 준비하지 못했습니다.", timestamp(current_time), row["id"]))
                 return
             upcoming = next_reservation(db)
-            if (not row["scheduled_at"] and upcoming
-                    and current_time + startup + shutdown + timedelta(minutes=row["requested_minutes"]) > upcoming):
+            if (not row["scheduled_at"] and allocation_minutes(
+                    row, current_time + startup, upcoming, shutdown, self.store.policy) is None):
                 db.execute("UPDATE leases SET status='queued' WHERE id=?", (row["id"],))
                 return
             try:
@@ -223,21 +223,24 @@ class Scheduler:
                     if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
                         self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
                     else:
-                        expires = reservation_end(row) if row["scheduled_at"] else now + timedelta(minutes=row["requested_minutes"])
                         # Recheck the next booking under the same write lock as the expiry.
                         with self.store.transaction() as db:
                             upcoming = next_reservation(db)
                             _, shutdown = reservation_padding(self.store.policy)
-                            if upcoming:
-                                expires = min(expires, upcoming - shutdown)
+                            if row["scheduled_at"]:
+                                expires = min(reservation_end(row), upcoming - shutdown) if upcoming else reservation_end(row)
+                                minutes = None
+                            else:
+                                minutes = allocation_minutes(row, now, upcoming, shutdown, self.store.policy)
+                                expires = now + timedelta(minutes=minutes or 0)
                             if expires <= now:
-                                db.execute("""UPDATE leases SET status='draining', reason='lease expired', expires_at=?
+                                db.execute("""UPDATE leases SET status='draining', reason='allocation window no longer fits', expires_at=?
                                     WHERE id=? AND status='starting'""", (timestamp(expires), lease_id))
                                 if row["scheduled_at"]:
                                     reservation_notice(db, lease_id, "reservation_failed")
                             else:
-                                db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?
-                                    WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), lease_id))
+                                db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?, allocated_minutes=?
+                                    WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), minutes, lease_id))
                 elif readiness in {"completed", "failed"}:
                     if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
                         self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
@@ -282,7 +285,10 @@ class Scheduler:
                     if outcome not in {"completed", "failed"}:
                         self._update(lease_id, state, "recovery_required", "workload exit could not be verified")
                     else:
-                        self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
+                        if row["reason"] == "allocation window no longer fits":
+                            self._update(lease_id, state, "failed", row["reason"], ended_at=timestamp(now))
+                        else:
+                            self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
                 else:
                     self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
         except Exception:

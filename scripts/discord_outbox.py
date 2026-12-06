@@ -19,6 +19,7 @@ class Outbox:
     def _lease_view(self, lease_id, now):
         """What a notice may show about a lease, read fresh at delivery time."""
         with closing(self.store.connect()) as db:
+            db.execute("BEGIN")
             row = db.execute("""SELECT l.*, coalesce(b.name, json_extract(s.spec, '$.name'), l.service_id) AS name
                 FROM leases l LEFT JOIN services s ON s.id=l.service_id
                 LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
@@ -26,6 +27,7 @@ class Outbox:
                 return None
             policy = self.store.policy["leases"]
             return {"name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
+                    "allocated_minutes": row["allocated_minutes"], "duration_mode": row["duration_mode"],
                     "extensions": row["extensions"], "max_extensions": policy["max_extensions"],
                     "extension_minutes": policy["extension_minutes"],
                     "scheduled_at": row["scheduled_at"],

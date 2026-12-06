@@ -88,6 +88,8 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
             fields.append(("사용 시간", duration(lease["minutes"])))
             if lease.get("position"):
                 fields.append(("대기 순서", f"{lease['position']}번째"))
+        if event == "ready" and lease.get("allocated_minutes") and lease.get("duration_mode") != "fixed":
+            fields.append(("배정 사용 시간", duration(lease["allocated_minutes"])))
         if event in {"ready", "extended", "expiring"} and lease.get("expires_at"):
             fields.append(("종료 예정", moment(lease["expires_at"])))
             fields.append(("연장 횟수", f"{lease['extensions']}/{lease['max_extensions']}회 사용"))

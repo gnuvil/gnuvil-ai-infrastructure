@@ -167,7 +167,7 @@ class DeletionTests(unittest.TestCase):
             db.execute('PRAGMA user_version=5')
         store = Store(self.path, POLICY)
         with store.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 24)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 25)
             self.assertEqual([row[0] for row in db.execute('SELECT deleted_at FROM services')], [None, None])
             self.assertEqual(db.execute('SELECT status FROM cpu_runs WHERE id=?', (run,)).fetchone()[0], 'queued')
 
