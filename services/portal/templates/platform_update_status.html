@@ -6,6 +6,8 @@
 {% set rollback = update.rollback or {} %}
 {% set busy = job.status in ['pending', 'running'] %}
 {% set impact = result.impact or {} %}
+{% set guards = result.get('needs_idle_gpu', {}) %}
+{% set gpu_busy = impact.active or impact.near %}
 {% set states = {'pending':'대기 중','running':'진행 중','succeeded':'성공','failed':'실패'} %}
 <div id="platform-update-status" class="stack" hx-get="/platform/admin/updates/status" hx-trigger="every 10s" hx-swap="outerHTML" hx-sync="this:drop" data-live>
   {% if not result.ok %}
@@ -24,16 +26,20 @@
       {% if last.finished_at %}<div><dt>마지막 배포 시도</dt><dd><time data-local-time datetime="{{ last.finished_at }}">{{ last.finished_at }}</time> · {{ states[last.status] }}{% if last.error %} · {{ last.error }}{% endif %}</dd></div>{% endif %}
       <div><dt>GPU 영향</dt><dd>{% if impact.active %}진행 중인 GPU 사용권이 있습니다.{% else %}진행 중인 GPU 사용권 없음{% endif %}
         {% if impact.upcoming %} · 다음 예약 <time data-local-time datetime="{{ impact.upcoming }}">{{ impact.upcoming }}</time>{% endif %}
-        {% if impact.near %} · 25분 이내 예약으로 배포 제한{% endif %}</dd></div>
+        {% if impact.near %} · 25분 이내 예약{% endif %}</dd></div>
     </dl>
-    <p class="hint">배포 중 GPU 사용권 시작을 잠시 보류합니다. 활성 사용권 또는 25분 이내 예약이 있으면 실행을 거부합니다.</p>
+    {% if check.applicable and guards.get('apply', true) %}
+    <p class="hint">Controller 또는 DB 변경이 있어 GPU 사용 중이거나 25분 이내 예약이 있으면 업데이트를 실행할 수 없습니다.</p>
+    {% elif check.applicable %}
+    <p class="hint">이 업데이트는 GPU 사용 중에도 실행할 수 있습니다. 포털이 잠시 재시작될 수 있습니다.</p>
+    {% endif %}
     <div class="row">
       <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="check"><button class="btn btn-secondary" type="submit"{% if busy %} disabled{% endif %}>업데이트 확인</button></form>
       {% if check.applicable %}
-      <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="apply"><input type="hidden" name="expected" value="{{ check.target }}"><button class="btn btn-primary" type="submit" data-confirm="확인한 GitHub main 커밋을 배포할까요? 포털이 잠시 재시작될 수 있습니다."{% if busy or impact.active or impact.near %} disabled{% endif %}>업데이트 실행</button></form>
+      <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="apply"><input type="hidden" name="expected" value="{{ check.target }}"><button class="btn btn-primary" type="submit" data-confirm="확인한 GitHub main 커밋을 배포할까요? 포털이 잠시 재시작될 수 있습니다."{% if busy or (gpu_busy and guards.get('apply', true)) %} disabled{% endif %}>업데이트 실행</button></form>
       {% endif %}
       {% if rollback.available %}
-      <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="rollback"><input type="hidden" name="expected" value="{{ rollback.target }}"><button class="btn btn-secondary" type="submit" data-confirm="직전 배포 커밋으로 롤백할까요?"{% if busy or impact.active or impact.near %} disabled{% endif %}>이전 버전으로 롤백</button></form>
+      <form method="post" action="/platform/admin/updates"><input type="hidden" name="operation" value="rollback"><input type="hidden" name="expected" value="{{ rollback.target }}"><button class="btn btn-secondary" type="submit" data-confirm="직전 배포 커밋으로 롤백할까요?"{% if busy or (gpu_busy and guards.get('rollback', true)) %} disabled{% endif %}>이전 버전으로 롤백</button></form>
       {% endif %}
     </div>
     {% if check.plan and check.plan.migration %}<p class="hint">데이터베이스 코드가 변경됩니다. 이 버전으로 배포한 뒤에는 호스트에서 복구해야 합니다.</p>{% endif %}
