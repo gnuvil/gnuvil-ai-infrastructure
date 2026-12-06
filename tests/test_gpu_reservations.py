@@ -85,6 +85,50 @@ class ReservationTests(unittest.TestCase):
         self.scheduler.tick(self.start + timedelta(minutes=3))
         self.assertEqual(self.lease(booked)["expires_at"], timestamp(self.start + timedelta(hours=1)))
 
+    def test_preview_backfills_without_moving_older_request_and_matches_execution(self):
+        older = self.queue.request(MEMBER, "builtin:studio", 120)
+        self.reserve()
+        before = self.queue.snapshot(OTHER)["waiting"][0]["estimated_start_at"]
+        candidate = {"service_id": "builtin:studio", "minutes": 60,
+                     "duration_mode": "flexible", "minimum_minutes": 30}
+        view = self.queue.snapshot(OTHER, preview=candidate)
+        self.assertEqual(view["waiting"][0]["estimated_start_at"], before)
+        self.assertEqual(len(view["waiting"]), 1)
+        self.assertEqual(view["preview"]["estimated_minutes"], 45)
+        self.assertEqual(view["preview"]["estimated_start_at"], timestamp(self.now + timedelta(minutes=5)))
+        self.assertEqual(view["preview"]["estimated_end_at"], timestamp(self.start - timedelta(minutes=10)))
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM leases").fetchone()[0], 2)
+        lease_id = self.queue.request(OTHER, "builtin:studio", 60, duration_mode="flexible", minimum_minutes=30)
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.lease(older)["status"], "queued")
+        self.runtime.ready = "ready"
+        self.scheduler.tick(self.now + timedelta(minutes=5))
+        self.assertEqual(self.lease(lease_id)["allocated_minutes"], 45)
+        self.assertEqual(self.lease(lease_id)["expires_at"], view["preview"]["estimated_end_at"])
+
+    def test_until_uses_gap_and_refuses_without_upcoming_reservation(self):
+        args = {"service_id": "builtin:studio", "minutes": 60, "duration_mode": "until"}
+        with self.assertRaisesRegex(ReservationRefused, "다가오는 확정 예약"):
+            self.queue.snapshot(OTHER, preview=args)
+        self.reserve()
+        self.assertEqual(self.queue.snapshot(OTHER, preview=args)["preview"]["estimated_minutes"], 45)
+        fixed = self.queue.snapshot(OTHER, preview={**args, "duration_mode": "fixed"})["preview"]
+        self.assertTrue(fixed["after_reservation"])
+        self.assertEqual(fixed["estimated_minutes"], 60)
+        minimum = self.queue.snapshot(OTHER, preview={**args, "duration_mode": "flexible", "minimum_minutes": 50})["preview"]
+        self.assertTrue(minimum["after_reservation"])
+        self.assertEqual(minimum["estimated_minutes"], 60)
+
+    def test_unexpected_startup_delay_does_not_shorten_fixed_lease(self):
+        lease_id = self.queue.request(OTHER, "builtin:studio", 30)
+        self.reserve()
+        self.scheduler.tick(self.now)
+        self.runtime.ready = "ready"
+        self.scheduler.tick(self.start - timedelta(minutes=20))
+        self.assertEqual(self.lease(lease_id)["status"], "draining")
+        self.assertIsNone(self.lease(lease_id)["started_at"])
+
     def test_delayed_and_missed_reservation_never_starts_on_unknown_gpu(self):
         booked = self.reserve()
         with patch.object(self.runtime, "gpu_idle", side_effect=OSError):

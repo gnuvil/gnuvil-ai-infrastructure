@@ -57,6 +57,29 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn("실행기 대기", self.client.get(path + "/status", headers=admin).text)
         self.assertEqual(self.client.post(path, headers=headers, data={"operation": "check"}).status_code, 409)
 
+    def test_gpu_preview_renders_hypothetical_slot_without_writing_a_lease(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+
+        self.dispatcher.gpu_enabled = True
+        self.dispatcher.gpu_runtime = SimpleNamespace(builtins={"studio": "Studio"})
+        with patch("platform_gpu_queue.utcnow", return_value=datetime.now(timezone.utc)):
+            response = self.client.get("/platform/gpu-preview?service=builtin:studio&minutes=60", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["preview"]["estimated_minutes"], 60)
+        self.assertIn("slot-preview", response.json()["timeline"])
+        with self.dispatcher._get_store().transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM leases").fetchone()[0], 0)
+        self.client.get("/platform/queue", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        result = self.client.post("/platform/gpu-request", headers=headers, data={
+            "id": "builtin:studio", "minutes": "60", "mode": "queue", "date": "", "scheduled_at": "",
+            "duration_mode": "flexible", "minimum_minutes": "35",
+        })
+        self.assertEqual(result.status_code, 200)
+        with self.dispatcher._get_store().transaction() as db:
+            self.assertEqual(tuple(db.execute("SELECT duration_mode,minimum_minutes FROM leases").fetchone()), ("flexible", 35))
+
     def test_reservation_request_and_conflict_use_same_portal_flow(self):
         from datetime import datetime, timezone
         from types import SimpleNamespace

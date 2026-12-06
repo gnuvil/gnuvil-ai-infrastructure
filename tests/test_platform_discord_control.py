@@ -104,7 +104,7 @@ class ButtonTests(unittest.TestCase):
             db.execute('PRAGMA user_version=10')
         reopened = Store(self.store.path, POLICY)
         with reopened.connect() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 24)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 25)
             self.assertEqual(db.execute('SELECT discord_id FROM discord_links').fetchone()[0], self.discord)
             self.assertEqual(db.execute('SELECT status FROM leases').fetchone()[0], 'ready')
             self.assertEqual(db.execute('SELECT count(*) FROM discord_interaction_receipts').fetchone()[0], 0)

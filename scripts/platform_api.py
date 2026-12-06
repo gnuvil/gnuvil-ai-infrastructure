@@ -139,11 +139,16 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)}
     if action == "platform-gpu-availability" and set(data) == {"day", "minutes"}:
         return {"ok": True, **GpuQueue(store, available=gpu_enabled).availability(principal, data["day"], data["minutes"])}
-    if (action == "platform-gpu-request" and {"id", "minutes"} <= set(data) <= {"id", "minutes", "name", "scheduled_at"}
+    if (action in {"platform-gpu-request", "platform-gpu-preview"} and {"id", "minutes"} <= set(data)
+            <= {"id", "minutes", "name", "scheduled_at", "duration_mode", "minimum_minutes"}
             and ("scheduled_at" not in data or isinstance(data["scheduled_at"], str))):
         queue = GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ()))
+        options = {"scheduled_at": data.get("scheduled_at"), "duration_mode": data.get("duration_mode", "fixed"),
+                   "minimum_minutes": data.get("minimum_minutes")}
+        if action == "platform-gpu-preview":
+            return {"ok": True, **queue.snapshot(principal, preview={"service_id": data["id"], "minutes": data["minutes"], **options})}
         with updater.reservation_admission() if updater and "scheduled_at" in data else nullcontext():
-            return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"), scheduled_at=data.get("scheduled_at"))}
+            return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"), **options)}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}

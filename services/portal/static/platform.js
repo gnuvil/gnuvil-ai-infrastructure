@@ -119,25 +119,86 @@
 function setupReservationForm(page) {
   const form = page.querySelector('[data-reservation-form]');
   if (!form) return;
-  const { mode, date, minutes, scheduled_at: start } = form.elements;
+  const controls = form.elements;
+  const { mode, date, minutes, scheduled_at: start, duration_mode: duration, minimum_minutes: minimum } = controls;
+  const service = controls.namedItem('id');
   const fields = form.querySelector('[data-reservation-fields]');
   const feedback = form.querySelector('[data-reservation-feedback]');
+  const forecast = form.querySelector('[data-gpu-preview]');
+  const timeline = page.querySelector('[data-gpu-timeline]');
+  const originalTimeline = timeline.innerHTML;
   const submit = form.querySelector('button[type="submit"]');
-  let request = null;
+  const formatter = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric',
+    day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  let slotsRequest, previewRequest, timer;
 
-  async function refresh() {
-    if (request) request.abort();
+  const format = value => formatter.format(new Date(value));
+  const allowedToSubmit = () => mode.value !== 'reservation' || Boolean(start.value);
+  const restoreTimeline = () => { timeline.innerHTML = originalTimeline; };
+
+  function refreshPreview() {
+    clearTimeout(timer);
+    previewRequest?.abort();
+    restoreTimeline();
+    forecast.textContent = '';
+    submit.disabled = !allowedToSubmit();
+    if (!service.value || !allowedToSubmit()) return;
+    const current = new AbortController();
+    previewRequest = current;
+    const selection = mode.value === 'reservation' ? 'fixed' : duration.value;
+    const query = new URLSearchParams({ service: service.value, minutes: minutes.value, duration_mode: selection });
+    if (mode.value === 'reservation') query.set('scheduled_at', start.value);
+    if (selection === 'flexible') {
+      if (!minimum.value || !minimum.validity.valid) {
+        submit.disabled = true;
+        forecast.textContent = '정책 범위에 맞는 최소 사용 시간을 입력하세요.';
+        return;
+      }
+      query.set('minimum_minutes', minimum.value);
+    }
+    forecast.textContent = '예상 배정을 계산하는 중입니다.';
+    timer = setTimeout(async () => {
+      try {
+        const response = await fetch('/platform/gpu-preview?' + query, { signal: current.signal });
+        const result = await response.json();
+        if (current.signal.aborted) return;
+        if (!result.ok) {
+          submit.disabled = response.status === 400 || response.status === 403;
+          forecast.textContent = result.message || '예상 배정을 확인할 수 없습니다.';
+          return;
+        }
+        const item = result.preview;
+        if (!item.estimated_start_at) {
+          forecast.textContent = 'GPU 반환이 확인된 뒤에 시작 시각을 예상할 수 있습니다.';
+          return;
+        }
+        const note = item.fallback ? ' · 다음 예약 전에는 배정할 수 없어 이후 기본 사용 시간을 예상합니다.'
+          : selection === 'flexible' && item.estimated_minutes < item.requested_minutes
+            ? ' · 희망 시간보다 ' + (item.requested_minutes - item.estimated_minutes) + '분 단축 예상'
+            : item.after_reservation ? ' · 다음 확정 예약 전에는 요청 시간이 들어가지 않습니다.' : '';
+        forecast.textContent = '예상 시작 ' + format(item.estimated_start_at) + ' · 종료 ' + format(item.estimated_end_at)
+          + ' (KST) · 대기 ' + item.wait_minutes + '분 · 할당 ' + item.estimated_minutes + '분' + note;
+        timeline.innerHTML = result.timeline;
+        window.GnuvilUI.formatTimes(timeline);
+      } catch (error) {
+        if (!current.signal.aborted) forecast.textContent = '예상 배정을 확인할 수 없습니다.';
+      }
+    }, 250);
+  }
+
+  async function refreshSlots() {
+    slotsRequest?.abort();
     const scheduled = mode.value === 'reservation';
     fields.hidden = !scheduled;
     date.required = scheduled;
     start.required = scheduled;
-    submit.disabled = scheduled;
     feedback.textContent = '';
+    const previous = start.value;
     start.replaceChildren(new Option('시작 시각 선택', ''));
+    refreshPreview();
     if (!scheduled || !date.value) return;
-
     const current = new AbortController();
-    request = current;
+    slotsRequest = current;
     const query = new URLSearchParams({ day: date.value, minutes: minutes.value });
     feedback.textContent = '예약 가능 시각을 확인하는 중입니다.';
     try {
@@ -153,21 +214,50 @@ function setupReservationForm(page) {
         option.dataset.end = slot.end.replace('T', ' ');
         start.add(option);
       }
+      if (Array.from(start.options).some(option => option.value === previous)) start.value = previous;
       feedback.textContent = result.slots.length
-        ? '예약 가능한 시작 시각을 선택하세요.'
+        ? (start.value ? '종료 예정 ' + start.selectedOptions[0].dataset.end + ' (KST)' : '예약 가능한 시작 시각을 선택하세요.')
         : result.reasons.join(' ') || '이 날짜에는 예약 가능한 시각이 없습니다.';
+      refreshPreview();
     } catch (error) {
       if (!current.signal.aborted) feedback.textContent = '예약 가능 시각을 확인할 수 없습니다.';
     }
   }
 
+  function updateDurationControls() {
+    const scheduled = mode.value === 'reservation';
+    const flexible = !scheduled && duration.value === 'flexible';
+    const until = !scheduled && duration.value === 'until';
+    form.querySelector('[data-duration-mode]').hidden = scheduled;
+    form.querySelector('[data-minimum-duration]').hidden = !flexible;
+    form.querySelector('[data-until-hint]').hidden = !until;
+    form.querySelector('[data-duration-label]').parentElement.hidden = until;
+    minimum.disabled = !flexible;
+    minimum.required = flexible;
+    minimum.max = flexible ? minutes.value : '';
+  }
+
   start.addEventListener('change', () => {
-    submit.disabled = !start.value;
     feedback.textContent = start.value ? '종료 예정 ' + start.selectedOptions[0].dataset.end + ' (KST)' : '시작 시각을 선택하세요.';
+    refreshPreview();
   });
-  for (const field of [mode, date, minutes]) field.addEventListener('change', refresh);
-  refresh();
-  return () => request?.abort();
+  for (const field of [mode, date, minutes]) field.addEventListener('change', () => {
+    updateDurationControls();
+    refreshSlots();
+  });
+  duration.addEventListener('change', () => {
+    updateDurationControls();
+    refreshPreview();
+  });
+  service.addEventListener('change', refreshPreview);
+  minimum.addEventListener('input', refreshPreview);
+  updateDurationControls();
+  refreshSlots();
+  return () => {
+    clearTimeout(timer);
+    slotsRequest?.abort();
+    previewRequest?.abort();
+  };
 }
 
 window.GnuvilUI.register(setupReservationForm);

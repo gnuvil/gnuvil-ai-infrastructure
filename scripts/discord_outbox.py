@@ -26,6 +26,7 @@ class Outbox:
                 return None
             policy = self.store.policy["leases"]
             return {"name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
+                    "allocated_minutes": row["allocated_minutes"], "duration_mode": row["duration_mode"],
                     "extensions": row["extensions"], "max_extensions": policy["max_extensions"],
                     "extension_minutes": policy["extension_minutes"],
                     "scheduled_at": row["scheduled_at"],
