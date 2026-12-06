@@ -178,7 +178,12 @@ class BuiltinRuntime(GpuDockerRuntime):
         if spec["mode"] == "job":
             # Jobs are never signalled: wait for the container to finish by itself.
             return "busy" if self.work_result(service_id, lease_id) == "running" else "idle"
-        return "idle" if hold_drain_services(lifecycle_probes(spec)) else "busy"
+        # Close the companion's admission first. Its accepted work can still
+        # need to submit to the primary until the companion finishes draining.
+        for adapter in lifecycle_probes(spec):
+            if not hold_drain_services([adapter]):
+                return "busy"
+        return "idle"
 
     def stop(self, service_id, lease_id):
         row = self._binding(lease_id)
@@ -191,7 +196,7 @@ class BuiltinRuntime(GpuDockerRuntime):
                 return False
             self.gpu.wait_until(self.gpu_idle, self.gpu_policy["idle_timeout_seconds"], "GPU return not verified")
             return True
-        if not hold_drain_services(lifecycle_probes(spec)):
+        if self.drain(service_id, lease_id) != "idle":
             return False
         proof = self._owned_builtin(row)
         expected = {target: values[0] for target, values in proof["targets"].items()}

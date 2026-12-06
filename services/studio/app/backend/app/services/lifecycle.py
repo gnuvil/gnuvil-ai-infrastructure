@@ -17,7 +17,7 @@ inflight = 0
 idle_since = None
 
 
-def state(action="state", minimum_idle=0):
+def state(action="state", minimum_idle=0, *, hold=False):
     global drained, idle_since
     # Imported lazily: queue_service also consults the admission gate.
     from app.services import queue_service
@@ -31,7 +31,7 @@ def state(action="state", minimum_idle=0):
     idle = 0 if busy else int(now - idle_since)
     if action == "resume":
         drained = False
-    elif action == "drain" and not busy and idle >= minimum_idle:
+    elif action == "drain" and (hold or (not busy and idle >= minimum_idle)):
         drained = True
     return {"ready": True, "busy": busy, "drained": drained, "idle_seconds": idle,
             "activity": queue_service.get_activity()}
@@ -71,18 +71,21 @@ class AdmissionMiddleware:
 async def start_control():
     async def handle(request):
         minimum = 0
+        hold = False
         if request.path == "/drain":
             try:
                 body = await request.json()
-                if not isinstance(body, dict) or body.keys() - {"min_idle_seconds"}:
+                if not isinstance(body, dict) or body.keys() - {"min_idle_seconds", "hold"}:
                     raise ValueError()
                 minimum = body.get("min_idle_seconds", 0)
-                if type(minimum) is not int or minimum < 0:
+                hold = body.get("hold", False)
+                if (type(minimum) is not int or minimum < 0 or type(hold) is not bool
+                        or (hold and "min_idle_seconds" in body)):
                     raise ValueError()
             except (ValueError, TypeError):
                 raise web.HTTPBadRequest()
         import json
-        return web.json_response(state(request.path.lstrip("/"), minimum),
+        return web.json_response(state(request.path.lstrip("/"), minimum, hold=hold),
                                  dumps=lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
     app = web.Application(client_max_size=1024)
