@@ -446,5 +446,44 @@ class PlatformWebTests(unittest.TestCase):
             self.assertEqual(self.client.get("/platform", headers={**self.headers, "X-Authentik-Groups": groups}).status_code, 403)
 
 
+class LeaseTimelineTests(unittest.TestCase):
+    """The reservation board names who asked for what and when the GPU frees up."""
+    NOW = platform_ui.datetime(2026, 12, 6, 7, 0, tzinfo=platform_ui.timezone.utc)
+    RESULT = {"ok": True, "available": True, "truncated": False,
+              "active": {"id": 1, "status": "ready", "service_name": "ComfyUI", "own": False, "holder_name": "완두콩",
+                         "requested_minutes": 120, "started_at": "2026-12-06T07:00:00+00:00", "expires_at": "2026-12-06T09:00:00+00:00"},
+              "waiting": [{"id": 2, "service_name": "llama.cpp", "own": True, "holder_name": "김그누", "requested_minutes": 60,
+                           "estimated_start_at": "2026-12-06T09:00:00+00:00"},
+                          {"id": 3, "service_name": "Whisper", "own": False, "holder_name": None, "requested_minutes": 30,
+                           "estimated_start_at": None}]}
+
+    def test_segments_carry_service_requester_and_times(self):
+        slots = platform_ui.lease_view(self.RESULT, self.NOW)["slots"]
+        active, mine, other = slots
+        self.assertEqual((active["kind"], active["name"], active["who"], active["ends_at"]),
+                         ("active", "ComfyUI", "완두콩", "2026-12-06T09:00:00+00:00"))
+        self.assertEqual((mine["kind"], mine["who"], mine["starts_at"], mine["minutes"]),
+                         ("mine", "나", "2026-12-06T09:00:00+00:00", 60))
+        self.assertEqual((other["who"], other["starts_at"]), ("다른 회원", None))
+        short = {**self.RESULT, "waiting": [], "active": {**self.RESULT["active"], "expires_at": "2026-12-06T08:00:00+00:00"}}
+        shown = platform_ui.lease_view(short, self.NOW)["slots"]
+        self.assertEqual([(slot["kind"], slot["percent"]) for slot in shown], [("active", 50), ("free", 50)])
+
+    def test_every_segment_stays_visible_even_when_tiny(self):
+        result = {**self.RESULT, "waiting": [{**self.RESULT["waiting"][0], "requested_minutes": 1}] * 1
+                  + [{**self.RESULT["waiting"][1], "requested_minutes": 600}]}
+        self.assertTrue(all(1 <= slot["percent"] <= 100 for slot in platform_ui.lease_view(result, self.NOW)["slots"]))
+
+    def test_template_uses_width_classes_not_inline_styles(self):
+        html = platform_ui.Jinja2Templates(directory=Path(platform_ui.__file__).resolve().parents[1] / "services/portal/templates")
+        html.env.filters["minutes"] = platform_ui.humanize_minutes
+        text = html.env.get_template("gpu_timeline.html").render(lease_view=platform_ui.lease_view(self.RESULT, self.NOW))
+        self.assertIn("slot-w-", text)
+        self.assertNotIn("style=", text)
+        self.assertIn("완두콩", text)
+        self.assertIn('data-local-time="clock"', text)
+        self.assertIn("시작 예상", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,11 +1,15 @@
 """Discord DM transport for the separate bot; no network calls until invoked."""
 import json
 from math import isfinite
+import re
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from platform_discord import SNOWFLAKE
 from platform_identity_lookup import NoRedirect
+
+INTERACTION_TOKEN = re.compile(r'[A-Za-z0-9._-]{1,256}\Z')
 
 
 class DeliveryError(Exception):
@@ -43,6 +47,52 @@ def _read_rate_limit(response):
     return DeliveryRateLimited(max(delays, default=0), global_limit)
 
 
+def _embeds(embeds):
+    """Discord allows 10 embeds and 6000 characters of embed text per message."""
+    if not isinstance(embeds, (tuple, list)) or not 1 <= len(embeds) <= 3:
+        raise ValueError('Invalid Discord embed')
+    text = 0
+    for embed in embeds:
+        if not isinstance(embed, dict) or set(embed) - {'title', 'description', 'color', 'fields', 'footer', 'timestamp'}:
+            raise ValueError('Invalid Discord embed')
+        parts = [embed.get('title', ''), embed.get('description', ''), (embed.get('footer') or {}).get('text', '')]
+        for field in embed.get('fields', ()):
+            parts += [field['name'], field['value']]
+        if (not all(isinstance(part, str) for part in parts) or len(embed.get('fields', ())) > 25
+                or len(embed.get('title', '')) > 256 or len(embed.get('description', '')) > 4096
+                or type(embed.get('color', 0)) is not int):
+            raise ValueError('Invalid Discord embed')
+        text += sum(map(len, parts))
+    if text > 6000:
+        raise ValueError('Discord embed is too long')
+    return list(embeds)
+
+
+def _row(buttons):
+    """One action row. Link buttons carry an HTTPS URL; the others carry a signed custom_id."""
+    if not isinstance(buttons, (tuple, list)) or len(buttons) > 5:
+        raise ValueError('Invalid Discord button')
+    row = []
+    for button in buttons:
+        if (not isinstance(button, dict) or not isinstance(button.get('label'), str)
+                or not 1 <= len(button['label']) <= 80):
+            raise ValueError('Invalid Discord button')
+        if set(button) == {'label', 'url'}:
+            parts = urlsplit(button['url']) if isinstance(button['url'], str) and len(button['url']) <= 512 else None
+            if (not parts or parts.scheme != 'https' or not parts.hostname or parts.username
+                    or parts.password or parts.fragment):
+                raise ValueError('Invalid Discord button')
+            row.append({'type': 2, 'style': 5, **button})
+        elif set(button) in ({'label', 'custom_id'}, {'label', 'custom_id', 'style'}):
+            if (not isinstance(button['custom_id'], str) or not 1 <= len(button['custom_id']) <= 100
+                    or button.get('style', 2) not in (1, 2, 3, 4)):
+                raise ValueError('Invalid Discord button')
+            row.append({'type': 2, 'style': 2, **button})
+        else:
+            raise ValueError('Invalid Discord button')
+    return [{'type': 1, 'components': row}] if row else []
+
+
 class DiscordBotClient:
     def __init__(self, token, *, opener=None):
         if (not isinstance(token, str) or not 20 <= len(token) <= 256 or not token.isascii()
@@ -75,39 +125,38 @@ class DiscordBotClient:
         except Exception as exc:
             raise DeliveryError('Discord request failed') from exc
 
-    def send_dm(self, discord_id, content, *, buttons=()):
+    def send_dm(self, discord_id, content=None, *, embeds=(), buttons=()):
         if (not isinstance(discord_id, str) or not SNOWFLAKE.fullmatch(discord_id)
-                or not isinstance(content, str) or not 1 <= len(content) <= 2000
-                or not isinstance(buttons, (tuple, list)) or len(buttons) > 5):
+                or not (content is None or isinstance(content, str) and 1 <= len(content) <= 2000)
+                or not (content or embeds)):
             raise ValueError('Invalid Discord message')
-        components = []
-        if buttons:
-            row = []
-            for button in buttons:
-                if (not isinstance(button, dict) or set(button) != {'label', 'custom_id'}
-                        or not isinstance(button['label'], str) or not 1 <= len(button['label']) <= 80
-                        or not isinstance(button['custom_id'], str) or not 1 <= len(button['custom_id']) <= 100):
-                    raise ValueError('Invalid Discord button')
-                row.append({'type': 2, 'style': 2, **button})
-            components = [{'type': 1, 'components': row}]
+        message = {'allowed_mentions': {'parse': []}, 'components': _row(buttons)}
+        if content:
+            message['content'] = content
+        if embeds:
+            message['embeds'] = _embeds(embeds)
         channel = self._post('/users/@me/channels', {'recipient_id': discord_id}).get('id')
         if not isinstance(channel, str) or not SNOWFLAKE.fullmatch(channel):
             raise DeliveryError('Invalid Discord channel')
-        result = self._post('/channels/' + channel + '/messages', {
-            'content': content, 'allowed_mentions': {'parse': []}, 'components': components})
+        result = self._post('/channels/' + channel + '/messages', message)
         message_id = result.get('id')
         if not isinstance(message_id, str) or not SNOWFLAKE.fullmatch(message_id):
             raise DeliveryError('Invalid Discord message response')
         return message_id
 
-    def edit_interaction(self, application_id, interaction_token, content):
+    def edit_interaction(self, application_id, interaction_token, content=None, *, embeds=()):
         """Complete a deferred response using only validated Discord identifiers."""
-        from discord_interactions import TOKEN
         if (not isinstance(application_id, str) or not SNOWFLAKE.fullmatch(application_id)
-                or not isinstance(interaction_token, str) or not TOKEN.fullmatch(interaction_token)
-                or not isinstance(content, str) or not 1 <= len(content) <= 2000):
+                or not isinstance(interaction_token, str) or not INTERACTION_TOKEN.fullmatch(interaction_token)
+                or not (content is None or isinstance(content, str) and 1 <= len(content) <= 2000)
+                or not (content or embeds)):
             raise ValueError('Invalid interaction response')
-        payload = json.dumps({'content': content, 'allowed_mentions': {'parse': []}}, ensure_ascii=False).encode('utf-8')
+        message = {'allowed_mentions': {'parse': []}}
+        if content:
+            message['content'] = content
+        if embeds:
+            message['embeds'] = _embeds(embeds)
+        payload = json.dumps(message, ensure_ascii=False).encode('utf-8')
         request = Request('https://discord.com/api/v10/webhooks/' + application_id + '/' + interaction_token + '/messages/@original',
                           data=payload, method='PATCH', headers={'Content-Type': 'application/json', 'User-Agent': 'Gnuvil-AI-Lab/1.0'})
         try:

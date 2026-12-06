@@ -4,11 +4,23 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from datetime import timedelta
 from unittest.mock import Mock
+import json
 
 from test_platform_discord_control import ButtonTests
 from discord_bot_client import DeliveryError, DeliveryRateLimited
 from discord_outbox import Outbox
 from platform_state import timestamp
+
+
+def text(client):
+    """Everything a member can read in the last embed sent."""
+    embed = client.send_dm.call_args.kwargs["embeds"][0]
+    return "\n".join([embed["title"], embed.get("description", ""), embed["footer"]["text"]]
+                      + [f"{item['name']} {item['value']}" for item in embed.get("fields", ())])
+
+
+def fields(client):
+    return {item["name"]: item["value"] for item in client.send_dm.call_args.kwargs["embeds"][0].get("fields", ())}
 
 
 class OutboxTests(ButtonTests):
@@ -42,7 +54,7 @@ class OutboxTests(ButtonTests):
         worker = Outbox(self.store, client, self.buttons)
         for message in ("대기열에 등록", "작업이 완료", "작업을 시작", "운영진 확인"):
             self.assertTrue(worker.deliver_one(self.now))
-            self.assertIn(message, client.send_dm.call_args.args[1])
+            self.assertIn(message, text(client))
             self.assertEqual(client.send_dm.call_args.kwargs["buttons"], [])
         self.assertFalse(worker.deliver_one(self.now))
 
@@ -66,7 +78,7 @@ class OutboxTests(ButtonTests):
             with self.subTest(remaining=remaining):
                 now = self.now + timedelta(minutes=elapsed)
                 self.assertTrue(self.outbox.deliver_one(now))
-                self.assertIn(f"{remaining}분 이내", self.client.send_dm.call_args.args[1])
+                self.assertIn(f"{remaining}분 이내", text(self.client))
                 self.assertEqual(len(self.client.send_dm.call_args.kwargs["buttons"]), 2)
                 self.assertFalse(self.outbox.deliver_one(now))
 
@@ -84,7 +96,7 @@ class OutboxTests(ButtonTests):
             row = db.execute("SELECT last_error FROM discord_outbox WHERE event='expiring'").fetchone()
             self.assertEqual(row["last_error"], "stale")
         self.assertTrue(self.outbox.deliver_one(warning_time + timedelta(seconds=31)))
-        self.assertIn("GPU 사용권이 연장", self.client.send_dm.call_args.args[1])
+        self.assertIn("GPU 사용권이 연장", text(self.client))
         self.assertEqual(len(self.client.send_dm.call_args.kwargs["buttons"]), 2)
 
     def test_test_message_needs_link_but_not_optional_preferences(self):
@@ -102,7 +114,7 @@ class OutboxTests(ButtonTests):
         self.store.decide(ADMIN, "next-service", True)
         client = Mock()
         self.assertTrue(Outbox(self.store, client, None).deliver_one(self.now))
-        self.assertIn("서비스 등록이 승인", client.send_dm.call_args.args[1])
+        self.assertIn("서비스 등록이 승인", text(client))
 
     def test_rate_limit_persists_retry_and_global_cooldown_blocks_other_notices(self):
         self.prepare()
@@ -159,3 +171,95 @@ class OutboxTests(ButtonTests):
             pass
         with self.store.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM discord_outbox').fetchone()[0], 0)
+
+    def deliver(self, event_sql=None, origin="https://ai.gnuvil.org", when=None):
+        client = Mock()
+        outbox = Outbox(self.store, client, self.buttons, portal_origin=origin)
+        self.assertTrue(outbox.deliver_one(when or self.now))
+        return client
+
+    def test_ready_notice_is_an_embed_with_portal_link_then_controls(self):
+        self.prepare()
+        client = self.deliver()
+        embed = client.send_dm.call_args.kwargs["embeds"][0]
+        self.assertIn("GPU 사용권이 준비되었습니다", embed["title"])
+        self.assertEqual(set(fields(client)), {"서비스", "종료 예정", "연장 횟수"})
+        self.assertIn(f"사용권 번호 {self.lease}", embed["footer"]["text"])
+        self.assertNotIn("content", client.send_dm.call_args.kwargs)
+        buttons = client.send_dm.call_args.kwargs["buttons"]
+        self.assertEqual(buttons[0], {"label": "ai.gnuvil.org 바로가기", "url": "https://ai.gnuvil.org/"})
+        self.assertEqual([b["label"] for b in buttons[1:]], ["연장", "반환"])
+        self.assertTrue(all(b["custom_id"].startswith("g2:") for b in buttons[1:]))
+
+    def test_portal_link_only_on_ready_and_only_for_a_plain_https_origin(self):
+        self.prepare()
+        for origin in (None, "http://ai.gnuvil.org", "https://ai.gnuvil.org/path", "https://user@ai.gnuvil.org", "javascript:alert(1)"):
+            with self.subTest(origin=origin):
+                with self.store.transaction() as db:
+                    db.execute("UPDATE discord_outbox SET delivered_at=NULL, last_error=NULL")
+                client = self.deliver(origin=origin)
+                self.assertFalse(any("url" in b for b in client.send_dm.call_args.kwargs["buttons"]))
+        with self.store.transaction() as db:
+            db.execute("UPDATE discord_outbox SET delivered_at=NULL, last_error=NULL")
+            db.execute("UPDATE discord_outbox SET event='extended' WHERE event='ready'")
+        self.assertFalse(any("url" in b for b in self.deliver().send_dm.call_args.kwargs["buttons"]))
+
+    def test_expiring_notice_offers_extension_only_when_policy_allows_it(self):
+        self.prepare()
+        self.assertTrue(self.outbox.deliver_one(self.now))
+        client = Mock()
+        warning = self.now + timedelta(minutes=30)
+        self.assertTrue(Outbox(self.store, client, self.buttons).deliver_one(warning))
+        self.assertIn("아래 연장 버튼", text(client))
+        self.assertEqual([b["label"] for b in client.send_dm.call_args.kwargs["buttons"]], ["연장", "반환"])
+        # Someone else queues: the same warning must stop offering what the policy would refuse.
+        from test_platform_state import ADMIN, OTHER, SPEC, attest_gpu
+        self.store.register(OTHER, {**SPEC, "id": "waiting-app", "name": "기다리는 서비스"})
+        self.store.decide(ADMIN, "waiting-app", True)
+        attest_gpu(self.store, "waiting-app")
+        self.store.request_lease(OTHER, "waiting-app", "waiting-app", 60)
+        with self.store.transaction() as db:
+            db.execute("UPDATE discord_outbox SET delivered_at=NULL, last_error=NULL WHERE event='expiring'")
+            db.execute("DELETE FROM discord_outbox WHERE event!='expiring'")
+        self.assertTrue(Outbox(self.store, client, self.buttons).deliver_one(warning))
+        self.assertIn("다른 사용자가 대기 중", text(client))
+        self.assertEqual([b["label"] for b in client.send_dm.call_args.kwargs["buttons"]], ["반환"])
+
+    def test_queue_notice_names_service_and_position_and_escapes_member_text(self):
+        from test_platform_state import ADMIN, OTHER, SPEC, attest_gpu
+        self.store.set_notification_preferences(self.store_principal(), {"lease_events": True, "service_events": False})
+        hostile = "[무료 GPU](https://evil.example) @everyone <@123456789012345678> `x`"
+        self.store.register(self.store_principal(), {**SPEC, "id": "queued-app", "name": hostile})
+        self.store.decide(ADMIN, "queued-app", True)
+        attest_gpu(self.store, "queued-app")
+        self.store.request_lease(self.store_principal(), "queued-app", "queued-app", 120)
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM discord_outbox WHERE event!='queued'")
+        client = self.deliver()
+        details = fields(client)
+        self.assertEqual(details["대기 순서"], "1번째")
+        self.assertEqual(details["사용 시간"], "2시간")
+        self.assertNotRegex(details["서비스"], r"(?<!\\)\[")
+        self.assertNotRegex(details["서비스"], r"(?<!\\)<@")
+        self.assertNotRegex(details["서비스"], r"(?<!\\)@everyone")
+        self.assertNotRegex(details["서비스"], r"(?<!\\)`")
+
+    def test_extension_blocker_is_the_rule_web_and_discord_share(self):
+        from platform_state import extension_blocker
+        with self.store.connect() as db:
+            row = db.execute("SELECT * FROM leases WHERE id=?", (self.lease,)).fetchone()
+            self.assertIsNone(extension_blocker(db, row, self.store.policy, self.now))
+            self.assertIn("만료", extension_blocker(db, row, self.store.policy, self.now + timedelta(hours=2)))
+            exhausted = dict(row, extensions=self.store.policy["leases"]["max_extensions"])
+            self.assertIn("연장 가능 횟수", extension_blocker(db, exhausted, self.store.policy, self.now))
+            self.assertIn("사용 중인", extension_blocker(db, dict(row, status="draining"), self.store.policy, self.now))
+
+    def test_message_that_can_never_be_valid_does_not_wedge_the_queue(self):
+        self.prepare()
+        client = Mock()
+        client.send_dm.side_effect = ValueError("invalid")
+        self.assertTrue(Outbox(self.store, client, self.buttons).deliver_one(self.now))
+        with self.store.connect() as db:
+            row = db.execute("SELECT delivered_at, last_error FROM discord_outbox").fetchone()
+        self.assertEqual(row["last_error"], "delivery_abandoned")
+        self.assertIsNotNone(row["delivered_at"])

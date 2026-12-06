@@ -66,8 +66,8 @@ class InteractionHttpTests(unittest.TestCase):
         unblock, completed = threading.Event(), threading.Event()
         def action(*args):
             unblock.wait(1)
-            return {'action': 'extend'}
-        def respond(*args): completed.set()
+            return {'action': 'extend', 'expires_at': '2026-01-01T01:30:00+00:00'}
+        def respond(*args, **kwargs): completed.set()
         self.controls.execute.side_effect = action
         self.client.edit_interaction.side_effect = respond
         self.addCleanup(unblock.set)
@@ -78,4 +78,7 @@ class InteractionHttpTests(unittest.TestCase):
         self.assertFalse(completed.is_set())
         unblock.set()
         self.assertTrue(completed.wait(2))
-        self.client.edit_interaction.assert_called_once_with('123456789012345678', 'abc.def', '사용권을 연장했습니다.')
+        self.client.edit_interaction.assert_called_once()
+        args, kwargs = self.client.edit_interaction.call_args
+        self.assertEqual(args, ('123456789012345678', 'abc.def'))
+        self.assertIn('연장', kwargs['embeds'][0]['title'])

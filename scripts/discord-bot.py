@@ -52,6 +52,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state', default='/srv/ai-data/state/platform/platform.sqlite3')
     parser.add_argument('--policy', default=str(ROOT / 'configs/platform-policy.yaml'))
+    parser.add_argument('--portal', default=str(ROOT / 'configs/portal.yaml'), help='portal catalog; its public_origin becomes the link button')
     parser.add_argument('--token-file', default='/etc/gnuvil-ai/discord-bot-token')
     parser.add_argument('--lock', default='/run/gnuvil-ai/discord-bot.lock')
     args = parser.parse_args()
@@ -79,7 +80,8 @@ def main():
             listener = threading.Thread(target=server.serve_forever, daemon=True, name='discord-interactions')
             listener.start()
         try:
-            run(Outbox(store, client, controls), healthy=listener.is_alive if server else lambda: True)
+            origin = load_yaml(Path(args.portal)).get('public_origin')
+            run(Outbox(store, client, controls, portal_origin=origin), healthy=listener.is_alive if server else lambda: True)
         finally:
             if server:
                 server.shutdown()

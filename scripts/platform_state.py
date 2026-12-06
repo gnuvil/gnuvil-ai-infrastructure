@@ -184,6 +184,23 @@ def others_waiting(db, owner_uid):
     return db.execute("SELECT 1 FROM leases WHERE status='queued' AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
 
 
+def extension_blocker(db, row, policy, now):
+    """Why this lease cannot be extended right now, or None.
+
+    The web portal, Discord buttons and Discord notices all ask this one
+    question so a notice never offers what the policy would refuse.
+    """
+    if row["status"] != "ready":
+        return "사용 중인 사용권만 연장할 수 있습니다."
+    if row["extensions"] >= policy["leases"]["max_extensions"]:
+        return "연장 가능 횟수를 모두 사용했습니다."
+    if datetime.fromisoformat(row["expires_at"]) <= now:
+        return "이미 만료된 사용권입니다."
+    if not policy["leases"]["extend_while_others_wait"] and others_waiting(db, row["owner_uid"]):
+        return "다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요."
+    return None
+
+
 def extend_ready_lease(db, row, policy, expected_extensions, now):
     if type(expected_extensions) is not int or expected_extensions < 0:
         raise ValueError("사용권의 현재 연장 횟수를 확인하세요.")
@@ -191,13 +208,10 @@ def extend_ready_lease(db, row, policy, expected_extensions, now):
         raise ValueError("사용 중인 사용권만 연장할 수 있습니다.")
     if row["extensions"] != expected_extensions:
         raise ValueError("이미 사용권이 연장되었습니다. 갱신된 사용권을 확인하세요.")
-    if row["extensions"] >= policy["leases"]["max_extensions"]:
-        raise ValueError("연장 가능 횟수를 모두 사용했습니다.")
+    blocked = extension_blocker(db, row, policy, now)
+    if blocked:
+        raise ValueError(blocked)
     expires = datetime.fromisoformat(row["expires_at"])
-    if expires <= now:
-        raise ValueError("이미 만료된 사용권입니다.")
-    if not policy["leases"]["extend_while_others_wait"] and others_waiting(db, row["owner_uid"]):
-        raise ValueError("다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요.")
     new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
     db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))
     db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)

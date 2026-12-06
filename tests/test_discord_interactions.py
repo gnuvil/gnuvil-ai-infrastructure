@@ -12,6 +12,7 @@ if HAS_CRYPTO:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     from discord_interactions import InteractionHandler, InvalidInteraction
+    from platform_discord_control import ButtonRefused
 
 
 @unittest.skipUnless(HAS_CRYPTO, 'cryptography is required for Discord interactions')
@@ -32,7 +33,8 @@ class InteractionTests(unittest.TestCase):
     def test_signature_and_component_forward_only_verified_identity(self):
         interaction = self.handler.verify(*self.signed(self.value))
         self.controls.execute.return_value = {'action': 'release'}
-        self.assertIn('반환', self.handler.process(interaction))
+        reply = self.handler.process(interaction)
+        self.assertIn('반환', reply['embeds'][0]['title'])
         self.controls.execute.assert_called_once_with('345678901234567890', '234567890123456789', 'signed-button')
 
     def test_rejects_forged_expired_wrong_application_and_guild(self):
@@ -46,4 +48,17 @@ class InteractionTests(unittest.TestCase):
     def test_ping_and_failure_are_safe(self):
         self.assertEqual(self.handler.verify(*self.signed({'type': 1})), {'type': 'ping'})
         self.controls.execute.side_effect = RuntimeError('private secret')
-        self.assertNotIn('private', self.handler.process(self.handler.verify(*self.signed(self.value))))
+        reply = self.handler.process(self.handler.verify(*self.signed(self.value)))
+        self.assertNotIn('private', json.dumps(reply, ensure_ascii=False))
+        self.assertIn('잠시 후', reply['embeds'][0]['description'])
+
+    def test_extension_reply_shows_the_new_end_time_and_refusals_say_why(self):
+        interaction = self.handler.verify(*self.signed(self.value))
+        self.controls.execute.return_value = {'action': 'extend', 'expires_at': '2027-01-15T08:30:00+00:00'}
+        embed = self.handler.process(interaction)['embeds'][0]
+        self.assertIn('연장', embed['title'])
+        self.assertIn('<t:1800001800:t>', embed['fields'][0]['value'])
+        self.controls.execute.side_effect = ButtonRefused('다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요.')
+        embed = self.handler.process(interaction)['embeds'][0]
+        self.assertIn('처리할 수 없습니다', embed['title'])
+        self.assertIn('대기 중이어서 연장할 수 없습니다', embed['description'])

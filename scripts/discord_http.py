@@ -40,8 +40,8 @@ class InteractionServer(ThreadingHTTPServer):
 
     def finish_interaction(self, interaction):
         try:
-            content = self.verifier.process(interaction)
-            self.client.edit_interaction(self.verifier.application_id, interaction['token'], content)
+            message = self.verifier.process(interaction)
+            self.client.edit_interaction(self.verifier.application_id, interaction['token'], embeds=message['embeds'])
         except Exception as exc:
             LOG.warning('Interaction response failed: %s', type(exc).__name__)
         finally:

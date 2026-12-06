@@ -3,18 +3,20 @@
 The HTTP adapter must acknowledge component interactions immediately, then call
 process() in a bounded worker. No interaction token or request body is logged.
 """
+from datetime import datetime, timezone
 import json
 import re
 import time
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from discord_bot_client import INTERACTION_TOKEN as TOKEN
+from discord_messages import action_embed, refusal_embed
 from platform_discord import SNOWFLAKE
 from platform_discord_control import ButtonRefused
 
 HEX_KEY = re.compile(r'[0-9a-fA-F]{64}\Z')
 HEX_SIGNATURE = re.compile(r'[0-9a-fA-F]{128}\Z')
-TOKEN = re.compile(r'[A-Za-z0-9._-]{1,256}\Z')
 
 
 class InvalidInteraction(Exception):
@@ -58,10 +60,12 @@ class InteractionHandler:
                 'token': token, 'custom_id': data['custom_id']}
 
     def process(self, interaction):
+        """Run the pressed button and return the private reply as Discord embeds."""
         try:
             result = self.controls.execute(interaction['user_id'], interaction['id'], interaction['custom_id'])
-        except ButtonRefused:
-            return '사용권 요청을 처리할 수 없습니다. 포털에서 상태를 확인해 주세요.'
+        except ButtonRefused as refused:
+            # Refusals carry fixed, member-safe sentences (policy, expiry, ownership).
+            return {'embeds': [refusal_embed(str(refused), datetime.now(timezone.utc))]}
         except Exception:
-            return '일시적으로 사용권을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.'
-        return '사용권을 연장했습니다.' if result['action'] == 'extend' else '사용권 반환을 요청했습니다. 작업이 종료되면 GPU가 반환됩니다.'
+            return {'embeds': [refusal_embed('일시적으로 사용권을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.', datetime.now(timezone.utc))]}
+        return {'embeds': [action_embed(result, datetime.now(timezone.utc))]}
