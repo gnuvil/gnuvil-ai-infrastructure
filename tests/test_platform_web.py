@@ -1,5 +1,6 @@
 """Portal registration through the controller protocol, with no Docker or GPU."""
 import asyncio
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -36,6 +37,23 @@ class PlatformWebTests(unittest.TestCase):
         if payload["action"].startswith("platform-"):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
+
+    def test_gravatar_requires_trusted_identity_and_valid_single_email(self):
+        email = 'Member@Example.org'
+        digest = hashlib.sha256(email.lower().encode()).hexdigest()
+        expected = f'https://0.gravatar.com/avatar/{digest}?s=72&amp;d=404&amp;r=g'
+        headers = {**self.headers, 'X-Authentik-Email': email}
+        page = self.client.get('/', headers=headers)
+        self.assertIn(expected, page.text)
+        self.assertNotIn(email, page.text)
+        self.assertIn('https://0.gravatar.com', page.headers['content-security-policy'])
+        forged = self.client.get('/', headers={**headers, 'X-Platform-Identity-Token': 'invalid'})
+        self.assertNotIn('gravatar.com/avatar/', forged.text)
+        malformed = self.client.get('/', headers={**headers, 'X-Authentik-Email': 'bad@'})
+        self.assertNotIn('gravatar.com/avatar/', malformed.text)
+        repeated = list(headers.items()) + [('X-Authentik-Email', 'other@example.org')]
+        self.assertNotIn('gravatar.com/avatar/', self.client.get('/', headers=repeated).text)
+        self.assertIn('avatar-preference', self.client.get('/platform/settings', headers=headers).text)
 
     def test_storage_status_checks_service_ownership_before_access(self):
         from test_platform_state import ADMIN, MEMBER, SPEC

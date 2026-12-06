@@ -73,6 +73,22 @@ class SandboxTests(unittest.TestCase):
         with self.assertRaises(RuntimeRefused):
             self.runtime._info()
 
+    def test_docker_29_isolation_names_and_missing_features(self):
+        base = {'DockerRootDir': '/tmp', 'SecurityOptions': ['name=seccomp,profile=builtin'],
+                'MemoryLimit': True, 'SwapLimit': True, 'CpuCfsQuota': True, 'PidsLimit': True}
+        self.runtime.command = Mock(side_effect=lambda *args, **kwargs: json.dumps(base))
+        self.assertEqual(self.runtime._info(), '/tmp')
+        for field in ('MemoryLimit', 'SwapLimit', 'CpuCfsQuota', 'PidsLimit'):
+            with self.subTest(field=field):
+                base[field] = False
+                with self.assertRaises(RuntimeRefused): self.runtime._info()
+                base[field] = True
+        base['SecurityOptions'] = ['name=seccomp,profile=unconfined']
+        with self.assertRaises(RuntimeRefused): self.runtime._info()
+        base['SecurityOptions'] = ['name=seccomp,profile=default']
+        base['CPUCfsQuota'] = False
+        with self.assertRaises(RuntimeRefused): self.runtime._info()
+
     def test_inspect_requires_the_same_full_container_id(self):
         self.runtime.command = Mock(return_value=json.dumps({'Id': 'b' * 64}))
         for value in ('a' * 12, CONTAINER_ID):

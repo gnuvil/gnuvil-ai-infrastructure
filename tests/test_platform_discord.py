@@ -89,6 +89,8 @@ class DiscordLinkTests(unittest.TestCase):
         self.assertEqual(query['code_challenge_method'], ['S256'])
         links.finish(MEMBER, query['state'][0], started['browser'], 'validcode', 'https://discord.com')
         self.assertEqual([r.full_url for r, _ in calls], ['https://discord.com/api/v10/oauth2/token', 'https://discord.com/api/v10/users/@me'])
+        for request, _ in calls:
+            self.assertTrue(request.get_header('User-agent').startswith('DiscordBot '))
         with self.store.connect() as db:
             self.assertNotIn('secret-token', '\n'.join(db.iterdump()))
 
