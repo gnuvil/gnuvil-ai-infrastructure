@@ -83,6 +83,8 @@ class DiscordOAuth:
             'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'})
 
     def _json(self, request):
+        # Discord's edge may reject urllib's default User-Agent before OAuth reaches the API.
+        request.add_header('User-Agent', 'DiscordBot (https://github.com/gnuvil/gnuvil-ai-infrastructure, 1.0)')
         try:
             with self.opener.open(request, timeout=1.5) as response:
                 if response.status != 200:
