@@ -372,7 +372,7 @@ class GpuQueue:
             raise ValueError("강제 종료 선택을 확인하세요.")
         if not self.available:
             raise GpuQueueUnavailable("GPU 실행기가 멈춰 있어 웹에서 내릴 수 없습니다. 서버에서 "
-                                      f"`sudo make gpu-takedown LEASE={lease_id}`를 실행하세요.")
+                                      f"배포 폴더에서 `sudo python3 scripts/gpu-switch.py takedown --lease {lease_id}`를 실행하세요.")
         with self.store.transaction() as db:
             lease = db.execute("SELECT status FROM leases WHERE id=?", (lease_id,)).fetchone()
             if not lease or lease["status"] not in GPU_ACTIVE:

@@ -327,7 +327,7 @@ class SchedulerRecoveryTests(unittest.TestCase):
     def test_refused_or_unfinished_takedown_keeps_the_lease_and_says_why(self):
         queue = GpuQueue(self.store, available=True)
         for error, idle, text in ((TakedownRefused("진행 중인 작업이 있습니다."), True, "진행 중인 작업"),
-                                  (None, False, "GPU를 쓰는 다른"), (OSError("docker"), True, "gpu-takedown")):
+                                  (None, False, "GPU를 쓰는 다른"), (OSError("docker"), True, "takedown --lease")):
             with self.subTest(text=text):
                 self.runtime.takedown_error, self.runtime.idle = error, idle
                 queue.request_takedown(ADMIN, self.lease, False)
@@ -338,7 +338,7 @@ class SchedulerRecoveryTests(unittest.TestCase):
                 self.assertNotEqual(takedown["result"], "done")
 
     def test_takedown_needs_a_running_worker_and_an_active_lease(self):
-        with self.assertRaisesRegex(GpuQueueUnavailable, "gpu-takedown"):
+        with self.assertRaisesRegex(GpuQueueUnavailable, "takedown --lease"):
             GpuQueue(self.store, available=False).request_takedown(ADMIN, self.lease, False)
         with self.store.transaction() as db:
             db.execute("UPDATE leases SET status='completed' WHERE id=?", (self.lease,))
@@ -408,7 +408,7 @@ class PortalTakedownTests(unittest.TestCase):
         self.assertNotIn("/platform/gpu-takedown", self.client.get("/platform/queue", headers=self.member).text)
         page = self.client.get("/platform/queue", headers=self.admin)
         self.assertIn("/platform/gpu-takedown", page.text)
-        self.assertIn(f"make gpu-takedown LEASE={self.lease}", page.text)
+        self.assertIn(f"gpu-switch.py takedown --lease {self.lease}", page.text)
         self.assertEqual(self.post({"lease_id": str(self.lease)}).status_code, 400)  # The confirmation is required.
         self.assertEqual(self.post({"lease_id": str(self.lease), "confirm": "yes", "force": "no"}).status_code, 400)
         done = self.post({"lease_id": str(self.lease), "confirm": "yes", "force": "yes"})
