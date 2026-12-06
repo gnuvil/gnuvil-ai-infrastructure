@@ -97,6 +97,7 @@ class BuiltinAccessTests(unittest.TestCase):
             runtime._proof.assert_not_called()
             runtime.authorize_access(MEMBER, "studio")
             runtime._proof.assert_called_once_with("comfyui", local_only=True)
+            runtime._verified.clear()  # Past the short reuse window: inspect again.
             runtime._proof.return_value = {"targets": {}}
             with self.assertRaises(PermissionError):
                 runtime.authorize_access(MEMBER, "comfyui")

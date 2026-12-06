@@ -32,7 +32,7 @@ class Outbox:
                     "extension_minutes": policy["extension_minutes"],
                     "scheduled_at": row["scheduled_at"],
                     "scheduled_end": timestamp(reservation_end(row)) if row["scheduled_at"] else None,
-                    "reservation_delay": row["reservation_delay"], "status": row["status"],
+                    "reservation_delay": row["reservation_delay"], "status": row["status"], "reason": row["reason"],
                     "position": db.execute("SELECT count(*) FROM leases WHERE status='queued' AND scheduled_at IS NULL AND id<=?",
                                            (lease_id,)).fetchone()[0] if row["status"] == "queued" and not row["scheduled_at"] else None,
                     "extend_blocker": extension_blocker(db, row, self.store.policy, now) if row["status"] == "ready" else None}

@@ -361,6 +361,7 @@ class GatewayTests(unittest.TestCase):
             runtime.authorize_access(MEMBER, "studio")
             with self.assertRaises(PermissionError):
                 runtime.authorize_access(OTHER, "studio")
+            runtime._verified.clear()  # Past the short reuse window: inspect again.
             runtime._proof.return_value = {"gpu": "test", "targets": {"comfyui": ["other"], "studio": ["companion"]}}
             with self.assertRaises(PermissionError):
                 runtime.authorize_access(MEMBER, "studio")  # A different container never gets through.

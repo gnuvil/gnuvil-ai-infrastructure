@@ -16,6 +16,9 @@ from platform_image import inspect_local
 
 DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
 CONTAINER_ID = re.compile(r"[a-f0-9]{64}\Z")
+# Read-only Docker and nvidia-smi checks. While a service loads a model the host can be
+# slow enough that a 3 s limit failed live leases ("Docker CLI timeout", 2026-12-06).
+CHECK_TIMEOUT = 10
 MAX_OUTPUT = 262144
 WORKDIR = "/run/gnuvil-ai"
 # Labels written by the removed CPU-only features. They are only read, so that a
@@ -160,7 +163,7 @@ class SandboxRuntime:
         return self.membership.is_current_member(uid)
 
     def _info(self):
-        value = json.loads(self.command(("info", "--format={{json .}}"), timeout=3))
+        value = json.loads(self.command(("info", "--format={{json .}}"), timeout=CHECK_TIMEOUT))
         if not isinstance(value, dict): raise RuntimeRefused("invalid Docker info")
         if not docker_isolation_available(value):
             raise RuntimeRefused("required Docker isolation unavailable")
@@ -172,7 +175,7 @@ class SandboxRuntime:
     def _inspect(self, container_id):
         if not isinstance(container_id, str) or not CONTAINER_ID.fullmatch(container_id):
             raise RuntimeRefused("invalid container ID")
-        result = json.loads(self.command(("container", "inspect", "--format={{json .}}", "--", container_id), timeout=3))
+        result = json.loads(self.command(("container", "inspect", "--format={{json .}}", "--", container_id), timeout=CHECK_TIMEOUT))
         if not isinstance(result, dict) or result.get("Id") != container_id:
             raise RuntimeRefused("container identity mismatch")
         return result
