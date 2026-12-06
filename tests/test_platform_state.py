@@ -50,7 +50,7 @@ class LeaseFairnessTests(unittest.TestCase):
         store.request_lease(MEMBER, "second-app", "second-app", 60)
         store.extend(MEMBER, lease, expected_extensions=0, now=now)
 
-    def test_waiting_member_blocks_extension_unless_policy_allows_it(self):
+    def test_both_policies_refuse_to_delay_a_waiting_member(self):
         store, lease, now = self.ready_lease(POLICY)
         store.request_lease(OTHER, "other-app", "other-app", 60)
         with self.assertRaisesRegex(ValueError, "대기 중이어서"):
@@ -59,7 +59,51 @@ class LeaseFairnessTests(unittest.TestCase):
         relaxed["leases"]["extend_while_others_wait"] = True
         store, lease, now = self.ready_lease(relaxed)
         store.request_lease(OTHER, "other-app", "other-app", 60)
-        store.extend(MEMBER, lease, expected_extensions=0, now=now)
+        with self.assertRaisesRegex(ValueError, "예상 시작이 늦어져"):
+            store.extend(MEMBER, lease, expected_extensions=0, now=now)
+
+    def test_schedule_protection_allows_unchanged_gap_after_reservation(self):
+        policy = deepcopy(POLICY)
+        policy["leases"]["extend_while_others_wait"] = True
+        store, lease, now = self.ready_lease(policy)
+        store.request_lease(OTHER, "other-app", "other-app", 120)
+        with store.transaction() as db:
+            db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at,scheduled_at)
+                          VALUES ('booker','builtin:studio','builtin:studio',60,'','queued',?,?)""",
+                       (timestamp(now), timestamp(now + timedelta(minutes=120))))
+        self.assertEqual(store.extend(MEMBER, lease, expected_extensions=0, now=now),
+                         timestamp(now + timedelta(minutes=90)))
+
+    def test_extension_cannot_use_reserved_shutdown_margin(self):
+        policy = deepcopy(POLICY)
+        policy["leases"]["extend_while_others_wait"] = True
+        store, lease, now = self.ready_lease(policy)
+        with store.transaction() as db:
+            db.execute("UPDATE leases SET expires_at=? WHERE id=?", (timestamp(now + timedelta(minutes=85)), lease))
+            db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at,scheduled_at)
+                          VALUES ('booker','builtin:studio','builtin:studio',60,'','queued',?,?)""",
+                       (timestamp(now), timestamp(now + timedelta(minutes=120))))
+        with self.assertRaisesRegex(ValueError, "GPU 반환 여유 시간"):
+            store.extend(MEMBER, lease, expected_extensions=0, now=now)
+
+    def test_schedule_protection_refuses_reduced_flexible_and_until_allocations(self):
+        for mode, desired in (("flexible", 60), ("until", 480)):
+            with self.subTest(mode=mode):
+                policy = deepcopy(POLICY)
+                policy["leases"]["extend_while_others_wait"] = True
+                store, lease, now = self.ready_lease(policy)
+                waiter = store.request_lease(OTHER, "other-app", "other-app", 60)
+                with store.transaction() as db:
+                    db.execute("UPDATE leases SET duration_mode=?, requested_minutes=?, minimum_minutes=30 WHERE id=?",
+                               (mode, desired, waiter))
+                    db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,created_at,scheduled_at)
+                                  VALUES ('booker','builtin:studio','builtin:studio',60,'','queued',?,?)""",
+                               (timestamp(now), timestamp(now + timedelta(minutes=150))))
+                with self.assertRaisesRegex(ValueError, "예상 할당 시간이 줄어들어"):
+                    store.extend(MEMBER, lease, expected_extensions=0, now=now)
+                with store.transaction() as db:
+                    self.assertEqual(db.execute("SELECT extensions FROM leases WHERE id=?", (lease,)).fetchone()[0], 0)
+                    self.assertFalse(db.execute("SELECT 1 FROM discord_outbox WHERE event='extended'").fetchone())
 
     def test_fairness_setting_is_optional_boolean_and_defaults_off(self):
         legacy = deepcopy(POLICY)

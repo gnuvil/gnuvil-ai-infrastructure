@@ -293,6 +293,46 @@ def allocation_minutes(lease, ready_at, upcoming, shutdown, policy):
     return actual if actual >= minimum else None
 
 
+def forecast_allocations(waiting, reservations, active, policy, now, *, available=True, include_idle=False):
+    """Schedule queued requests in the first gap that can accommodate them."""
+    startup, shutdown = reservation_padding(policy)
+    windows = sorted((datetime.fromisoformat(row["scheduled_at"]), reservation_end(row) + shutdown) for row in reservations)
+    if not available or (windows and windows[0][0] <= now):
+        return {}
+    if active:
+        if active["status"] != "ready" or not active["expires_at"]:
+            return {}
+        expiry = datetime.fromisoformat(active["expires_at"])
+        if expiry <= now:
+            return {}
+        estimate = expiry + shutdown if windows else expiry
+    elif windows or include_idle:
+        estimate = now
+    else:
+        return {}
+    forecast = {}
+    remaining = waiting
+    for index, (start, end) in enumerate(windows + [(None, None)]):
+        deferred = []
+        for job in remaining:
+            ready = estimate + startup if windows else estimate
+            minutes = allocation_minutes(job, ready, start, shutdown, policy)
+            if minutes is None:
+                # The gap only gets shorter. A later request can backfill it
+                # without affecting this request's first feasible gap.
+                deferred.append(job)
+                continue
+            forecast[job["id"]] = (ready, minutes, index > 0, start is None and job["duration_mode"] == "until")
+            finish = ready + timedelta(minutes=minutes)
+            estimate = finish + shutdown if windows else finish
+        remaining = deferred
+        if end:
+            estimate = max(estimate, end)
+        if not remaining:
+            break
+    return forecast
+
+
 def lease_request_time(db, principal, minutes, scheduled_at, policy, now):
     if scheduled_at is None:
         count = db.execute("""SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'
@@ -336,14 +376,34 @@ def extension_blocker(db, row, policy, now):
         return "연장 가능 횟수를 모두 사용했습니다."
     if datetime.fromisoformat(row["expires_at"]) <= now:
         return "이미 만료된 사용권입니다."
-    if not policy["leases"]["extend_while_others_wait"] and others_waiting(db, row["owner_uid"]):
-        return "다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요."
-    upcoming = next_reservation(db)
+    reservations = pending_reservations(db)
     _, shutdown = reservation_padding(policy)
     expiry = datetime.fromisoformat(row["expires_at"]) + timedelta(minutes=policy["leases"]["extension_minutes"])
-    if upcoming and expiry + shutdown > upcoming:
-        return "다음 시간 지정 예약과 겹쳐 연장할 수 없습니다."
+    if reservations and expiry + shutdown > datetime.fromisoformat(reservations[0]["scheduled_at"]):
+        return "다음 시간 지정 예약 또는 GPU 반환 여유 시간과 겹쳐 연장할 수 없습니다."
+    if not policy["leases"]["extend_while_others_wait"]:
+        if others_waiting(db, row["owner_uid"]):
+            return "다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요."
+        return None
+    waiting = db.execute("""SELECT id, requested_minutes, minimum_minutes, duration_mode FROM leases
+        WHERE status='queued' AND scheduled_at IS NULL ORDER BY id""").fetchall()
+    if not waiting:
+        return None
+    before = forecast_allocations(waiting, reservations, row, policy, now)
+    after = forecast_allocations(waiting, reservations, dict(row, expires_at=timestamp(expiry)), policy, now)
+    for job in waiting:
+        previous, updated = before.get(job["id"]), after.get(job["id"])
+        if not previous or not updated:
+            return "대기 중인 요청의 예상 배정을 확인할 수 없어 연장할 수 없습니다."
+        if updated[1] < previous[1]:
+            return "대기 중인 요청의 예상 할당 시간이 줄어들어 연장할 수 없습니다."
+        if updated[0] > previous[0]:
+            return "대기 중인 요청의 예상 시작이 늦어져 연장할 수 없습니다."
     return None
+
+
+class ExtensionRefused(ValueError):
+    """A policy refusal safe to show to the requesting member."""
 
 
 def extend_ready_lease(db, row, policy, expected_extensions, now):
@@ -355,7 +415,7 @@ def extend_ready_lease(db, row, policy, expected_extensions, now):
         raise ValueError("이미 사용권이 연장되었습니다. 갱신된 사용권을 확인하세요.")
     blocked = extension_blocker(db, row, policy, now)
     if blocked:
-        raise ValueError(blocked)
+        raise ExtensionRefused(blocked)
     expires = datetime.fromisoformat(row["expires_at"])
     new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
     db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))

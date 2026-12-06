@@ -52,10 +52,11 @@ class DiscordLeaseControls:
         return payload + ':' + self._mac(payload, discord_id)
 
     def execute(self, discord_id, interaction_id, button, now=None):
-        now = now or utcnow()
+        supplied_now = now
+        validated_at = supplied_now or utcnow()
         if (not isinstance(discord_id, str) or not SNOWFLAKE.fullmatch(discord_id)
                 or not isinstance(interaction_id, str) or not SNOWFLAKE.fullmatch(interaction_id)
-                or not isinstance(button, str) or now.tzinfo is None or now.utcoffset() is None):
+                or not isinstance(button, str) or validated_at.tzinfo is None or validated_at.utcoffset() is None):
             raise ButtonRefused('버튼 요청을 확인할 수 없습니다.')
         match = BUTTON.fullmatch(button)
         if not match:
@@ -63,7 +64,7 @@ class DiscordLeaseControls:
         action, lease_text, deadline, expected_extensions, _, signature = match.groups()
         if not hmac.compare_digest(signature, self._mac(button.rsplit(':', 1)[0], discord_id)):
             raise ButtonRefused('버튼 요청을 확인할 수 없습니다.')
-        if int(deadline) <= int(now.timestamp()):
+        if int(deadline) <= int(validated_at.timestamp()):
             raise ButtonRefused('만료된 버튼입니다.')
         with closing(self.store.connect()) as db:
             link = db.execute('SELECT owner_uid FROM discord_links WHERE discord_id=?', (discord_id,)).fetchone()
@@ -83,6 +84,9 @@ class DiscordLeaseControls:
                 if prior['discord_id'] != discord_id or prior['lease_id'] != lease_id or prior['action'] != action:
                     raise ButtonRefused('이미 사용된 요청입니다.')
                 return json.loads(prior['response'])
+            now = supplied_now or utcnow()
+            if int(deadline) <= int(now.timestamp()):
+                raise ButtonRefused('만료된 버튼입니다.')
             row = db.execute('SELECT * FROM leases WHERE id=? AND owner_uid=?', (lease_id, uid)).fetchone()
             if not row or row['status'] != 'ready':
                 raise ButtonRefused('현재 사용 중인 사용권이 아닙니다.')

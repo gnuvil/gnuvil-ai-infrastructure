@@ -19,6 +19,7 @@ class Outbox:
     def _lease_view(self, lease_id, now):
         """What a notice may show about a lease, read fresh at delivery time."""
         with closing(self.store.connect()) as db:
+            db.execute("BEGIN")
             row = db.execute("""SELECT l.*, coalesce(b.name, json_extract(s.spec, '$.name'), l.service_id) AS name
                 FROM leases l LEFT JOIN services s ON s.id=l.service_id
                 LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()

@@ -44,6 +44,19 @@ class ButtonTests(unittest.TestCase):
             self.assertEqual((row['extensions'], row['expires_at']), (1, timestamp(self.now + timedelta(minutes=90))))
             self.assertEqual(db.execute('SELECT count(*) FROM discord_interaction_receipts').fetchone()[0], 1)
 
+    def test_existing_button_rechecks_new_queue_before_extending(self):
+        self.store.policy["leases"]["extend_while_others_wait"] = True
+        button = self.buttons.issue(self.lease, self.discord, 'extend', self.now)
+        self.store.register(OTHER, {**SPEC, "id": "other-app"})
+        self.store.decide(ADMIN, "other-app", True)
+        attest_gpu(self.store, "other-app")
+        self.store.request_lease(OTHER, "other-app", "other-app", 60)
+        with self.assertRaisesRegex(ButtonRefused, "예상 시작이 늦어져"):
+            self.buttons.execute(self.discord, "555555555555555555", button, self.now)
+        with self.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT extensions FROM leases WHERE id=?", (self.lease,)).fetchone()[0], 0)
+            self.assertIsNone(db.execute("SELECT 1 FROM discord_interaction_receipts").fetchone())
+
     def test_forged_expired_unlinked_or_nonmember_denied(self):
         button = self.buttons.issue(self.lease, self.discord, 'extend', self.now)
         for uid, value, when in [(self.discord, button[:-1] + ('A' if button[-1] != 'A' else 'B'), self.now),

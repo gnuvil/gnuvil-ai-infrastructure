@@ -5,8 +5,8 @@ import json
 import re
 import sqlite3
 
-from platform_state import (KST, ReservationRefused, allocation_minutes, extension_blocker, gpu_drain_overdue, lease_request_time,
-                            reservation_block, reservation_constraints, reservation_end, reservation_padding,
+from platform_state import (KST, ReservationRefused, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
+                            reservation_block, reservation_constraints, reservation_end,
                             request_duration, role, timestamp, utcnow)
 
 
@@ -74,46 +74,20 @@ class GpuQueue:
             else:
                 waiting.append(item)
         scheduling = self.store.policy["leases"]["reservations"]
-        startup, shutdown = reservation_padding(self.store.policy)
-        projected = [*reservations]
-        planned = [*waiting]
+        projected, planned = [*reservations], [*waiting]
         if candidate:
             (projected if candidate["scheduled_at"] else planned).append(candidate)
-        windows = sorted((datetime.fromisoformat(item["scheduled_at"]), datetime.fromisoformat(item["scheduled_end"]) + shutdown)
-                         for item in projected)
-        estimate = now if self.available and not active and (windows or candidate) else None
-        if self.available and active and active["status"] == "ready" and active["expires_at"]:
-            expiry = datetime.fromisoformat(active["expires_at"])
-            if expiry > now:
-                estimate = expiry + shutdown if windows else expiry
-        if windows and windows[0][0] <= now:
-            estimate = None
+        forecast = forecast_allocations(planned, projected, active, self.store.policy, now,
+                                        available=self.available, include_idle=candidate is not None)
         for item in planned:
             item["estimated_start_at"] = None
-        # At each gap, admit the first fitting request in order. An older
-        # skipped request cannot fit later in that gap as the window shrinks.
-        remaining = planned
-        for start, end in windows + [(None, None)]:
-            if estimate is None:
-                break
-            deferred = []
-            for item in remaining:
-                ready = estimate + startup if windows else estimate
-                minutes = allocation_minutes(item, ready, start, shutdown, self.store.policy)
-                if minutes is None:
-                    deferred.append(item)
-                    continue
-                finish = ready + timedelta(minutes=minutes)
-                item.update(estimated_start_at=timestamp(ready), estimated_end_at=timestamp(finish),
+            if slot := forecast.get(item["id"]):
+                start, minutes, after_reservation, fallback = slot
+                item.update(estimated_start_at=timestamp(start),
+                            estimated_end_at=timestamp(start + timedelta(minutes=minutes)),
                             estimated_minutes=minutes)
-                if candidate is item and start != (windows[0][0] if windows else None):
-                    item["after_reservation"] = True
-                if candidate is item and start is None and item["duration_mode"] == "until":
-                    item["fallback"] = True
-                estimate = finish + shutdown if windows else finish
-            remaining = deferred
-            if end:
-                estimate = max(estimate, end)
+                if item is candidate:
+                    item.update(after_reservation=after_reservation, fallback=fallback)
         if candidate:
             beginning = candidate.get("estimated_start_at")
             candidate["wait_minutes"] = max(0, int((datetime.fromisoformat(beginning) - now).total_seconds() // 60)) if beginning else None
@@ -155,7 +129,7 @@ class GpuQueue:
                       AND status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')""",
                                         (principal.uid, service_id)).fetchone():
             raise ReservationRefused("이미 해당 서비스에 대한 대기 또는 사용권이 있습니다.")
-        item = {"service_name": name, "requested_minutes": minutes, "minimum_minutes": minimum,
+        item = {"id": None, "service_name": name, "requested_minutes": minutes, "minimum_minutes": minimum,
                 "duration_mode": duration_mode, "scheduled_at": scheduled}
         if scheduled:
             item.update(estimated_start_at=scheduled, estimated_end_at=timestamp(reservation_end(item)),
