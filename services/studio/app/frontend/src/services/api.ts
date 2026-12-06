@@ -292,8 +292,8 @@ export async function deleteGenerations(ids: number[]): Promise<DeleteResult> {
   )
 }
 
-export async function getHistory(): Promise<GenerationRecord[]> {
-  const res = await fetch('/api/history')
+export async function getHistory(limit = 50): Promise<GenerationRecord[]> {
+  const res = await fetch(`/api/history?limit=${limit}`)
   const data = await handleJson<{ generations: GenerationRecord[] }>(res)
   return data.generations
 }
@@ -498,4 +498,144 @@ export async function characterFromGeneration(generationId: number, name: string
     body: JSON.stringify({ generation_id: generationId, name, strip_prefix: stripPrefix }),
   })
   return handleJson<Character>(res)
+}
+
+export interface StudioMe {
+  user: { name: string; username: string } | null
+  can_unload_gpu: boolean
+}
+
+export async function getMe(): Promise<StudioMe> {
+  const res = await fetch('/api/me')
+  return handleJson<StudioMe>(res)
+}
+
+export async function getQueueSnapshot(): Promise<{ current: number | null; queued: number[] }> {
+  const res = await fetch('/api/queue')
+  return handleJson(res)
+}
+
+export interface GpuUnloadResult {
+  status: 'unloaded' | 'scheduled'
+  waiting_jobs: number
+  cancelled: number[]
+  vram_before_mb: number | null
+  vram_after_mb: number | null
+  vram_total_mb: number | null
+}
+
+export async function unloadGpu(stopJobs: boolean): Promise<GpuUnloadResult> {
+  const res = await fetch('/api/gpu/unload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ stop_jobs: stopJobs }),
+  })
+  return handleJson<GpuUnloadResult>(res)
+}
+
+export interface QueueJob {
+  id: number
+  state: 'running' | 'queued'
+  /** 0 while being made; otherwise how many jobs are ahead. */
+  position: number
+  prompt: string
+  model: string
+  media_type: string
+  submitted_at: number | null
+  owner_name: string | null
+  mine: boolean
+  can_cancel: boolean
+}
+
+export interface QueueDetail {
+  jobs: QueueJob[]
+  /** Everything ComfyUI itself is holding, or null when it cannot be reached. */
+  comfy: { running: number; pending: number } | null
+  viewer: { name: string | null; is_admin: boolean }
+}
+
+export async function getQueueDetail(): Promise<QueueDetail> {
+  const res = await fetch('/api/queue/detail')
+  return handleJson<QueueDetail>(res)
+}
+
+export interface UpscaleModels {
+  models: string[]
+  default: string | null
+  factors: number[]
+  max_output_side: number
+}
+
+export async function getUpscaleModels(): Promise<UpscaleModels> {
+  const res = await fetch('/api/upscale_models')
+  return handleJson<UpscaleModels>(res)
+}
+
+export async function upscaleImage(
+  scale: number,
+  source: { file: File } | { sourceGenerationId: number },
+  model?: string,
+): Promise<GenerateResponse> {
+  const form = new FormData()
+  form.set('scale', String(scale))
+  if (model) form.set('model', model)
+  if ('file' in source) form.set('file', source.file)
+  else form.set('source_generation_id', String(source.sourceGenerationId))
+  const res = await fetch('/api/upscale', { method: 'POST', body: form })
+  return handleJson<GenerateResponse>(res)
+}
+
+export interface CivitaiItem {
+  model_id: number
+  name: string
+  creator: string | null
+  downloads: number
+  url: string
+  version_id: number
+  version_name: string
+  base_model: string
+  trained_words: string[]
+  size_mb: number
+  thumbnail: string | null
+  commercial_use: string[]
+  /** The LoRA name to use when it is already on the server. */
+  installed_as: string | null
+}
+
+export interface CivitaiSearch {
+  items: CivitaiItem[]
+  next_cursor: string | null
+  can_install: boolean
+  has_token: boolean
+}
+
+export async function searchCivitai(q: string, base: string, sort: string, cursor?: string | null): Promise<CivitaiSearch> {
+  const params = new URLSearchParams({ q, base, sort })
+  if (cursor) params.set('cursor', cursor)
+  const res = await fetch(`/api/civitai/search?${params}`)
+  return handleJson<CivitaiSearch>(res)
+}
+
+export interface CivitaiInstall {
+  install_id: string | null
+  state: 'queued' | 'downloading' | 'verifying' | 'done' | 'error'
+  bytes?: number
+  total?: number
+  error?: string | null
+  installed_as: string
+  trained_words?: string[]
+}
+
+export async function installCivitai(versionId: number): Promise<CivitaiInstall> {
+  const res = await fetch('/api/civitai/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version_id: versionId }),
+  })
+  return handleJson<CivitaiInstall>(res)
+}
+
+export async function getCivitaiInstall(installId: string): Promise<CivitaiInstall> {
+  const res = await fetch(`/api/civitai/installs/${installId}`)
+  return handleJson<CivitaiInstall>(res)
 }

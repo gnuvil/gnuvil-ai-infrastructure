@@ -48,6 +48,8 @@ export interface GenerateParams extends HiresFixParams {
   sampling: string
   loras: LoRAConfig[]
   vae?: string
+  /** Cut the subject out after generation and return a PNG with a transparent background. */
+  transparent_background?: boolean
 }
 
 export interface ControlNetGenerateParams extends HiresFixParams {

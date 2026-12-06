@@ -20,7 +20,7 @@ VIDEO_WAIT_TIMEOUT_SECONDS = 1800
 VIDEO_SUFFIXES = (".mp4", ".webm", ".mkv")
 
 SAMPLER_CLASSES = ("KSampler", "KSamplerAdvanced")
-PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate",)
+PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate", "ImageUpscaleWithModel")
 # what the user sees while a ComfyUI node runs; unknown nodes keep the previous label
 STAGE_LABELS = {
     "CheckpointLoaderSimple": "모델 불러오는 중",
@@ -35,6 +35,9 @@ STAGE_LABELS = {
     "ModelSamplingSD3": "모델 설정 중",
     "EmptyLatentImage": "생성 준비 중",
     "LoadImage": "입력 이미지 준비 중",
+    "UpscaleModelLoader": "업스케일 모델 불러오는 중",
+    "ImageUpscaleWithModel": "업스케일 중",
+    "ImageScaleBy": "크기 맞추는 중",
     "LoadImageMask": "마스크 준비 중",
     "VAEEncode": "입력 이미지 인코딩 중",
     "VAEEncodeForInpaint": "마스크 영역 준비 중",
@@ -139,6 +142,33 @@ def get_activity() -> dict:
         user["oldest_submitted_at"] = min(user["oldest_submitted_at"], submitted)
     return {"active_users": list(users.values()), "unknown_running": unknown["running"],
             "unknown_queued": unknown["queued"]}
+
+
+def job_owner(generation_id: int) -> dict | None:
+    """The signed-in person who sent a queued or running job, or None when unknown."""
+    return _actors.get(generation_id, (None, 0))[0]
+
+
+def get_queue_detail() -> list[dict]:
+    """Running and waiting jobs in the order they will run, with the sender when known."""
+    current = _current_generation_id
+    # The running job stays in the queue order until it finishes, so dedupe.
+    ids = list(dict.fromkeys(([current] if current is not None else []) + _queue_order))
+    jobs = []
+    for position, generation_id in enumerate(ids):
+        actor, submitted = _actors.get(generation_id, (None, 0))
+        row = db.get_generation(generation_id)
+        jobs.append({
+            "id": generation_id,
+            "state": "running" if generation_id == current else "queued",
+            "position": position,  # 0 = being made now; n = n jobs ahead
+            "prompt": ((row["prompt"] if row is not None else "") or "")[:160],
+            "model": (row["model"] if row is not None else "") or "",
+            "media_type": (row["media_type"] if row is not None else "image") or "image",
+            "submitted_at": submitted or None,
+            "owner": {"uid": actor["uid"], "name": actor["name"]} if actor else None,
+        })
+    return jobs
 
 
 async def enqueue(generation_id: int, workflow: dict, post_process=None, **job_options):

@@ -1,5 +1,6 @@
 """Host-only lifecycle control for the pinned ComfyUI PromptQueue."""
 
+import hmac
 import json
 import contextvars
 from collections import Counter
@@ -11,6 +12,25 @@ from identity import extract_identity, read_identity_token
 SOCKET_PATH = Path("/run/gnuvil-comfyui/lifecycle.sock")
 CURRENT_ACTOR = contextvars.ContextVar("gnuvil_comfy_actor", default=None)
 IDENTITY_TOKEN = read_identity_token("/run/gnuvil-identity/token")
+# Only Image AI Studio may queue prompts. The internal token above is known to Studio and ComfyUI alone
+# (NPM never gets it), so a prompt without it comes from someone using ComfyUI directly. Set
+# COMFY_STUDIO_ONLY=false to accept direct prompts again.
+STUDIO_ONLY = os.environ.get("COMFY_STUDIO_ONLY", "true").strip().lower() not in {"false", "0", "no", "off"}
+STUDIO_ONLY_MESSAGE = "ComfyUI에는 직접 작업을 보낼 수 없습니다. Image AI Studio에서 생성해 주세요."
+PROMPT_PATHS = {"/prompt", "/api/prompt"}
+
+
+def from_studio(headers, token=None):
+    """True only for exactly one X-Identity-Token header equal to the configured internal token."""
+    token = IDENTITY_TOKEN if token is None else token
+    getter = getattr(headers, "getall", None)
+    values = list(getter("X-Identity-Token", [])) if getter else [headers.get("X-Identity-Token", "")]
+    if len(token) < 32 or len(values) != 1:
+        return False
+    try:
+        return hmac.compare_digest(values[0].encode("ascii"), token.encode("ascii"))
+    except UnicodeError:
+        return False
 
 
 class WorkAdmissionClosed(RuntimeError):
@@ -100,7 +120,10 @@ def install(server, socket_path=SOCKET_PATH):
     async def identity_middleware(request, handler):
         from multidict import CIMultiDict
         actor = None
-        if request.method == "POST" and request.path in {"/prompt", "/api/prompt"}:
+        if request.method == "POST" and request.path in PROMPT_PATHS:
+            if STUDIO_ONLY and not from_studio(request.headers):
+                return web.json_response({"error": {"type": "studio_only", "message": STUDIO_ONLY_MESSAGE,
+                                                    "details": "", "extra_info": {}}, "node_errors": {}}, status=403)
             actor = extract_identity(request.headers, IDENTITY_TOKEN,
                                      os.environ.get("COMFY_IDENTITY_ENCODING", "raw"))
         token = CURRENT_ACTOR.set(actor)

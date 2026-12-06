@@ -10,6 +10,50 @@
 
 헤더의 **갤러리**에서 Studio로 만든 결과를 이미지/영상별로 보고 지울 수 있다. 삭제하면 생성 기록(DB), Studio 결과 폴더의 파일, ComfyUI 출력 폴더의 원본(영상 구간·인페인트 중간 파일 포함)이 함께 지워지며 되돌릴 수 없다. 생성 중인 작업은 지울 수 없다. ComfyUI 화면에서 직접 만든 파일은 대상이 아니다.
 
+## 프롬프트 기록과 배치 생성
+
+- 입력창 왼쪽 **🕘**를 누르면 이전에 만든 프롬프트가 최신순으로 나온다(같은 프롬프트는 한 번만, 영상 제외). 검색할 수 있고, Studio가 앞에 붙인 품질 접두어는 잘라서 보여 준다. **프롬프트 쓰기**는 입력창에 프롬프트만 채우고, **설정까지 쓰기**는 네거티브 프롬프트·체크포인트·시드·스텝·CFG·샘플러·크기·LoRA까지 불러온다(지금 선택할 수 없는 모델이면 비활성). 기록은 Studio 서버의 생성 기록(DB)이라 갤러리와 같이 모든 사용자의 것이 보인다.
+- 생성 버튼 옆 **− N장 +**로 한 번에 최대 8장을 요청한다. 한 장마다 별도 작업으로 대기열에 들어가 한 장씩 차례로 만들어지고(대기열은 모두가 같이 쓴다), 프롬프트 말풍선은 하나만 남는다. 시드를 비워 두면 장마다 무작위, 고정하면 시드·시드+1·시드+2…로 서로 다른 그림이 나온다. 영상과 Qwen에서는 숨겨진다.
+## VRAM 비우기 (운영자 전용)
+
+헤더의 **VRAM 비우기**는 ComfyUI에 올라간 모델을 모두 내려 VRAM과 서버 메모리를 비운다(`POST /api/gpu/unload`, ComfyUI `/free`). Studio는 `LOCAL_AI_IDLE_FREE_SECONDS=0`으로 모델을 계속 올려 두므로, 큰 작업 전이나 VM 메모리 보호가 걱정될 때 쓴다.
+
+- `STUDIO_GPU_ADMINS`(쉼표 구분, 기본 `121214`)에 있는 Authentik 사용자 이름만 버튼이 보이고 API도 허용된다. 사용자는 신뢰된 Proxy가 넘긴 `X-authentik-*` 헤더로만 판단하며(`scripts/identity.py`), 확인되지 않거나 목록이 비면 모두 403이다.
+- 작업이 없으면 바로 비운다. 생성 중이거나 대기 중인 작업이 있으면 "끝나면 비우기"(지금 작업이 끝난 뒤 ComfyUI가 내림) 또는 "작업 중단하고 지금 비우기"(Studio의 모든 작업을 취소하고 ComfyUI 대기열을 비우고 중단)를 고른다. 누가 언제 실행했는지는 Studio 로그에 `GPU unload by ...`로 남는다.
+
+## 대기열 보기와 요청 취소
+
+헤더의 **대기열 N**을 누르면 Studio가 만들고 있거나 기다리는 요청이 순서대로 나온다(생성 중 / n번째, 프롬프트, 모델, 보낸 사람, 얼마 전에 보냈는지). 3초마다 갱신되고, 포인터를 목록 위에 두면 클릭이 엉뚱한 행에 가지 않도록 멈춘다. ComfyUI에 Studio 밖에서 들어온 작업이 더 있으면 아래에 알려 준다(`GET /api/queue/detail`).
+
+- **취소 권한:** 내가 보낸 요청은 한 번 눌러 취소하고, 운영자 계정(`STUDIO_GPU_ADMINS`)은 모든 요청을 취소할 수 있다(남의 요청은 두 번 눌러 확정하며 로그에 `cancel of #N ... by operator`가 남는다). 보낸 사람이 있는 요청을 다른 사람이 취소하려 하면 `POST /api/cancel/{id}`가 403을 돌려준다. 보낸 사람을 알 수 없는 요청(예: VM 안에서 보낸 것)은 전과 같이 누구나 취소할 수 있다.
+- 보낸 사람은 이름으로만 보여 주고 UID와 사용자 이름은 브라우저로 내보내지 않는다.
+
+## 업스케일
+
+결과 카드의 **🔍 2배 업스케일 / 4배**, 또는 첨부한 이미지 옆의 같은 버튼으로 이미지를 키운다(`POST /api/upscale`, `GET /api/upscale_models`). 원본은 그대로 두고 새 결과를 만들며, 일반 작업처럼 대기열에 들어간다. ESRGAN 계열 모델(ComfyUI `models/upscale_models`)로 키운 뒤 요청 배율에 맞게 Lanczos로 줄인다. 애니메이션 모델이 있으면 기본으로 쓴다. 결과가 4096px를 넘으면 거절한다(832×1216의 4배는 안 되고 2배는 된다). 모델이 없으면 버튼이 보이지 않는다.
+
+- 모델 받기: `sudo sh services/studio/fetch-upscale-models.sh` (Real-ESRGAN 애니메이션 x4, 약 18MB, BSD-3) 또는 `--general`(일반 사진용 x4, 약 67MB 추가). GitHub 공식 릴리스에서 받고 바이트 크기를 확인한다. 이후 ComfyUI를 재시작한다.
+
+## 투명 배경
+
+생성 옵션의 **투명 배경**을 켜면(`POST /api/generate`의 `"transparent_background": true`) 생성 워크플로 마지막(Hires Fix·디테일러 다음, 저장 직전)에 ComfyUI의 `GnuvilToonOutCutout` 노드가 붙어 캐릭터만 남긴 투명 PNG를 저장한다. 모델은 **ToonOut**(MIT): 애니메이션 캐릭터로 미세조정한 BiRefNet이라 머리카락 사이 틈과 테두리 번짐을 잘 처리한다. 노드는 `services/comfyui/gnuvil_toonout`에 있고 BiRefNet 코드(MIT)를 그대로 넣어 추가 패키지 없이 동작한다(ComfyUI 이미지 재빌드 불필요, 바인드 마운트 + 허용 목록). 평소엔 fp16으로 RAM에 있다가 자를 때만 ComfyUI에 VRAM을 비워 달라고 한 뒤 GPU에 올린다: V100에서 한 장 약 0.2초, VRAM 최대 약 1.6GB, ComfyUI 시작 후 첫 사용 때 디스크에서 읽는 데 약 20초. 일반 생성(txt2img)에만 적용되며, 잘라내는 방식이라 유리·연기 같은 반투명은 비치지 않는다. 모델은 `sudo sh services/studio/fetch-toonout.sh`로 `/srv/ai-data/models/comfyui/background_removal/`에 받는다(커밋 고정 + SHA-256 확인, 약 885MB). 노드나 모델이 없으면 이 옵션 요청은 503으로 거절한다.
+
+## 태그 자동완성
+
+프롬프트 입력창에서 영어 태그를 치면 Danbooru 태그 후보가 뜬다(Tab/클릭 선택, ↑↓ 이동, Esc). 목록 파일이 없으면 기능만 꺼진다.
+
+- 목록 받기: `sudo sh services/studio/fetch-danbooru-tags.sh` (a1111-sd-webui-tagcomplete의 `danbooru.csv`, MIT, 커밋 고정, 약 3.5MB, Git blob 해시 확인). Studio가 목록을 메모리에 캐시하므로 받은 뒤 Studio를 재시작한다.
+
+## Civitai LoRA 찾기
+
+사이드바 LoRA 아래 **🔎 Civitai에서 LoRA 검색**에서 Civitai의 LoRA를 검색하고(NoobAI 호환 Illustrious·NoobAI / SDXL / 전체, 다운로드·평점·최신순), 서버에 있는 것은 **적용**(LoRA 선택 + 첫 트리거 단어를 프롬프트에 추가), 없는 것은 **설치**한다(`GET /api/civitai/search`, `POST /api/civitai/install`, `GET /api/civitai/installs/{id}`).
+
+- 설치는 운영자 계정(`STUDIO_GPU_ADMINS`)만 한다. 받은 LoRA는 모든 사용자가 같이 쓰고 백업에도 들어간다.
+- `.safetensors`만 받고, Civitai가 공개한 SHA-256과 다르면 버린다. 파일 하나 최대 1GB, 설치 후 여유 공간 5GB 이상일 때만 받는다. 한 번에 하나씩 받는다.
+- NSFW와, Civitai가 미성년 묘사·실존 인물로 표시한 모델은 검색에서 빼고 설치도 거절한다(설치 때 모델 정보를 다시 읽어 확인). 썸네일은 안전 등급 이미지만 쓴다.
+- 파일은 `/srv/ai-data/models/comfyui/loras/civitai/<이름>-<버전 id>.safetensors`(Studio의 유일한 쓰기 가능 모델 폴더)에 저장되고, ComfyUI에는 `civitai/<파일>`로 보인다. 옆에 출처·트리거 단어·해시·설치자를 적은 `.civitai.json`이 남는다.
+- 많은 제작자가 로그인한 사용자에게만 다운로드를 허용한다. 그런 LoRA까지 받으려면 Civitai 계정 설정에서 API 키를 만들어 root가 `/etc/gnuvil-ai/civitai/token`(root:1000, 0640)에 넣는다. 매 요청마다 읽으므로 재시작은 필요 없다. 키는 Git에 넣지 않는다.
+
 ## 데이터 경로
 
 | 호스트 | 컨테이너 | 용도 |

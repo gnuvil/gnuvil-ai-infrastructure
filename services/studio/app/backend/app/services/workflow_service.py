@@ -228,7 +228,24 @@ def apply_face_detailer(workflow: dict, enabled: bool, bbox_model: str | None, d
     return workflow
 
 
-def build_txt2img_workflow(req: GenerateRequest) -> tuple[dict, int]:
+CUTOUT_NODE = "GnuvilToonOutCutout"
+
+
+def apply_transparent_background(workflow: dict, cutout_model: str | None) -> dict:
+    """Cuts the character out of the final image (ComfyUI's gnuvil_toonout node, ToonOut on the GPU)
+    so SaveImage (node "9") writes an RGBA PNG. Must run after every step that changes the image."""
+    if not cutout_model:
+        return workflow
+    cutout_id = str(max(int(k) for k in workflow.keys()) + 1)
+    workflow[cutout_id] = {
+        "class_type": CUTOUT_NODE,
+        "inputs": {"image": workflow["9"]["inputs"]["images"], "model_name": cutout_model},
+    }
+    workflow["9"]["inputs"]["images"] = [cutout_id, 0]
+    return workflow
+
+
+def build_txt2img_workflow(req: GenerateRequest, cutout_model: str | None = None) -> tuple[dict, int]:
     workflow = copy.deepcopy(load_workflow("txt2img"))
     seed = req.seed if req.seed is not None else random.randint(0, 2**32 - 1)
 
@@ -247,6 +264,8 @@ def build_txt2img_workflow(req: GenerateRequest) -> tuple[dict, int]:
     apply_loras_and_vae(workflow, req.loras, req.vae)
     apply_hires_fix(workflow, req.hires_fix, req.hires_scale, req.hires_denoise)
     apply_face_detailer(workflow, req.face_detailer, req.face_detailer_model, req.face_detailer_denoise)
+    if req.transparent_background:
+        apply_transparent_background(workflow, cutout_model)
 
     return workflow, seed
 
@@ -323,6 +342,29 @@ def apply_interpolation(workflow: dict, multiplier: int, model_name: str | None)
     }
     workflow["11"]["inputs"]["images"] = ["21", 0]
     workflow["11"]["inputs"]["fps"] = float(workflow["11"]["inputs"]["fps"]) * multiplier
+    return workflow
+
+
+def build_upscale_workflow(image_name: str, model_name: str, scale_by: float, keep_checkpoint: str | None = None) -> dict:
+    """Enlarges an image in ComfyUI's input folder with an ESRGAN-style model, then resizes the
+    model's fixed output (usually 4x) to the requested factor with Lanczos.
+
+    `keep_checkpoint` adds an unconnected checkpoint loader. It never runs, but ComfyUI marks every node
+    of a prompt as in use, so its RAM-pressure cache keeps that image model (and it stays in VRAM)
+    instead of dropping it while the upscale runs. The upscale model itself is dropped by the next
+    prompt that does not contain it."""
+    workflow = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "2": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": model_name}},
+        "3": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["2", 0], "image": ["1", 0]}},
+    }
+    last = "3"
+    if abs(scale_by - 1.0) > 1e-6:
+        workflow["4"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["3", 0], "upscale_method": "lanczos", "scale_by": scale_by}}
+        last = "4"
+    workflow["9"] = {"class_type": "SaveImage", "inputs": {"images": [last, 0], "filename_prefix": "local_image_ai_upscale"}}
+    if keep_checkpoint:
+        workflow["90"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": keep_checkpoint}}
     return workflow
 
 

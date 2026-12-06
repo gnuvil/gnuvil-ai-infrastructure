@@ -3,6 +3,8 @@ import {
   videoGenerate,
   getVideoModels,
   videoInterpolate,
+  getUpscaleModels,
+  upscaleImage,
   getLoraInfo,
   listCharacters,
   characterFromGeneration,
@@ -35,6 +37,10 @@ import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
 import Gallery from './components/Gallery'
+import PromptHistory, { type ReusedPrompt } from './components/PromptHistory'
+import GpuUnloadButton from './components/GpuUnloadButton'
+import QueueButton from './components/QueueButton'
+import CivitaiPanel from './components/CivitaiPanel'
 
 const SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde', 'ddim', 'lcm']
 
@@ -65,6 +71,8 @@ interface ChatMessage {
   startedAt?: number
   segment?: [number, number] | null
   ahead?: number
+  /** Batch id: AI cards that share it are drawn together in one bubble. */
+  group?: string
 }
 
 type SourceImage =
@@ -159,6 +167,7 @@ function App() {
   const [hiresFix, setHiresFix] = useState(false)
   const [hiresScale, setHiresScale] = useState(1.5)
   const [hiresDenoise, setHiresDenoise] = useState(0.5)
+  const [transparentBg, setTransparentBg] = useState(false)
 
   const [faceDetailer, setFaceDetailer] = useState(false)
   const [availableBbox, setAvailableBbox] = useState<string[]>([])
@@ -216,6 +225,7 @@ function App() {
   const [videoSegments, setVideoSegments] = useState(1)
   const [videoInterp, setVideoInterp] = useState(1)
   const [interpAvailable, setInterpAvailable] = useState(false)
+  const [upscaleAvailable, setUpscaleAvailable] = useState(false)
   const [videoSteps, setVideoSteps] = useState(20)
   const [contextCrop, setContextCrop] = useState<'auto' | 'always' | 'off'>('auto')
   const [harmonize, setHarmonize] = useState(false)
@@ -224,6 +234,9 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [promptHistoryOpen, setPromptHistoryOpen] = useState(false)
+  const [civitaiOpen, setCivitaiOpen] = useState(false)
+  const [batchCount, setBatchCount] = useState(1)
   const [history, setHistory] = useState<GenerationRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
 
@@ -341,34 +354,62 @@ function App() {
     ])
     try {
       const res = await videoInterpolate(generationId, 2)
-      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, generationId: res.generation_id } : m)))
-      const stop = watchProgress(res.generation_id, (msg) => {
-        const patch = (fn: (m: ChatMessage) => ChatMessage) => setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? fn(m) : m)))
-        if (msg.type === 'status') patch((m) => ({ ...m, status: 'running' }))
-        else if (msg.type === 'queue') patch((m) => ({ ...m, ahead: msg.ahead }))
-        else if (msg.type === 'stage') patch((m) => ({ ...m, status: 'running', stage: msg.stage, startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt }))
-        else if (msg.type === 'progress')
-          patch((m) => ({
-            ...m,
-            status: 'running',
-            progress: { value: msg.value, max: msg.max },
-            stage: msg.stage ?? m.stage,
-            startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt,
-          }))
-        else if (msg.type === 'completed') {
-          patch((m) => ({ ...m, status: 'done', imageUrl: msg.image_path }))
-          stop()
-        } else if (msg.type === 'failed' || msg.type === 'error') {
-          patch((m) => ({ ...m, status: 'error', text: msg.type === 'failed' ? msg.error : msg.message }))
-          stop()
-        } else if (msg.type === 'cancelled') {
-          patch((m) => ({ ...m, status: 'cancelled' }))
-          stop()
-        }
-      })
+      followJob(aiMsgId, res.generation_id)
     } catch (e) {
       setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
     }
+  }
+
+  /** Follows a queued job on an existing AI card until it finishes (follow-up jobs: smoothing, upscaling). */
+  function followJob(aiMsgId: string, generationId: number) {
+    setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, generationId } : m)))
+    const stop = watchProgress(generationId, (msg) => {
+      const patch = (fn: (m: ChatMessage) => ChatMessage) => setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? fn(m) : m)))
+      if (msg.type === 'status') patch((m) => ({ ...m, status: 'running' }))
+      else if (msg.type === 'queue') patch((m) => ({ ...m, ahead: msg.ahead }))
+      else if (msg.type === 'stage') patch((m) => ({ ...m, status: 'running', stage: msg.stage, startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt }))
+      else if (msg.type === 'progress')
+        patch((m) => ({
+          ...m,
+          status: 'running',
+          progress: { value: msg.value, max: msg.max },
+          stage: msg.stage ?? m.stage,
+          startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt,
+        }))
+      else if (msg.type === 'completed') {
+        patch((m) => ({ ...m, status: 'done', imageUrl: msg.image_path }))
+        stop()
+      } else if (msg.type === 'failed' || msg.type === 'error') {
+        patch((m) => ({ ...m, status: 'error', text: msg.type === 'failed' ? msg.error : msg.message }))
+        stop()
+      } else if (msg.type === 'cancelled') {
+        patch((m) => ({ ...m, status: 'cancelled' }))
+        stop()
+      }
+    })
+  }
+
+  /** Enlarges an image (a result or an attached picture) as a new job; the original stays as it is. */
+  async function runUpscale(scale: number, source: { file: File } | { sourceGenerationId: number }, previewUrl?: string) {
+    const aiMsgId = newId()
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: 'user', text: `🔍 이 이미지를 ${scale}배로 업스케일`, sourceImageUrl: previewUrl },
+      { id: aiMsgId, role: 'ai', status: 'queued', note: `🔍 ${scale}배 업스케일: 원본은 그대로 두고 큰 이미지를 새로 만듭니다.` },
+    ])
+    try {
+      const res = await upscaleImage(scale, source)
+      followJob(aiMsgId, res.generation_id)
+    } catch (e) {
+      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
+    }
+  }
+
+  function upscaleSource(scale: number) {
+    if (!sourceImage) return
+    const source = sourceImage.kind === 'upload' ? { file: sourceImage.file } : { sourceGenerationId: sourceImage.generationId }
+    void runUpscale(scale, source, sourceImageUrl() ?? undefined)
+    clearSource()
   }
 
   function startVideo(generationId: number, imageUrl: string) {
@@ -413,6 +454,15 @@ function App() {
     setSelectedLoras((prev) => [...prev, { name, weight: 0.8 }])
   }
 
+  /** A LoRA picked in the Civitai panel: select it and put its first trigger word into the prompt. */
+  function applyCivitaiLora(name: string, triggerWords: string[]) {
+    void getLoras().then(setAvailableLoras).catch(() => {})
+    addLora(name)
+    const trigger = triggerWords[0]?.trim()
+    if (trigger) setPrompt((p) => (p.toLowerCase().includes(trigger.toLowerCase()) ? p : p.trim() ? `${p.trim().replace(/,$/, '')}, ${trigger}` : trigger))
+    setCivitaiOpen(false)
+  }
+
   function refreshCharacters() {
     listCharacters()
       .then((list) => {
@@ -432,6 +482,16 @@ function App() {
       .then((m) => setInterpAvailable(!!m.interpolation_available))
       .catch(() => setInterpAvailable(false))
   }, [])
+
+  useEffect(() => {
+    if (!comfyOnline) {
+      setUpscaleAvailable(false)
+      return
+    }
+    getUpscaleModels()
+      .then((m) => setUpscaleAvailable(m.models.length > 0))
+      .catch(() => setUpscaleAvailable(false))
+  }, [comfyOnline])
 
   async function saveAsCharacter(generationId: number) {
     const name = window.prompt('이 이미지의 캐릭터 이름을 입력하세요 (이름을 쓰면 이후 요청에 태그와 LoRA가 자동 적용됩니다)')
@@ -519,8 +579,22 @@ function App() {
     }
   }
 
-  async function handleGenerate() {
+  // Batch: every image is its own queued job, so they run one after another like any other request.
+  const batchAllowed = !videoSource && !qwenEnabled
+  const MAX_BATCH = 8
+
+  function handleGenerate() {
     if (!prompt.trim() || (!checkpoint && !qwenEnabled)) return
+    const count = batchAllowed ? Math.max(1, Math.min(MAX_BATCH, batchCount)) : 1
+    const baseSeed = seed ? Number(seed) : undefined
+    const group = count > 1 ? newId() : undefined
+    for (let i = 0; i < count; i++) {
+      // A fixed seed would repeat the same picture, so each image takes the next seed.
+      void generateOne(baseSeed === undefined ? undefined : baseSeed + i, i === 0, group)
+    }
+  }
+
+  async function generateOne(seedValue: number | undefined, first: boolean, group?: string) {
 
     let activeSource: SourceImage | null = sourceImage
     let promptText = prompt
@@ -591,10 +665,13 @@ function App() {
     const effLoras = [...selectedLoras, ...charLoraList.filter((l) => !selectedLoras.some((s) => s.name === l.name))]
     const activeMask = maskBlob
     const aiMsgId = newId()
-    setMessages((prev) => [...prev, userMsg, { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height) }])
-    setPrompt('')
-    clearSource()
-    setVideoSource(null)
+    const aiMsg: ChatMessage = { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height), group }
+    setMessages((prev) => [...prev, ...(first ? [userMsg] : []), aiMsg])
+    if (first) {
+      setPrompt('')
+      clearSource()
+      setVideoSource(null)
+    }
 
     const fullPrompt = promptPrefix.trim() ? `${promptPrefix.trim()} ${promptText}` : promptText
 
@@ -623,13 +700,13 @@ function App() {
           quality: videoQuality,
           segments: videoSegments,
           interpolate: videoInterp,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
         const genSource = activeSource?.kind === 'generation' ? activeSource : null
         const res = await qwenEdit(
-          { prompt: fullPrompt, seed: seed ? Number(seed) : undefined, steps, cfg, loras: qwenSelectedLoras },
+          { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras },
           attachment ? { file: attachment.file } : { sourceGenerationId: genSource!.generationId },
         )
         generationId = res.generation_id
@@ -637,7 +714,7 @@ function App() {
         const res = await qwenGenerate({
           prompt: fullPrompt,
           negative_prompt: effNegative,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
           steps,
           cfg,
           width,
@@ -651,7 +728,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -680,7 +757,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -710,7 +787,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -741,7 +818,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -766,7 +843,7 @@ function App() {
           prompt_prefix: promptPrefix.trim(),
           negative_prompt: effNegative,
           checkpoint,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
           steps,
           cfg,
           sampler,
@@ -778,6 +855,7 @@ function App() {
           hires_fix: hiresOn,
           hires_scale: hiresScale,
           hires_denoise: hiresDenoise,
+          transparent_background: transparentBg,
             ...face,
         })
         generationId = res.generation_id
@@ -842,6 +920,132 @@ function App() {
         ),
       )
     }
+  }
+
+  function usePastPrompt({ prompt: text }: ReusedPrompt) {
+    setPrompt(text)
+    setPromptHistoryOpen(false)
+  }
+
+  function usePastSettings({ record, prompt: text }: ReusedPrompt) {
+    setPrompt(text)
+    setNegativePrompt(record.negative_prompt ?? '')
+    if (checkpoints.includes(record.model)) setCheckpoint(record.model)
+    setSeed(String(record.seed))
+    setSteps(record.steps)
+    setCfg(record.cfg)
+    setSampler(record.sampler)
+    setWidth(record.width)
+    setHeight(record.height)
+    try {
+      const saved = JSON.parse(record.loras ?? '[]') as LoRAConfig[]
+      setSelectedLoras(saved.filter((l) => availableLoras.includes(l.name)))
+    } catch {
+      setSelectedLoras([])
+    }
+    setPromptHistoryOpen(false)
+  }
+
+  /** One tile of a batch bubble: progress while it is made, then the image with small actions. */
+  function renderBatchTile(x: ChatMessage) {
+    if (x.status === 'done' && x.imageUrl) {
+      const id = x.generationId
+      return (
+        <div className="space-y-1.5">
+          <a href={x.imageUrl} target="_blank" rel="noreferrer">
+            <img src={x.imageUrl} alt="generated" className="reveal bg-checker rounded-xl w-full shadow-lg shadow-black/40 ring-1 ring-white/5" />
+          </a>
+          {id && (
+            <div className="flex flex-wrap gap-1">
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="이 이미지로 계속 편집" onClick={() => continueEditing(id, x.imageUrl!)}>
+                🔁 편집
+              </button>
+              {upscaleAvailable && (
+                <button className="chip !text-[11px] !px-2 !py-0.5" title="2배 업스케일" onClick={() => void runUpscale(2, { sourceGenerationId: id }, x.imageUrl)}>
+                  🔍 2배
+                </button>
+              )}
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="영상으로 만들기" onClick={() => startVideo(id, x.imageUrl!)}>
+                🎬
+              </button>
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="캐릭터로 저장" onClick={() => saveAsCharacter(id)}>
+                👤
+              </button>
+            </div>
+          )}
+        </div>
+      )
+    }
+    if (x.status === 'queued' || x.status === 'running') {
+      const pct = genPercent(x)
+      const label =
+        x.stage === '취소하는 중...'
+          ? x.stage
+          : x.status === 'queued'
+          ? x.ahead && x.ahead > 0
+            ? `대기 ${x.ahead + 1}번째`
+            : '대기 중'
+          : x.stage ?? '준비 중'
+      return (
+        <div className="space-y-1.5">
+          <div
+            className="gen-canvas"
+            style={{ aspectRatio: String(x.aspect ?? 1), ['--noise' as string]: String(Math.max(0.15, 0.8 - pct / 140)) } as CSSProperties}
+          >
+            <span className="shine" />
+            <div className="absolute inset-0 grid place-items-center text-center px-2">
+              <div>
+                <p className="text-2xl font-semibold tabular-nums text-white/90 drop-shadow">{x.status === 'running' && pct > 0 ? `${pct}%` : '✦'}</p>
+                <p className="mt-1 text-[11px] text-white/75 breathe">{label}</p>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="progress-track flex-1">
+              <div className="progress-fill" style={{ width: `${x.status === 'running' ? Math.max(4, pct) : 2}%` }} />
+            </div>
+            <button className="text-[11px] text-red-400 hover:text-red-300 shrink-0" title="이 장만 취소" onClick={() => handleCancel(x.generationId)}>
+              ✕
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return (
+      <div className="rounded-xl border border-neutral-800 bg-neutral-900/50 grid place-items-center text-center p-3 text-xs" style={{ aspectRatio: String(x.aspect ?? 1) }}>
+        {x.status === 'cancelled' ? <span className="text-neutral-500">취소됨</span> : <span className="text-red-400 break-words">오류{x.text ? `: ${x.text}` : ''}</span>}
+      </div>
+    )
+  }
+
+  /** A batch: one bubble with a summary line and the images in a grid. */
+  function renderBatch(group: string, items: ChatMessage[]) {
+    const done = items.filter((x) => x.status === 'done').length
+    const active = items.filter((x) => x.status === 'queued' || x.status === 'running')
+    return (
+      <div key={group} className="flex justify-start anim-in">
+        <div className="max-w-xl w-full card rounded-2xl rounded-bl-md px-4 py-3 text-sm space-y-3">
+          {items[0].note && <p className="text-xs text-neutral-400 whitespace-pre-line">{items[0].note}</p>}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-neutral-400 tabular-nums">
+              배치 {items.length}장 · 완료 {done}/{items.length}
+            </p>
+            {active.length > 0 && (
+              <button className="text-xs text-red-400 hover:text-red-300" onClick={() => active.forEach((x) => void handleCancel(x.generationId))}>
+                ✕ 남은 {active.length}장 취소
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {items.map((x) => (
+              <div key={x.id} className="min-w-0">
+                {renderBatchTile(x)}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   async function handleCancel(generationId?: number) {
@@ -933,6 +1137,9 @@ function App() {
                 </option>
               ))}
           </select>
+          <button className="chip w-full justify-center" onClick={() => setCivitaiOpen(true)} disabled={!comfyOnline}>
+            🔎 Civitai에서 LoRA 검색
+          </button>
           {selectedLoras.length > 0 && (
             <div className="space-y-1.5 pt-1">
               {selectedLoras.map((l) => (
@@ -1212,6 +1419,17 @@ function App() {
                   />
                 </label>
               </div>
+            )}
+          </div>
+          <div className="space-y-1 col-span-2">
+            <label className="flex items-center gap-2 text-xs text-neutral-400">
+              <input type="checkbox" checked={transparentBg} onChange={(e) => setTransparentBg(e.target.checked)} />
+              투명 배경 (캐릭터만 남기기 · 일반 생성에만)
+            </label>
+            {transparentBg && (
+              <p className="text-[11px] text-neutral-500 pl-6">
+                프롬프트에 simple background를 넣으면 더 깔끔하게 잘립니다. 유리·연기 같은 반투명은 비치지 않습니다.
+              </p>
             )}
           </div>
         </div>
@@ -1684,12 +1902,16 @@ function App() {
                 </span>
               </div>
             )}
-            <button className="ml-auto chip" onClick={() => setGalleryMode(true)}>
+            <div className="ml-auto flex items-center gap-2 flex-wrap">
+            <GpuUnloadButton online={comfyOnline} onDone={() => void getGpuStatus().then(setGpu).catch(() => setGpu(null))} />
+            <QueueButton online={comfyOnline} />
+            <button className="chip" onClick={() => setGalleryMode(true)}>
               🖼 갤러리
             </button>
             <button className="chip" onClick={() => setDashboardMode(true)}>
               API 요청 대시보드
             </button>
+            </div>
           </div>
         </header>
 
@@ -1728,8 +1950,11 @@ function App() {
             </div>
             )
           })()}
-          {messages.map((m) =>
-            m.role === 'user' ? (
+          {messages.map((m, idx) =>
+            m.role === 'ai' && m.group ? (
+              // the whole batch is drawn at its first card; the other cards of the batch draw nothing
+              messages.findIndex((x) => x.group === m.group) === idx ? renderBatch(m.group, messages.filter((x) => x.group === m.group)) : null
+            ) : m.role === 'user' ? (
               <div key={m.id} className="flex justify-end anim-in">
                 <div className="max-w-xl rounded-2xl rounded-br-md px-4 py-2.5 text-sm space-y-2 text-white shadow-lg shadow-violet-900/30" style={{ backgroundImage: 'linear-gradient(135deg, #6d28d9, #a21caf)' }}>
                   {m.sourceImageUrl && (
@@ -1801,7 +2026,7 @@ function App() {
                   )}
                   {m.status === 'done' && m.imageUrl && !isVideoUrl(m.imageUrl) && (
                     <>
-                      <a href={m.imageUrl} target="_blank" rel="noreferrer"><img src={m.imageUrl} alt="generated" className="reveal rounded-xl max-w-full shadow-2xl shadow-black/40 ring-1 ring-white/5" /></a>
+                      <a href={m.imageUrl} target="_blank" rel="noreferrer"><img src={m.imageUrl} alt="generated" className="reveal bg-checker rounded-xl max-w-full shadow-2xl shadow-black/40 ring-1 ring-white/5" /></a>
                       <div className="flex flex-wrap gap-2">
                         <button
                           className="chip"
@@ -1821,6 +2046,16 @@ function App() {
                         >
                           👤 캐릭터로 저장
                         </button>
+                        {upscaleAvailable && m.generationId && (
+                          <>
+                            <button className="chip" onClick={() => void runUpscale(2, { sourceGenerationId: m.generationId! }, m.imageUrl)}>
+                              🔍 2배 업스케일
+                            </button>
+                            <button className="chip" onClick={() => void runUpscale(4, { sourceGenerationId: m.generationId! }, m.imageUrl)}>
+                              4배
+                            </button>
+                          </>
+                        )}
                       </div>
                     </>
                   )}
@@ -1918,6 +2153,16 @@ function App() {
               >
                 🖌 마스크로 편집
               </button>
+              {upscaleAvailable && !maskBlob && (
+                <>
+                  <button className="text-xs text-violet-400 hover:text-violet-300" onClick={() => upscaleSource(2)} title="프롬프트 없이 이 이미지만 키웁니다">
+                    🔍 2배 업스케일
+                  </button>
+                  <button className="text-xs text-violet-400 hover:text-violet-300" onClick={() => upscaleSource(4)}>
+                    4배
+                  </button>
+                </>
+              )}
               {maskBlob && (
                 <button className="text-xs text-neutral-500 hover:text-neutral-300" onClick={() => setMaskBlob(null)}>
                   마스크 해제
@@ -1948,6 +2193,14 @@ function App() {
             >
               📎
             </button>
+            <button
+              className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"
+              onClick={() => setPromptHistoryOpen(true)}
+              title="이전 프롬프트 불러오기"
+              aria-label="프롬프트 기록"
+            >
+              🕘
+            </button>
             <TagSuggestField
               dropUp
               className="w-full bg-transparent border-0 px-2 py-2 text-sm focus:!shadow-none placeholder:text-neutral-500"
@@ -1956,17 +2209,54 @@ function App() {
               onChange={setPrompt}
               onEnter={handleGenerate}
             />
+            {batchAllowed && (
+              <div className="shrink-0 flex items-center rounded-xl border border-neutral-700 text-xs" title="한 번에 만들 장수 (한 장씩 차례로 만들어집니다)">
+                <button
+                  className="w-7 h-9 text-neutral-400 hover:text-neutral-100 disabled:opacity-30"
+                  onClick={() => setBatchCount((n) => Math.max(1, n - 1))}
+                  disabled={batchCount <= 1}
+                  aria-label="장수 줄이기"
+                >
+                  −
+                </button>
+                <span className="w-9 text-center tabular-nums" aria-live="polite">{batchCount}장</span>
+                <button
+                  className="w-7 h-9 text-neutral-400 hover:text-neutral-100 disabled:opacity-30"
+                  onClick={() => setBatchCount((n) => Math.min(MAX_BATCH, n + 1))}
+                  disabled={batchCount >= MAX_BATCH}
+                  aria-label="장수 늘리기"
+                >
+                  +
+                </button>
+              </div>
+            )}
             <button
               className="btn-primary shrink-0 rounded-xl px-5 py-2.5 text-sm"
               onClick={handleGenerate}
               disabled={!prompt.trim() || !checkpoint}
             >
-              생성
+              {batchAllowed && batchCount > 1 ? `생성 ×${batchCount}` : '생성'}
             </button>
           </div></div>
           </div>
         </div>
       </main>
+      {civitaiOpen && (
+        <CivitaiPanel
+          onClose={() => setCivitaiOpen(false)}
+          onInstalled={() => getLoras().then(setAvailableLoras).catch(() => {})}
+          onApply={applyCivitaiLora}
+        />
+      )}
+      {promptHistoryOpen && (
+        <PromptHistory
+          prefixes={[promptPrefix, DEFAULT_PROMPT_PREFIX, `${DEFAULT_PROMPT_PREFIX} safe,`]}
+          checkpoints={checkpoints}
+          onClose={() => setPromptHistoryOpen(false)}
+          onUsePrompt={usePastPrompt}
+          onUseSettings={usePastSettings}
+        />
+      )}
     </div>
   )
 }
