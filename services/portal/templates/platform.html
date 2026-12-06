@@ -9,10 +9,10 @@
 {% block content %}
 <div class="platform stack" data-csrf="{{ csrf }}">
   <div class="page-header">
-    <div><h1>{{ title }}</h1><p>{{ {'my':'내가 등록한 GPU 서비스와 승인 상태를 관리합니다.','new':'이미지와 실행 방식을 선택해 승인 요청을 보냅니다.','admin':'서비스 승인, 실행 정책, 이미지 다운로드와 이력을 관리합니다.','jobs':'GPU 작업의 요청·실제 사용 이력과 로그를 확인합니다.','queue':'미리 시간을 예약해 두면 앞 차례가 끝나는 대로 자동으로 시작합니다.','settings':'계정, Discord 알림과 화면 테마를 설정합니다.','detail':'요청한 이미지 검사 결과를 확인합니다.'}[section] }}</p></div>
+    <div><h1>{{ title }}</h1><p>{{ {'my':'내가 등록한 GPU 서비스와 승인 상태를 관리합니다.','new':'이미지와 실행 방식을 선택해 승인 요청을 보냅니다.','admin':'서비스 승인, 실행 정책, 이미지 다운로드와 이력을 관리합니다.','jobs':'GPU 작업의 요청·실제 사용 이력과 로그를 확인합니다.','queue':'GPU 일반 대기열과 확정된 예약 시간을 확인합니다.','settings':'계정, Discord 알림과 화면 테마를 설정합니다.','detail':'요청한 이미지 검사 결과를 확인합니다.'}[section] }}</p></div>
     {% if section == 'my' %}<a class="btn btn-primary" href="/platform/new">{{ icon('plus') }}서비스 등록</a>
     {% elif section in ['new', 'detail'] %}<a class="btn btn-secondary" href="/platform">{{ icon('arrow-left') }}내 서비스</a>
-    {% elif section == 'admin' %}<a class="btn btn-secondary" href="/platform/admin/audit">{{ icon('history') }}운영 감사 이력</a>{% endif %}
+    {% elif section == 'admin' %}<div class="row"><a class="btn btn-secondary" href="/platform/admin/updates">{{ icon('settings') }}업데이트 관리</a><a class="btn btn-secondary" href="/platform/admin/audit">{{ icon('history') }}운영 감사 이력</a></div>{% endif %}
   </div>
   {% if message %}{% call alert(message_tone, flash=true) %}{{ message }}{% endcall %}{% endif %}
   {% if gpu_logs or inspection %}{% include 'platform/results.html' %}{% endif %}

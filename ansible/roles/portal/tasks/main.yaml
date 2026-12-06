@@ -134,6 +134,9 @@
     - disabled_member_gateway_unit.stat.exists | default(false)
     - not ansible_check_mode
 
+- name: Configure the optional platform update worker
+  ansible.builtin.import_tasks: update.yaml
+
 - name: Install the host controller systemd unit
   ansible.builtin.template:
     src: gnuvil-ai-controller.service.j2

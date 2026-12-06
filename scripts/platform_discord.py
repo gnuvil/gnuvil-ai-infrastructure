@@ -19,6 +19,11 @@ CODE = re.compile(r"[A-Za-z0-9_-]{1,512}\Z")
 
 
 NOTICE_TEXT = {
+    "reserved": "GPU 시간 지정 예약이 등록되었습니다",
+    "reservation_upcoming": "GPU 예약 시작이 임박했습니다",
+    "reservation_delayed": "GPU 예약 시작이 지연되었습니다",
+    "reservation_cancelled": "GPU 시간 지정 예약이 취소되었습니다",
+    "reservation_failed": "예약 시간 내에 서비스를 준비하지 못했습니다",
     "queued": "GPU 사용권 요청이 대기열에 등록되었습니다",
     "starting": "GPU 작업을 시작합니다",
     "blocked": "GPU 작업이 차단되었습니다",

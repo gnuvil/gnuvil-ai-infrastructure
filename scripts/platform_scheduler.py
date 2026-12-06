@@ -9,10 +9,13 @@ from datetime import datetime, timedelta
 import json
 import logging
 import re
+import subprocess
 
-from platform_state import gpu_drain_overdue, timestamp, utcnow, validate_spec
+from platform_sandbox import RuntimeRefused
+from service_runtime import ControlRefused
 
-ACTIVE = ("starting", "ready", "draining", "stopping", "blocked", "recovery_required")
+from platform_state import (GPU_ACTIVE as ACTIVE, gpu_drain_overdue, next_reservation, pending_reservations,
+                            reservation_end, reservation_notice, reservation_padding, timestamp, utcnow, validate_spec)
 
 
 class Scheduler:
@@ -39,6 +42,7 @@ class Scheduler:
 
     def tick(self, now=None):
         """Make at most one state transition while holding the shared GPU lock."""
+        realtime = now is None
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("scheduler time must be timezone-aware")
@@ -49,8 +53,41 @@ class Scheduler:
                     FROM leases l WHERE l.status IN ('starting','ready','draining','stopping','blocked','recovery_required')""").fetchone()
             if active:
                 self._active(active, now)
+                return_state = {"draining": "이전 작업의 안전한 종료를 기다리는 중입니다.",
+                                "stopping": "이전 서비스의 GPU 반환을 확인하는 중입니다.",
+                                "recovery_required": "GPU 복구에 운영진의 확인이 필요합니다.",
+                                "blocked": "GPU 복구에 운영진의 확인이 필요합니다."}
+                self._reservation_tick(now, return_state.get(active["status"], "이전 사용권이 아직 종료되지 않았습니다."))
             else:
-                self._start_next()
+                self._start_next(now, realtime=realtime)
+
+    def _reservation_tick(self, now, delay=None):
+        reminder = timedelta(minutes=self.store.policy["leases"]["reservations"]["reminder_minutes"])
+        with closing(self.store.connect()) as db:
+            pending = pending_reservations(db)
+        if not pending or datetime.fromisoformat(pending[0]["scheduled_at"]) > now + reminder:
+            return
+        with self.store.transaction() as db:
+            for row in pending_reservations(db):
+                start = datetime.fromisoformat(row["scheduled_at"])
+                if start > now + reminder:
+                    break
+                if reservation_end(row) <= now:
+                    db.execute("UPDATE leases SET status='failed', reason='예약 종료까지 GPU를 할당하지 못했습니다.', ended_at=? WHERE id=?",
+                               (timestamp(now), row["id"]))
+                elif start <= now and delay:
+                    changed = db.execute("UPDATE leases SET reservation_delay=? WHERE id=? AND reservation_delay IS NULL",
+                                         (delay, row["id"])).rowcount
+                    if changed:
+                        reservation_notice(db, row["id"], "reservation_delayed")
+                    else:
+                        db.execute("UPDATE leases SET reservation_delay=? WHERE id=? AND reservation_delay<>?",
+                                   (delay, row["id"], delay))
+                elif start > now:
+                    changed = db.execute("UPDATE leases SET reservation_reminded=1 WHERE id=? AND reservation_reminded=0",
+                                         (row["id"],)).rowcount
+                    if changed:
+                        reservation_notice(db, row["id"], "reservation_upcoming")
 
     def _current(self, db, lease_id):
         builtin = db.execute("""SELECT b.service, l.owner_uid, l.service_id FROM builtin_gpu_leases b
@@ -82,12 +119,29 @@ class Scheduler:
         return {"id": row["id"], "owner_uid": row["owner_uid"], "service_id": row["service_id"],
                 "revision_id": row["revision_id"], "spec": spec}
 
-    def _start_next(self):
-        # False and unknown both block; never assume missing telemetry means idle.
-        if self.runtime.gpu_idle() is not True:
+    def _start_next(self, now, *, realtime):
+        # False and unknown both block; missing telemetry cannot prove the GPU is idle.
+        try:
+            idle = self.runtime.gpu_idle() is True
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, ControlRefused, RuntimeRefused):
+            idle = False
+        now = utcnow() if realtime else now
+        self._reservation_tick(now, None if idle else "GPU가 사용 중이거나 유휴 상태를 확인할 수 없습니다.")
+        if not idle:
             return
+        startup, shutdown = reservation_padding(self.store.policy)
         with self.store.transaction() as db:
-            row = db.execute("SELECT * FROM leases WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            reservation = db.execute("""SELECT * FROM leases WHERE status='queued'
+                AND scheduled_at IS NOT NULL ORDER BY scheduled_at LIMIT 1""").fetchone()
+            start = datetime.fromisoformat(reservation["scheduled_at"]) if reservation else None
+            if start and start <= now:
+                row = reservation
+            elif start:
+                minutes = (start - now - startup - shutdown).total_seconds() // 60
+                row = db.execute("""SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL
+                    AND requested_minutes<=? ORDER BY id LIMIT 1""", (minutes,)).fetchone()
+            else:
+                row = db.execute("SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL ORDER BY id LIMIT 1").fetchone()
             if not row:
                 return
             lease = self._current(db, row["id"])
@@ -95,7 +149,7 @@ class Scheduler:
                 db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=? AND status='queued'",
                            (timestamp(utcnow()), row["id"]))
                 return
-            updated = db.execute("UPDATE leases SET status='starting' WHERE id=? AND status='queued'", (row["id"],))
+            updated = db.execute("UPDATE leases SET status='starting', reservation_delay=NULL WHERE id=? AND status='queued'", (row["id"],))
             if updated.rowcount != 1:
                 return
         try:
@@ -116,6 +170,16 @@ class Scheduler:
             if current != lease:
                 db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=?",
                            (timestamp(utcnow()), lease["id"]))
+                return
+            current_time = utcnow() if realtime else now
+            if row["scheduled_at"] and current_time >= reservation_end(row):
+                db.execute("UPDATE leases SET status='failed', reason=?, ended_at=? WHERE id=?",
+                           ("예약 종료까지 서비스를 준비하지 못했습니다.", timestamp(current_time), row["id"]))
+                return
+            upcoming = next_reservation(db)
+            if (not row["scheduled_at"] and upcoming
+                    and current_time + startup + shutdown + timedelta(minutes=row["requested_minutes"]) > upcoming):
+                db.execute("UPDATE leases SET status='queued' WHERE id=?", (row["id"],))
                 return
             try:
                 proof = self.runtime.start(lease)
@@ -159,8 +223,21 @@ class Scheduler:
                     if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
                         self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
                     else:
-                        expires = now + timedelta(minutes=row["requested_minutes"])
-                        self._update(lease_id, state, "ready", started_at=timestamp(now), expires_at=timestamp(expires))
+                        expires = reservation_end(row) if row["scheduled_at"] else now + timedelta(minutes=row["requested_minutes"])
+                        # Recheck the next booking under the same write lock as the expiry.
+                        with self.store.transaction() as db:
+                            upcoming = next_reservation(db)
+                            _, shutdown = reservation_padding(self.store.policy)
+                            if upcoming:
+                                expires = min(expires, upcoming - shutdown)
+                            if expires <= now:
+                                db.execute("""UPDATE leases SET status='draining', reason='lease expired', expires_at=?
+                                    WHERE id=? AND status='starting'""", (timestamp(expires), lease_id))
+                                if row["scheduled_at"]:
+                                    reservation_notice(db, lease_id, "reservation_failed")
+                            else:
+                                db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?
+                                    WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), lease_id))
                 elif readiness in {"completed", "failed"}:
                     if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
                         self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")

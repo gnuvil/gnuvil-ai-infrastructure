@@ -399,6 +399,7 @@
   @container (max-width: 6rem) { .slot-meta { display: none; } }
   @container (max-width: 2.5rem) { .slot-name { display: none; } }
   .slot-active { background: var(--primary); color: var(--primary-text); }
+  .slot-reserved { background: var(--success-border); }
   .slot-wait { background: var(--info-border); }
   .slot-wait.alt { background: var(--info-soft); }
   .slot-mine { background: var(--warning-border); }
@@ -406,6 +407,7 @@
   .legend { display: flex; flex-wrap: wrap; gap: .35rem .9rem; font-size: .75rem; color: var(--muted); }
   .legend span::before { content: ""; display: inline-block; width: .65rem; height: .65rem; margin-right: .35rem; border-radius: 3px; background: var(--surface-muted); vertical-align: -1px; }
   .legend .key-active::before { background: var(--primary); }
+  .legend .key-reserved::before { background: var(--success-border); }
   .legend .key-wait::before { background: var(--info-border); }
   .legend .key-mine::before { background: var(--warning-border); }
   .queue-position { display: grid; place-items: center; width: 1.9rem; height: 1.9rem; flex: none; border-radius: 50%; background: var(--surface-muted); font-size: .8125rem; font-weight: 750; font-variant-numeric: tabular-nums; }

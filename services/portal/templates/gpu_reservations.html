@@ -1,0 +1,21 @@
+{% from 'ui/macros.html' import badge %}
+{% if reservations %}
+<section class="stack-sm" aria-label="확정된 GPU 예약">
+  <h3>확정된 예약</h3>
+  <div class="table-wrap"><table class="table table-stack">
+    <thead><tr><th scope="col">시작</th><th scope="col">종료 예정</th><th scope="col">서비스</th><th scope="col">상태</th>{% if manage_reservations %}<th scope="col"><span class="sr-status">작업</span></th>{% endif %}</tr></thead>
+    <tbody>
+    {% for item in (reservations if manage_reservations else reservations[:5]) %}
+    <tr{% if item.own %} class="is-mine"{% endif %}>
+      <td data-label="시작"><time data-local-time datetime="{{ item.scheduled_at }}">{{ item.scheduled_at }}</time></td>
+      <td data-label="종료 예정"><time data-local-time datetime="{{ item.scheduled_end }}">{{ item.scheduled_end }}</time></td>
+      <td data-label="서비스"><strong>{{ item.service_name }}</strong>{% if item.own %} {{ badge('내 예약', 'primary') }}{% elif item.holder_name %} <span class="muted small">{{ item.holder_name }}</span>{% endif %}</td>
+      <td data-label="상태">{% if item.reservation_delay %}{{ badge('시작 지연', 'warning') }} <span class="small">{{ item.reservation_delay }}</span>{% else %}{{ badge('예약 확정', 'success') }}{% endif %}</td>
+      {% if manage_reservations %}<td data-label="">{% if item.can_manage %}<form action="/platform/gpu-cancel" method="post"><input type="hidden" name="lease_id" value="{{ item.id }}"><button class="btn btn-secondary btn-sm" type="submit" data-confirm="이 시간 지정 예약을 취소할까요?">예약 취소</button></form>{% endif %}</td>{% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if not manage_reservations and reservations|length > 5 %}<a href="/platform/queue">전체 예약 보기</a>{% endif %}
+</section>
+{% endif %}

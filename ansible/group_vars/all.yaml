@@ -41,6 +41,7 @@ portal_socket_gid: 10001
 portal_lan_enabled: false
 # null preserves an existing manually managed Bot service.
 platform_discord_bot_enabled: null
+platform_update_enabled: false
 member_gateway_enabled: false
 member_gateway_builtin_gpu: false
 member_gateway_bind: 127.0.0.1

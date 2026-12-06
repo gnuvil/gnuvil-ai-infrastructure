@@ -1,14 +1,15 @@
 """Controller protocol for GPU service registrations and leases."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_state import DeletionBlocked, SERVICE_ID, role, validate_spec
+from platform_state import DeletionBlocked, ReservationRefused, SERVICE_ID, role, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
+from platform_update import Mailbox, UpdateRefused, gpu_impact
 
 
 class FeatureDisabled(Exception):
@@ -79,13 +80,35 @@ def admin_audit(store, principal):
     return {"ok": True, "items": [dict(row) for row in rows]}
 
 
-def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, legacy_stopped=None):
+def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, legacy_stopped=None, updater=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
     principal = authenticate(request["identity"], secret, store.policy)
     action, data = request["action"], request["data"]
     if not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-update-status" and data == {}:
+        if role(principal, store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        with closing(store.connect()) as db:
+            impact = gpu_impact(db)
+        return {"ok": True, "enabled": updater is not None, "impact": impact,
+                "update": updater.read() if updater else {}}
+    if action == "platform-update-request" and set(data) in ({"operation"}, {"operation", "expected"}):
+        if role(principal, store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if updater is None:
+            raise FeatureDisabled("호스트에서 플랫폼 업데이트를 활성화해야 합니다.")
+        operation = data["operation"]
+        if operation == "check" and set(data) != {"operation"}:
+            raise ValueError("Invalid update check")
+        if operation in {"apply", "rollback"}:
+            with closing(store.connect()) as db:
+                impact = gpu_impact(db)
+            if impact["active"] or impact["near"]:
+                raise UpdateRefused("활성 GPU 사용권이 있거나 25분 이내에 예약이 시작됩니다.")
+        updater.submit(operation, principal.uid, data.get("expected"))
+        return {"ok": True}
     if action == "platform-builtin-gpu-access" and set(data) == {"id"}:
         authorize = getattr(gpu_runtime, "authorize_access", None)
         if not gpu_enabled or not callable(authorize) or not isinstance(data["id"], str):
@@ -114,9 +137,13 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             return {"ok": True}
     if action == "platform-gpu-queue" and data == {}:
         return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)}
-    if action == "platform-gpu-request" and set(data) in ({"id", "minutes"}, {"id", "minutes", "name"}):
+    if action == "platform-gpu-availability" and set(data) == {"day", "minutes"}:
+        return {"ok": True, **GpuQueue(store, available=gpu_enabled).availability(principal, data["day"], data["minutes"])}
+    if (action == "platform-gpu-request" and {"id", "minutes"} <= set(data) <= {"id", "minutes", "name", "scheduled_at"}
+            and ("scheduled_at" not in data or isinstance(data["scheduled_at"], str))):
         queue = GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ()))
-        return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"))}
+        with updater.reservation_admission() if updater and "scheduled_at" in data else nullcontext():
+            return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"), scheduled_at=data.get("scheduled_at"))}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
@@ -327,6 +354,7 @@ class Dispatcher:
         self._store = None
         self._lock = threading.Lock()
         self.legacy_stopped = legacy_stopped
+        self.updater = None
         self.image_worker = None
         self._image_thread = None
         self._gpu_thread = None
@@ -473,7 +501,7 @@ class Dispatcher:
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
                           discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime,
-                          image_worker=self.image_worker, legacy_stopped=self.legacy_stopped)
+                          image_worker=self.image_worker, legacy_stopped=self.legacy_stopped, updater=self.updater)
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except FeatureDisabled as error:
@@ -488,6 +516,10 @@ class Dispatcher:
             return {"ok": False, "code": "discord_unavailable", "message": "Discord 연결을 완료할 수 없습니다. 잠시 후 다시 시도하세요."}
         except GpuQueueUnavailable as error:
             return {"ok": False, "code": "gpu_unavailable", "message": str(error)}
+        except UpdateRefused as error:
+            return {"ok": False, "code": "update_blocked", "message": str(error)}
+        except ReservationRefused as error:
+            return {"ok": False, "code": "reservation_conflict", "message": str(error)}
         except (ValueError, TypeError):
             return {"ok": False, "code": "invalid", "message": "입력값 또는 요청을 확인해 주세요."}
         except (OSError, sqlite3.Error, RuntimeRefused):

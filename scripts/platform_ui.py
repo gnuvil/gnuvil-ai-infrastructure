@@ -1,6 +1,6 @@
 """GPU service registration, lease queue and notification portal routes."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 from math import ceil
@@ -92,6 +92,45 @@ def lease_view(result, now=None):
                        "title": f"{position}번째 · {lease.get('service_name')} · {_who(lease)} · {asked}",
                        "name": lease.get("service_name"), "who": _who(lease), "note": f"{position}번째 대기",
                        "minutes": lease.get("requested_minutes"), "starts_at": lease.get("estimated_start_at")})
+    if result.get("reservations"):
+        # Plot real clock positions when reservations introduce gaps in the FIFO forecast.
+        ranges = []
+        if active and view["minutes_remaining"] and expires:
+            ranges.append((now, expires, blocks[0]))
+        padding = (result.get("reservation_policy") or {}).get("startup_minutes", 0)
+        for lease, block in zip(waiting, blocks[1:] if active else blocks):
+            start = _instant(lease.get("estimated_start_at"))
+            if start:
+                ranges.append((start, start + timedelta(minutes=lease["requested_minutes"] + padding), block))
+        for lease in result["reservations"]:
+            start, end = _instant(lease.get("scheduled_at")), _instant(lease.get("scheduled_end"))
+            if start and end:
+                ranges.append((start, end, {"kind": "reserved", "name": lease["service_name"], "who": _who(lease),
+                                           "starts_at": lease["scheduled_at"], "ends_at": lease["scheduled_end"],
+                                           "title": f"{lease['service_name']} · {_who(lease)} · 시간 지정 예약"}))
+        horizon = min(720, max([120, *(ceil((end - now).total_seconds() / 60) for _, end, _ in ranges)]))
+        cutoff, cursor = now + timedelta(minutes=horizon), now
+        view["horizon"] = horizon
+        view["has_reservations"] = True
+
+        def append_slot(start, end, block):
+            percent = round((end - start).total_seconds() * 100 / (horizon * 60))
+            view["slots"].append({**block, "percent": max(1, percent)})
+
+        free = {"kind": "free", "title": "표시할 사용권 없음"}
+        for start, end, block in sorted(ranges, key=lambda item: item[0]):
+            if start >= cutoff:
+                break
+            end, start = min(end, cutoff), max(start, cursor)
+            if end <= start:
+                continue
+            if cursor < start:
+                append_slot(cursor, start, free)
+            append_slot(start, end, block)
+            cursor = end
+        if cursor < cutoff:
+            append_slot(cursor, cutoff, free)
+        return view
     # Show at least two hours so a short reservation does not look like a full day.
     booked = sum(block["length"] for block in blocks)
     view["horizon"] = horizon = max(120, booked)
@@ -323,6 +362,46 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     async def platform_admin(request: Request):
         return await page(request, section="admin")
 
+    @app.get("/platform/admin/updates", response_class=HTMLResponse)
+    @app.get("/platform/admin/updates/status", response_class=HTMLResponse)
+    @app.post("/platform/admin/updates", response_class=HTMLResponse)
+    async def platform_admin_updates(request: Request):
+        if nav_state(request)["role"] != "admin":
+            return HTMLResponse("운영진 권한이 필요합니다.", status_code=403)
+        message, status = "", 200
+        try:
+            if request.method == "POST":
+                fields = await form(request)
+                operation = fields.get("operation")
+                if ((operation == "check" and set(fields) != {"operation"})
+                        or (operation in {"apply", "rollback"} and
+                            (set(fields) != {"operation", "expected"} or not re.fullmatch(r"[0-9a-f]{40}", fields["expected"])))
+                        or operation not in {"check", "apply", "rollback"}):
+                    return HTMLResponse("업데이트 요청을 확인하세요.", status_code=400)
+                result = await call(request, "platform-update-request", fields)
+                if result.get("code") == "forbidden":
+                    raise PermissionError
+                message = result.get("message", "") if not result.get("ok") else "업데이트 실행기에 요청을 등록했습니다."
+                status = 200 if result.get("ok") else 409
+            result = await call(request, "platform-update-status", {})
+        except PermissionError:
+            return HTMLResponse("운영진 권한이 필요합니다.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            result = {}
+        if result.get("code") == "forbidden":
+            return HTMLResponse("운영진 권한이 필요합니다.", status_code=403)
+        if not result.get("ok"):
+            status = 503
+        csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
+        partial = request.url.path.endswith("/status")
+        response = templates.TemplateResponse(request=request, name="platform_update_status.html" if partial else "platform_update.html",
+            context={"result": result, "csrf": csrf, "message": message, "message_tone": "warning" if status >= 400 else "success"},
+            status_code=status)
+        if not partial:
+            response.headers["X-Portal-Page"] = "/platform/admin/updates"
+            response.set_cookie(COOKIE, csrf, httponly=True, secure=origin.startswith("https:"), samesite="strict", path="/")
+        return response
+
     @app.get("/platform/admin/audit", response_class=HTMLResponse)
     async def platform_admin_audit(request: Request):
         try:
@@ -351,6 +430,15 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         return templates.TemplateResponse(request=request, name="gpu_pill.html" if compact else "gpu_queue_summary.html",
             context={"queue_summary": result, "lease_view": view})
 
+    @app.get("/platform/gpu-availability")
+    async def platform_gpu_availability(request: Request, day: str, minutes: int):
+        try:
+            return await call(request, "platform-gpu-availability", {"day": day, "minutes": minutes})
+        except PermissionError:
+            return JSONResponse({"message": "회원 인증 또는 권한을 확인해 주세요."}, status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            return JSONResponse({"message": "예약 가능 시각을 확인할 수 없습니다."}, status_code=503)
+
     @app.get("/platform/queue", response_class=HTMLResponse)
     async def platform_queue(request: Request):
         target = request.query_params.getlist("service")
@@ -369,11 +457,18 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             identity(request)
             fields = await form(request)
             action = request.url.path.rsplit('/', 1)[-1]
-            if action == "gpu-request" and set(fields) == {"id", "minutes"}:
+            if action == "gpu-request" and set(fields) in ({"id", "minutes"}, {"id", "minutes", "mode", "date", "scheduled_at"}):
                 value = fields["minutes"]
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
                     raise ValueError("사용 시간을 확인하세요.")
                 data = {"id": fields["id"], "minutes": int(value)}
+                mode = fields.get("mode", "queue")
+                if mode == "reservation":
+                    if not fields.get("scheduled_at") or not fields["scheduled_at"].startswith(fields["date"] + "T"):
+                        raise ValueError("예약 날짜와 시작 시각을 선택하세요.")
+                    data["scheduled_at"] = fields["scheduled_at"]
+                elif mode != "queue":
+                    raise ValueError("요청 방식을 확인하세요.")
                 if name := display_name(request):
                     data["name"] = name[:48]
             elif action == "gpu-recover-absent" and set(fields) == {"lease_id", "confirm"} and fields["confirm"] == "yes":
@@ -398,8 +493,9 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             result = await call(request, "platform-" + action, data)
         except PermissionError:
             return HTMLResponse("사용권을 관리할 권한이 없습니다.", status_code=403)
-        except (ValueError, UnicodeError):
-            return await page(request, section="queue", message="사용권 요청을 확인하세요.", status=400)
+        except (ValueError, UnicodeError) as error:
+            return await page(request, section="queue", message=str(error) if isinstance(error, ValueError)
+                              and not isinstance(error, UnicodeError) else "사용권 요청을 확인하세요.", status=400)
         except (OSError, TimeoutError):
             return HTMLResponse("사용권 요청 결과를 확인할 수 없습니다.", status_code=503)
         if not result.get("ok"):
@@ -408,7 +504,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                     "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
                     "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다.",
                     "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다."}
-        return await page(request, section="queue", message=messages[action])
+        message = "시간 지정 예약을 등록했습니다." if action == "gpu-request" and data.get("scheduled_at") else messages[action]
+        return await page(request, section="queue", message=message)
 
     @app.post("/platform/gpu-cleanup", response_class=HTMLResponse)
     async def platform_gpu_cleanup(request: Request):

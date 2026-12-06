@@ -27,15 +27,6 @@ services:
       PORTAL_IDENTITY_ENCODING: ${PORTAL_IDENTITY_ENCODING:-raw}
       PORTAL_TRUST_FORWARDED_IDENTITY: ${PORTAL_TRUST_FORWARDED_IDENTITY:-true}
     volumes:
-      - ./app.py:/app/app.py:ro
-      - ./templates:/app/templates:ro
-      - ./static:/app/static:ro
-      - ../../scripts/service_config.py:/app/service_config.py:ro
-      - ../../scripts/identity.py:/app/identity.py:ro
-      - ../../scripts/platform_state.py:/app/platform_state.py:ro
-      - ../../scripts/platform_auth.py:/app/platform_auth.py:ro
-      - ../../scripts/platform_ui.py:/app/platform_ui.py:ro
-      - ../../configs/platform-policy.yaml:/app/platform-policy.yaml:ro
       - type: bind
         source: /etc/gnuvil-ai/portal-identity-token
         target: /run/gnuvil-identity/token

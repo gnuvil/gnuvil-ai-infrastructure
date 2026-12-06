@@ -69,7 +69,7 @@ def validate_policy(policy):
     bounded_int(gpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
     warning = bounded_int(gpu_jobs.get("drain_warning_seconds", 900), 30, 86400, "drain_warning_seconds")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
-    if (not isinstance(leases, dict) or set(leases) not in (fields, fields | {"extend_while_others_wait"})
+    if (not isinstance(leases, dict) or not fields <= set(leases) <= fields | {"extend_while_others_wait", "reservations"}
             or type(leases.get("extend_while_others_wait", False)) is not bool):
         raise ValueError("잘못된 사용권 정책입니다.")
     durations = leases["durations_minutes"]
@@ -81,7 +81,19 @@ def validate_policy(policy):
     bounded_int(leases["extension_minutes"], 1, 1440, "extension_minutes")
     bounded_int(leases["max_extensions"], 0, 100, "max_extensions")
     bounded_int(leases["max_queued_per_member"], 1, 100, "max_queued_per_member")
+    reservation_defaults = {"horizon_days": 14, "max_per_member": 3, "slot_minutes": 30,
+                            "startup_minutes": 5, "shutdown_minutes": 10, "reminder_minutes": 15}
+    reservations = leases.get("reservations", {})
+    if not isinstance(reservations, dict) or set(reservations) - set(reservation_defaults):
+        raise ValueError("잘못된 예약 정책입니다.")
+    reservations = reservation_defaults | reservations
+    for key, maximum in {"horizon_days": 30, "max_per_member": 20, "slot_minutes": 120,
+                         "startup_minutes": 30, "shutdown_minutes": 60, "reminder_minutes": 120}.items():
+        bounded_int(reservations[key], 1, maximum, key)
+    if 1440 % reservations["slot_minutes"]:
+        raise ValueError("예약 시작 단위는 하루를 균등하게 나눠야 합니다.")
     normalized = deepcopy(policy)
+    normalized["leases"]["reservations"] = reservations
     normalized["gpu_jobs"]["drain_warning_seconds"] = warning
     normalized["leases"].setdefault("extend_while_others_wait", False)
     return normalized
@@ -179,9 +191,105 @@ def gpu_drain_overdue(lease, warning_seconds, now):
     return now >= threshold
 
 
+KST = timezone(timedelta(hours=9))
+GPU_ACTIVE = ("starting", "ready", "draining", "stopping", "blocked", "recovery_required")
+
+
+class ReservationRefused(ValueError):
+    """Reservation conflict or policy refusal safe to show to a member."""
+
+
+def reservation_end(lease):
+    return datetime.fromisoformat(lease["scheduled_at"]) + timedelta(minutes=lease["requested_minutes"])
+
+
+def reservation_padding(policy):
+    settings = policy["leases"]["reservations"]
+    return timedelta(minutes=settings["startup_minutes"]), timedelta(minutes=settings["shutdown_minutes"])
+
+
+def pending_reservations(db):
+    return db.execute("""SELECT id, scheduled_at, requested_minutes FROM leases
+        WHERE status='queued' AND scheduled_at IS NOT NULL ORDER BY scheduled_at""").fetchall()
+
+
+def next_reservation(db):
+    row = db.execute("""SELECT scheduled_at FROM leases WHERE status='queued'
+        AND scheduled_at IS NOT NULL ORDER BY scheduled_at LIMIT 1""").fetchone()
+    return datetime.fromisoformat(row["scheduled_at"]) if row else None
+
+
+def reservation_constraints(db, principal, policy, now):
+    settings = policy["leases"]["reservations"]
+    startup, shutdown = reservation_padding(policy)
+    intervals = [(datetime.fromisoformat(row["scheduled_at"]), reservation_end(row) + shutdown)
+                 for row in pending_reservations(db)]
+    active = db.execute(f"SELECT * FROM leases WHERE status IN ({','.join('?' for _ in GPU_ACTIVE)})", GPU_ACTIVE).fetchone()
+    earliest = now + startup
+    if active:
+        if active["expires_at"]:
+            earliest = max(earliest, datetime.fromisoformat(active["expires_at"]) + shutdown)
+        elif active["scheduled_at"]:
+            earliest = max(earliest, reservation_end(active) + shutdown)
+        elif active["status"] == "starting":
+            earliest = now + startup + timedelta(minutes=active["requested_minutes"]) + shutdown
+        else:
+            earliest = max(earliest, now + shutdown)
+    count = db.execute("""SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'
+                          AND scheduled_at IS NOT NULL""", (principal.uid,)).fetchone()[0]
+    return earliest, now + timedelta(days=settings["horizon_days"]), intervals, count >= settings["max_per_member"]
+
+
+def reservation_block(start, minutes, policy, constraints):
+    settings = policy["leases"]["reservations"]
+    earliest, latest, intervals, limit = constraints
+    startup, shutdown = reservation_padding(policy)
+    end = start + timedelta(minutes=minutes)
+    if limit:
+        return "보유할 수 있는 시간 지정 예약 수를 초과했습니다."
+    if (start.second or start.microsecond
+            or (start.astimezone(KST).hour * 60 + start.minute) % settings["slot_minutes"]):
+        return "예약 정책에 맞는 시작 시각을 선택하세요."
+    if minutes <= startup.total_seconds() / 60:
+        return "서비스 준비 시간보다 긴 사용 시간을 선택하세요."
+    if start < earliest:
+        return "현재 사용권 또는 준비 시간과 겹치거나 시작 시각이 너무 가깝습니다."
+    if start > latest:
+        return "예약 가능 기간을 벗어났습니다."
+    if any(start < booked_end and booked_start < end + shutdown for booked_start, booked_end in intervals):
+        return "다른 예약 또는 GPU 반환 여유 시간과 겹칩니다."
+    return None
+
+
+def lease_request_time(db, principal, minutes, scheduled_at, policy, now):
+    if scheduled_at is None:
+        count = db.execute("""SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'
+                              AND scheduled_at IS NULL""", (principal.uid,)).fetchone()[0]
+        if count >= policy["leases"]["max_queued_per_member"]:
+            raise ValueError("대기 작업 수 제한에 도달했습니다.")
+        return None
+    if not isinstance(scheduled_at, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", scheduled_at):
+        raise ReservationRefused("예약 날짜와 시작 시각을 선택하세요.")
+    try:
+        start = datetime.fromisoformat(scheduled_at).replace(tzinfo=KST).astimezone(timezone.utc)
+        blocked = reservation_block(start, minutes, policy, reservation_constraints(db, principal, policy, now))
+    except (ValueError, OverflowError) as exc:
+        raise ReservationRefused("예약 날짜와 시작 시각을 확인하세요.") from exc
+    if blocked:
+        raise ReservationRefused(blocked)
+    return timestamp(start)
+
+
+def reservation_notice(db, lease_id, event):
+    db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+        SELECT l.owner_uid, 'lease', l.id, ? FROM leases l
+        JOIN notification_preferences p ON p.owner_uid=l.owner_uid AND p.lease_events=1
+        JOIN discord_links d ON d.owner_uid=l.owner_uid WHERE l.id=?""", (event, lease_id))
+
+
 def others_waiting(db, owner_uid):
     """One GPU, one FIFO line: an extension would push back everyone queued."""
-    return db.execute("SELECT 1 FROM leases WHERE status='queued' AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
+    return db.execute("SELECT 1 FROM leases WHERE status='queued' AND scheduled_at IS NULL AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
 
 
 def extension_blocker(db, row, policy, now):
@@ -198,6 +306,11 @@ def extension_blocker(db, row, policy, now):
         return "이미 만료된 사용권입니다."
     if not policy["leases"]["extend_while_others_wait"] and others_waiting(db, row["owner_uid"]):
         return "다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요."
+    upcoming = next_reservation(db)
+    _, shutdown = reservation_padding(policy)
+    expiry = datetime.fromisoformat(row["expires_at"]) + timedelta(minutes=policy["leases"]["extension_minutes"])
+    if upcoming and expiry + shutdown > upcoming:
+        return "다음 시간 지정 예약과 겹쳐 연장할 수 없습니다."
     return None
 
 
@@ -235,7 +348,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(24):
+            if version not in range(25):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -517,6 +630,27 @@ class Store:
                     lease_id INTEGER PRIMARY KEY REFERENCES leases(id), name TEXT NOT NULL
                 )""")
                 db.execute("PRAGMA user_version=23")
+                version = 23
+            if version == 23:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(leases)")}
+                for column, definition in (("scheduled_at", "TEXT"), ("reservation_delay", "TEXT"),
+                                           ("reservation_reminded", "INTEGER NOT NULL DEFAULT 0")):
+                    if column not in columns:
+                        db.execute(f"ALTER TABLE leases ADD COLUMN {column} {definition}")
+                db.execute("DROP INDEX IF EXISTS no_duplicate_request")
+                db.execute("""CREATE UNIQUE INDEX no_duplicate_request ON leases(owner_uid, gpu_group)
+                    WHERE scheduled_at IS NULL AND status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')""")
+                db.execute("""CREATE INDEX IF NOT EXISTS scheduled_leases ON leases(scheduled_at)
+                    WHERE scheduled_at IS NOT NULL AND status='queued'""")
+                db.execute("DROP TRIGGER IF EXISTS discord_lease_queued")
+                db.execute("""CREATE TRIGGER discord_lease_queued AFTER INSERT ON leases WHEN NEW.status='queued'
+                    BEGIN
+                        INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+                        SELECT p.owner_uid, 'lease', NEW.id, CASE WHEN NEW.scheduled_at IS NULL THEN 'queued' ELSE 'reserved' END
+                        FROM notification_preferences p JOIN discord_links d ON d.owner_uid=p.owner_uid
+                        WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1;
+                    END""")
+                db.execute("PRAGMA user_version=24")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -744,7 +878,7 @@ class Store:
                        ('approved' if approved else 'rejected', principal.uid, now, request_id))
             self._queue_service_notice(db, row["service_id"], request_id, "deletion_approved" if approved else "deletion_rejected")
 
-    def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None):
+    def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None, scheduled_at=None):
         role(principal, self.policy)
         settings = self.policy["leases"]
         if type(minutes) is not int or minutes not in settings["durations_minutes"]:
@@ -764,9 +898,8 @@ class Store:
             # Until group mapping is defined by a trusted policy, each service is its own group.
             if gpu_group != service_id:
                 raise ValueError("서비스의 GPU 그룹이 일치하지 않습니다.")
-            count = db.execute("SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'", (principal.uid,)).fetchone()[0]
-            if count >= settings["max_queued_per_member"]:
-                raise ValueError("대기 작업 수 제한에 도달했습니다.")
+            now = utcnow()
+            scheduled = lease_request_time(db, principal, minutes, scheduled_at, self.policy, now)
             revision = db.execute("""SELECT id, spec FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?
                                      ORDER BY id DESC LIMIT 1""", (service_id, service["spec"])).fetchone()
             if not revision:
@@ -776,8 +909,8 @@ class Store:
                                   WHERE revision_id=?""", (revision["id"],)).fetchone()
             if not check or not all(check[key] for key in ("checked_by", "checked_at", "cpu_evidence", "gpu_evidence")):
                 raise ValueError("운영진의 CPU 및 V100 호환성 검증이 필요합니다.")
-            cursor = db.execute("INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)",
-                                (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(utcnow())))
+            cursor = db.execute("INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at, scheduled_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)",
+                                (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(now), scheduled))
             db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
                        (cursor.lastrowid, revision["id"], revision["spec"]))
             return cursor.lastrowid
@@ -801,6 +934,8 @@ class Store:
                 raise ValueError("대기 중인 작업만 취소할 수 있습니다.")
             db.execute("UPDATE leases SET status='cancelled', ended_at=?, reason='cancelled' WHERE id=?",
                        (timestamp(utcnow()), lease_id))
+            if row["scheduled_at"]:
+                reservation_notice(db, lease_id, "reservation_cancelled")
 
     def extend(self, principal, lease_id, *, expected_extensions, now=None):
         actor_role = role(principal, self.policy)

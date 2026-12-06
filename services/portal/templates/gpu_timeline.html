@@ -2,17 +2,17 @@
    Strict CSP forbids inline styles, so each segment's width is a slot-w-<percent> class. #}
 {% if lease_view.slots %}
 <figure class="stack-sm" aria-label="GPU 예약 타임라인">
-  <ol class="timeline" aria-label="지금부터 {{ lease_view.horizon|minutes }} 동안의 GPU 예약">
+  <ol class="timeline" aria-label="지금부터 {{ lease_view.horizon|minutes }} 동안의 GPU 일정">
     {% for slot in lease_view.slots %}
     <li class="slot slot-{{ slot.kind }} slot-w-{{ slot.percent }}" title="{{ slot.title }}">
       {% if slot.kind != 'free' %}
       <span class="slot-name">{{ slot.name }}</span>
-      <span class="slot-meta">{{ slot.who }}{% if slot.minutes %} · {{ slot.minutes|minutes }}{% endif %}{% if slot.ends_at %} · <time data-local-time="clock" datetime="{{ slot.ends_at }}">{{ slot.ends_at }}</time>까지{% elif slot.starts_at %} · <time data-local-time="clock" datetime="{{ slot.starts_at }}">{{ slot.starts_at }}</time> 시작 예상{% endif %}</span>
-      {% else %}<span class="sr-only">예약 없음</span>{% endif %}
+      <span class="slot-meta">{{ slot.who }}{% if slot.minutes %} · {{ slot.minutes|minutes }}{% endif %}{% if slot.kind == 'reserved' %} · 시간 지정{% elif slot.ends_at %} · <time data-local-time="clock" datetime="{{ slot.ends_at }}">{{ slot.ends_at }}</time>까지{% elif slot.starts_at %} · <time data-local-time="clock" datetime="{{ slot.starts_at }}">{{ slot.starts_at }}</time> 시작 예상{% endif %}</span>
+      {% else %}<span class="sr-only">표시할 사용권 없음</span>{% endif %}
     </li>
     {% endfor %}
   </ol>
   <div class="timeline-axis"><span>지금</span><span>{{ (lease_view.horizon // 2)|minutes }} 뒤</span><span>{{ lease_view.horizon|minutes }} 뒤</span></div>
-  <figcaption class="legend"><span class="key-active">사용 중</span><span class="key-wait">대기 예약</span><span class="key-mine">내 사용권·요청</span><span>빈 시간</span></figcaption>
+  <figcaption class="legend"><span class="key-active">사용 중</span><span class="key-wait">일반 대기 예상</span>{% if lease_view.has_reservations %}<span class="key-reserved">시간 지정 예약</span>{% endif %}<span class="key-mine">내 사용권·요청</span><span>표시할 일정 없음</span></figcaption>
 </figure>
 {% endif %}

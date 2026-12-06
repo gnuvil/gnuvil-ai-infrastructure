@@ -25,7 +25,8 @@
         </div>
         <dl class="dl">
           <div><dt>요청 시각</dt><dd><time data-local-time datetime="{{ lease.created_at }}">{{ lease.created_at }}</time> · {{ lease.requested_minutes|minutes }} 신청</dd></div>
-          <div><dt>종료 예정</dt><dd>{% if lease.expires_at %}<time data-local-time datetime="{{ lease.expires_at }}">{{ lease.expires_at }}</time>{% else %}아직 확인할 수 없음{% endif %}</dd></div>
+          {% if lease.scheduled_at %}<div><dt>예약 시작</dt><dd><time data-local-time datetime="{{ lease.scheduled_at }}">{{ lease.scheduled_at }}</time></dd></div>{% endif %}
+          <div><dt>종료 예정</dt><dd>{% if lease.expires_at %}<time data-local-time datetime="{{ lease.expires_at }}">{{ lease.expires_at }}</time>{% elif lease.scheduled_end %}<time data-local-time datetime="{{ lease.scheduled_end }}">{{ lease.scheduled_end }}</time>{% else %}아직 확인할 수 없음{% endif %}</dd></div>
           <div><dt>실제 작업 상태</dt><dd>{% if not gpu_queue.available or lease.status in ['blocked', 'recovery_required'] %}확인 불가{% elif lease.work_status %}{{ work_status(lease.work_status) }}{% if lease.work_checked_at %} · 확인 <time data-local-time="clock" datetime="{{ lease.work_checked_at }}">{{ lease.work_checked_at }}</time>{% endif %}{% if lease.exit_code is defined and lease.exit_code is not none %} · 종료 코드 {{ lease.exit_code }}{% endif %}{% else %}아직 확인할 수 없음{% endif %}</dd></div>
           <div><dt>연장</dt><dd>{{ lease.extensions }} / {{ gpu_queue.max_extensions }}회 사용</dd></div>
           {% if lease.reason %}<div><dt>상태 사유</dt><dd>{{ reason_text(lease.reason) }}</dd></div>{% endif %}
@@ -42,7 +43,7 @@
         {% if gpu_queue.available and lease.can_manage and lease.has_workload %}<form action="/platform/gpu-logs" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-ghost" id="lease-logs" type="submit">{{ icon('terminal') }}GPU 작업 로그 보기</button></form>{% endif %}
         {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' %}<form action="/platform/gpu-recover" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-recover" type="submit">{{ icon('wrench') }}종료 상태 확인 및 복구</button></form>{% endif %}
       </div>
-      {% if lease.extend_block and gpu_queue.available and lease.can_manage and lease.status == 'ready' %}<p class="hint">{{ '연장 횟수를 모두 사용했습니다.' if lease.extend_block == 'limit' else '다른 회원이 대기 중이라 연장할 수 없습니다.' }}</p>{% endif %}
+      {% if lease.extend_block and gpu_queue.available and lease.can_manage and lease.status == 'ready' %}<p class="hint">{{ lease.extend_block_reason or '현재 사용권을 연장할 수 없습니다.' }}</p>{% endif %}
       {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' and not lease.builtin %}
       <details class="disclosure" id="recover-absent" data-key="recover-absent"><summary>컨테이너가 없는 경우 복구</summary>
         <div class="disclosure-body stack-sm">
@@ -64,6 +65,10 @@
     <div class="card-header"><div><h2 id="queue-title" class="card-title">{{ icon('queue') }}대기열 <span class="badge">{{ gpu_queue.waiting|length }}건</span></h2><p class="card-desc">예상 시작은 현재 사용권 만료와 앞선 요청 시간으로 계산한 값이며 보장되지 않습니다. 연장, 조기 반환, 작업 지연에 따라 달라집니다.</p></div></div>
     <div class="stack">
       {% include 'gpu_timeline.html' %}
+      {% set reservations = gpu_queue.reservations %}
+      {% set manage_reservations = true %}
+      {% include 'gpu_reservations.html' %}
+      {% if gpu_queue.reservations_truncated %}<p class="hint">다가오는 예약과 내 예약을 표시합니다. 다른 날짜의 예약 가능 시각은 신청 폼에서 확인하세요.</p>{% endif %}
       {% if gpu_queue.truncated %}{% call alert('warning') %}대기열 일부만 표시합니다.{% endcall %}{% endif %}
       {% if not gpu_queue.waiting %}
         <p class="empty-state">대기 중인 요청이 없습니다.</p>
@@ -94,13 +99,13 @@
 {% set builtins = gpu_queue.builtins or {} %}
 {% set selected = requested_gpu_service %}
 <section class="card card-body" id="gpu-request" aria-labelledby="gpu-request-title" tabindex="-1">
-  <div class="card-header"><div><h2 id="gpu-request-title" class="card-title">{{ icon('calendar') }}GPU 사용권 요청</h2><p class="card-desc">원하는 서비스를 원하는 시간만큼 예약합니다. 앞 차례가 끝나면 자동으로 시작합니다.</p></div></div>
+  <div class="card-header"><div><h2 id="gpu-request-title" class="card-title">{{ icon('calendar') }}GPU 사용권 요청</h2><p class="card-desc">일반 대기열에 참여하거나 한국 표준시(KST)로 시작 시각을 예약하세요.</p></div></div>
   {% if member_gpu_services or builtins %}
   {% if selected and selected not in member_gpu_services|map(attribute='id')|list
         and (not selected.startswith('builtin:') or selected[8:] not in builtins) %}
   {% call alert('warning') %}지정한 서비스에 현재 사용권을 요청할 수 없습니다. 다른 서비스를 선택할 수 있습니다.{% endcall %}
   {% endif %}
-  <form action="/platform/gpu-request" method="post" class="platform-form">
+  <form action="/platform/gpu-request" method="post" class="platform-form" data-reservation-form>
     <div class="form-grid">
       <label class="field"><span class="label">서비스</span>
         <select class="select" name="id" required>
@@ -113,7 +118,20 @@
         <select class="select" name="minutes">{% for minutes in policy.leases.durations_minutes %}<option value="{{ minutes }}" {{ 'selected' if minutes == policy.leases.default_minutes else '' }}>{{ minutes|minutes }}</option>{% endfor %}</select>
       </label>
     </div>
-    <div class="form-actions"><button class="btn btn-primary" type="submit">{{ icon('plus') }}대기열에 요청</button></div>
+    <div class="form-grid">
+      <label class="field"><span class="label">이용 방식</span>
+        <select class="select" name="mode"><option value="queue">일반 대기열</option><option value="reservation">시간 지정 예약</option></select>
+      </label>
+    </div>
+    <div class="stack-sm" data-reservation-fields hidden>
+      <div class="form-grid">
+        <label class="field"><span class="label">예약 날짜 (KST)</span><input class="input" type="date" name="date" min="{{ gpu_queue.reservation_from }}" max="{{ gpu_queue.reservation_until }}"></label>
+        <label class="field"><span class="label">예약 가능한 시작 시각</span><select class="select" name="scheduled_at"><option value="">날짜를 선택하세요</option></select></label>
+      </div>
+      <p class="hint">최대 {{ policy.leases.reservations.horizon_days }}일 앞까지, 1인당 {{ policy.leases.reservations.max_per_member }}건을 예약할 수 있습니다. 예약 시작 시 서비스가 준비되며 지연 시에도 종료 예정 시각은 유지됩니다.</p>
+      <p class="small" data-reservation-feedback role="status" aria-live="polite"></p>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{ icon('plus') }}GPU 사용권 요청</button></div>
   </form>
   {% else %}{{ empty('lock', '요청할 수 있는 서비스가 없습니다.', '현재 승인과 CPU·V100 호환성 검증이 완료된 GPU 서비스가 없습니다.') }}{% endif %}
 </section>
