@@ -3,9 +3,9 @@ SHELL := /bin/bash
 
 PYTHON ?= python3
 ANSIBLE_PLAYBOOK ?= $(or $(wildcard /opt/gnuvil-ansible/bin/ansible-playbook),ansible-playbook)
-export SERVICE CONFIRM
+export SERVICE CONFIRM LEASE FORCE
 
-.PHONY: portal-access-pull portal-access-up portal-access-down help bootstrap configure plan validate test build switch gpu-off status portal-build portal-up portal-down portal-logs
+.PHONY: portal-access-pull portal-access-up portal-access-down help bootstrap configure plan validate test build switch gpu-off gpu-takedown status portal-build portal-up portal-down portal-logs
 
 help:
 	@printf '%s\n' \
@@ -16,6 +16,7 @@ help:
 		'sudo make build SERVICE=gpu-smoke  Build the CUDA test image' \
 		'sudo make switch SERVICE=gpu-smoke Run the CUDA test under the GPU lock' \
 		'sudo make gpu-off                  Check that the GPU is idle' \
+		'sudo make gpu-takedown LEASE=N     End lease N after stopping its workload (FORCE=1 also kills running work)' \
 		'sudo make status                   Inspect container and GPU status' \
 		'make test                         Run portal/controller tests without Docker or GPU' \
 		'sudo make portal-build             Build the CPU-only portal image' \
@@ -55,6 +56,10 @@ switch:
 gpu-off:
 	@args=(); if [[ "$${CONFIRM:-0}" == 1 ]]; then args+=(--confirm-stop); fi; \
 	"$(PYTHON)" scripts/gpu-switch.py off "$${args[@]}"
+
+gpu-takedown:
+	@args=(--lease "$${LEASE:?Set LEASE to the GPU lease number}"); if [[ "$${FORCE:-0}" == 1 ]]; then args+=(--force); fi; \
+	"$(PYTHON)" scripts/gpu-switch.py takedown "$${args[@]}"
 
 status:
 	"$(PYTHON)" scripts/gpu-switch.py status

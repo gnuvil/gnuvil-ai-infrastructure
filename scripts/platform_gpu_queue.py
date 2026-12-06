@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 
-from platform_state import (KST, ReservationRefused, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
+from platform_state import (GPU_ACTIVE, KST, ReservationRefused, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
                             reservation_block, reservation_constraints, reservation_end,
                             request_duration, role, timestamp, utcnow)
 
@@ -91,6 +91,11 @@ class GpuQueue:
         if candidate:
             beginning = candidate.get("estimated_start_at")
             candidate["wait_minutes"] = max(0, int((datetime.fromisoformat(beginning) - now).total_seconds() // 60)) if beginning else None
+        if active and actor == "admin":
+            with closing(self.store.connect()) as db:
+                takedown = db.execute("""SELECT force, requested_at, started_at, finished_at, result, message
+                    FROM gpu_admin_takedowns WHERE lease_id=? ORDER BY id DESC LIMIT 1""", (active["id"],)).fetchone()
+            active["takedown"] = dict(takedown) if takedown else None
         if active:
             active["extend_block_reason"] = extend_block
             if not extend_block:
@@ -357,6 +362,30 @@ class GpuQueue:
         except (RuntimeRefused, OSError, ValueError, KeyError, TypeError) as exc:
             raise GpuQueueUnavailable("Docker 상태와 GPU 유휴 상태를 확인할 수 없습니다.") from exc
 
+    def request_takedown(self, principal, lease_id, force):
+        """Queue an administrator's takedown; the GPU worker stops the workload and ends the lease."""
+        if role(principal, self.store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        if type(force) is not bool:
+            raise ValueError("강제 종료 선택을 확인하세요.")
+        if not self.available:
+            raise GpuQueueUnavailable("GPU 실행기가 멈춰 있어 웹에서 내릴 수 없습니다. 서버에서 "
+                                      f"`sudo make gpu-takedown LEASE={lease_id}`를 실행하세요.")
+        with self.store.transaction() as db:
+            lease = db.execute("SELECT status FROM leases WHERE id=?", (lease_id,)).fetchone()
+            if not lease or lease["status"] not in GPU_ACTIVE:
+                raise GpuQueueUnavailable("진행 중인 사용권만 내릴 수 있습니다.")
+            pending = db.execute("SELECT id, force FROM gpu_admin_takedowns WHERE lease_id=? AND finished_at IS NULL",
+                                 (lease_id,)).fetchone()
+            if pending:
+                if force and not pending["force"]:
+                    db.execute("UPDATE gpu_admin_takedowns SET force=1 WHERE id=? AND started_at IS NULL", (pending["id"],))
+                return
+            db.execute("INSERT INTO gpu_admin_takedowns(lease_id, actor_uid, force, requested_at) VALUES (?, ?, ?, ?)",
+                       (lease_id, principal.uid, int(force), timestamp(utcnow())))
+
     def recover(self, principal, lease_id, runtime):
         """Resolve a confirmed exited GPU job without signalling or deleting it."""
         from platform_sandbox import RuntimeRefused
@@ -417,4 +446,5 @@ class GpuQueue:
         except (BlockingIOError, ControlRefused) as exc:
             raise GpuQueueUnavailable('다른 GPU 제어가 진행 중입니다. 잠시 후 다시 시도하세요.') from exc
         except (RuntimeRefused, ValueError, KeyError, TypeError) as exc:
-            raise GpuQueueUnavailable('작업 종료와 GPU 반환을 확인할 수 없습니다. 운영자가 상태를 확인해야 합니다.') from exc
+            raise GpuQueueUnavailable("서비스가 아직 실행 중이거나 GPU가 비지 않아 복구하지 않았습니다. "
+                                      "아래 '서비스 내리기'로 서비스를 내리면 사용권도 함께 끝납니다.") from exc

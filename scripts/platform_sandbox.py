@@ -28,6 +28,10 @@ class RuntimeRefused(Exception):
     """The runtime cannot prove that the next action is safe."""
 
 
+class WorkloadChanged(RuntimeRefused):
+    """The lease's recorded workload is positively not the one running: never a transient failure."""
+
+
 def docker_command(args, *, input_text=None, timeout=10, max_output=MAX_OUTPUT, combine_stderr=False, monitor=None):
     """Run the fixed Docker CLI with bounded pipes, timeout, and a scrubbed env."""
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent",

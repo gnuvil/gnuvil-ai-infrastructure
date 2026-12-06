@@ -14,17 +14,24 @@ class ControlRefused(RuntimeError):
     """A safety restriction, rather than a service execution failure."""
 
 
+class TakedownRefused(Exception):
+    """An administrator's takedown stopped short; the message says what to choose next."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise RuntimeError("Lifecycle probe redirects are forbidden")
 
 
 PROBE_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+# A service that is loading a model can answer its lifecycle socket slowly; three seconds
+# turned fresh ComfyUI leases into recovery cases on the V100 host (2026-12-06).
+PROBE_TIMEOUT = 10
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, path):
-        super().__init__("localhost", timeout=3)
+        super().__init__("localhost", timeout=PROBE_TIMEOUT)
         self.path = path
 
     def connect(self):
@@ -56,7 +63,7 @@ def probe(spec, action="state", *, min_idle_seconds=None, hold=False):
             connection.close()
     else:
         request = urllib.request.Request(f"{spec['probe_url']}/{action}", body, headers, method=method)
-        with PROBE_HTTP.open(request, timeout=3) as response:
+        with PROBE_HTTP.open(request, timeout=PROBE_TIMEOUT) as response:
             payload = response.read(4097)
     if len(payload) > 4096:
         raise RuntimeError("Lifecycle probe response is too large")

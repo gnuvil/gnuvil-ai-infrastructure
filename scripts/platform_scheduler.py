@@ -11,11 +11,19 @@ import logging
 import re
 import subprocess
 
-from platform_sandbox import RuntimeRefused
-from service_runtime import ControlRefused
+from platform_sandbox import RuntimeRefused, WorkloadChanged
+from service_runtime import ControlRefused, TakedownRefused
 
 from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, gpu_drain_overdue, next_reservation, pending_reservations,
                             reservation_end, reservation_notice, reservation_padding, timestamp, utcnow, validate_spec)
+
+LOG = logging.getLogger("gnuvil.controller")
+# A ready lease keeps its state through check failures shorter than this; the gateway
+# re-verifies the workload on every request in the meantime.
+TRANSIENT_GRACE = timedelta(seconds=90)
+# Reasons that only mean "could not check", never "the workload changed".
+SELF_HEALING = frozenset({"runtime check failed", "controller restarted; verify GPU and workload",
+                          "workload status could not be verified"})
 
 
 class Scheduler:
@@ -23,6 +31,8 @@ class Scheduler:
         self.store = store
         self.runtime = runtime
         self.warned_drain_lease_id = None
+        self.failing_since = {}
+        self.heal_logged = set()
 
     def recover_after_restart(self):
         """Do not assume a persisted state still matches the GPU or containers."""
@@ -47,6 +57,12 @@ class Scheduler:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("scheduler time must be timezone-aware")
         with self.runtime.exclusive():
+            with closing(self.store.connect()) as db:
+                takedown = db.execute("SELECT * FROM gpu_admin_takedowns WHERE finished_at IS NULL ORDER BY id LIMIT 1").fetchone()
+            if takedown:
+                # An administrator's takedown comes before any other transition.
+                self._takedown(takedown)
+                return
             with closing(self.store.connect()) as db:
                 active = db.execute("""SELECT l.*, (SELECT min(e.recorded_at) FROM gpu_lease_events e
                     WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at
@@ -204,8 +220,84 @@ class Scheduler:
                 db.execute("UPDATE leases SET status='recovery_required', reason='start failed; inspect workload and GPU' WHERE id=?",
                            (lease["id"],))
 
+    def _takedown(self, request):
+        """Stop the lease's workload for an administrator, then end the lease once the GPU is idle."""
+        lease_id = request["lease_id"]
+
+        def finish(result, message):
+            with self.store.transaction() as db:
+                db.execute("""UPDATE gpu_admin_takedowns SET finished_at=?, result=?, message=?
+                              WHERE id=? AND finished_at IS NULL""", (timestamp(utcnow()), result, message[:300], request["id"]))
+
+        with self.store.transaction() as db:
+            db.execute("UPDATE gpu_admin_takedowns SET started_at=coalesce(started_at, ?) WHERE id=?",
+                       (timestamp(utcnow()), request["id"]))
+            lease = db.execute("SELECT status, service_id FROM leases WHERE id=?", (lease_id,)).fetchone()
+        if not lease or lease["status"] not in ACTIVE:
+            finish("refused", "이미 끝난 사용권입니다.")
+            return
+        if not callable(getattr(self.runtime, "takedown", None)):
+            finish("failed", "이 실행기는 서비스 내리기를 지원하지 않습니다. 서버에서 `sudo make gpu-takedown LEASE=번호`를 실행하세요.")
+            return
+        try:
+            self.runtime.takedown(lease["service_id"], lease_id, force=bool(request["force"]))
+            # The strongest idle check the runtime has: no GPU-capable container and no GPU process.
+            if self.runtime.gpu_idle() is not True:
+                raise TakedownRefused("서비스는 내렸지만 GPU를 쓰는 다른 컨테이너나 프로세스가 남아 있습니다. nvidia-smi와 docker ps를 확인하세요.")
+        except TakedownRefused as error:
+            LOG.warning("GPU lease %d takedown stopped: %s", lease_id, error)
+            finish("refused", str(error))
+            return
+        except Exception as error:
+            LOG.warning("GPU lease %d takedown failed: %s: %s", lease_id, type(error).__name__, str(error)[:300])
+            finish("failed", f"서비스를 내리지 못했습니다({type(error).__name__}). 서버에서 `sudo make gpu-takedown LEASE={lease_id} FORCE=1`을 실행하세요.")
+            return
+        ended = timestamp(utcnow())
+        with self.store.transaction() as db:
+            db.execute(f"""UPDATE leases SET status='failed', reason='admin_takedown', ended_at=?
+                WHERE id=? AND status IN ({','.join('?' * len(ACTIVE))})""", (ended, lease_id, *ACTIVE))
+            db.execute("""UPDATE builtin_gpu_leases SET work_status='failed', checked_at=?, recovered_by=?, recovered_at=?
+                          WHERE lease_id=?""", (ended, request["actor_uid"], ended, lease_id))
+            db.execute("UPDATE gpu_lease_workloads SET work_status='failed', checked_at=? WHERE lease_id=?", (ended, lease_id))
+            db.execute("""UPDATE gpu_admin_takedowns SET finished_at=?, result='done', message='서비스를 내리고 사용권을 끝냈습니다.'
+                          WHERE id=?""", (ended, request["id"]))
+        self.failing_since.pop(lease_id, None)
+        LOG.warning("GPU lease %d was taken down by an administrator", lease_id)
+
+    def _heal(self, row, now):
+        """Give a lease back once its exact workload is verified again after a failed check."""
+        lease_id = row["id"]
+        if not row["expires_at"]:
+            return  # It never became ready: an administrator decides.
+        try:
+            if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                return
+            result = self.runtime.work_result(row["service_id"], lease_id) if hasattr(self.runtime, "work_result") else "running"
+        except Exception as error:
+            if lease_id not in self.heal_logged:
+                LOG.warning("GPU lease %d is still unverified: %s: %s", lease_id, type(error).__name__, str(error)[:300])
+                self.heal_logged.add(lease_id)
+            return
+        if result != "running":
+            return  # The workload ended: the administrator's recovery or takedown closes it.
+        expired = datetime.fromisoformat(row["expires_at"]) <= now
+        if expired or row["release_requested_at"]:
+            target, reason = "draining", "lease expired" if expired else "released early"
+        else:
+            target, reason = "ready", None
+        with self.store.transaction() as db:
+            changed = db.execute("""UPDATE leases SET status=?, reason=? WHERE id=? AND status='recovery_required'
+                                    AND reason=?""", (target, reason, lease_id, row["reason"])).rowcount
+        if changed:
+            self.heal_logged.discard(lease_id)
+            self.failing_since.pop(lease_id, None)
+            LOG.warning("GPU lease %d verified again after '%s'; now %s", lease_id, row["reason"], target)
+
     def _active(self, row, now):
         state, lease_id = row["status"], row["id"]
+        if state == "recovery_required" and row["reason"] in SELF_HEALING:
+            self._heal(row, now)
+            return
         if state in {"blocked", "recovery_required"}:
             return
         try:
@@ -258,6 +350,7 @@ class Scheduler:
                     if result != "running":
                         self._update(lease_id, state, "recovery_required", "workload status could not be verified")
                         return
+                self.failing_since.pop(lease_id, None)  # Verified: any earlier failure was transient.
                 if datetime.fromisoformat(row["expires_at"]) <= now:
                     # A concurrent extension is serialized with this transition;
                     # recheck the current expiry under the same write transaction.
@@ -291,5 +384,17 @@ class Scheduler:
                             self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
                 else:
                     self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
-        except Exception:
+        except WorkloadChanged as error:
+            # A different container or another GPU workload is never waited out.
+            LOG.warning("GPU lease %d workload changed while %s: %s", lease_id, state, error)
+            self.failing_since.pop(lease_id, None)
+            self._update(lease_id, state, "recovery_required", "lease workload changed or cannot be verified")
+        except Exception as error:
+            LOG.warning("GPU lease %d check failed while %s: %s: %s", lease_id, state, type(error).__name__, str(error)[:300])
+            if state == "ready":
+                # One slow docker, nvidia-smi or probe call must not strand a working lease.
+                first = self.failing_since.setdefault(lease_id, now)
+                if now - first < TRANSIENT_GRACE:
+                    return
+            self.failing_since.pop(lease_id, None)
             self._update(lease_id, state, "recovery_required", "runtime check failed")
