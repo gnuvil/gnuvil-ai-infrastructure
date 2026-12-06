@@ -127,7 +127,7 @@ class SecurityMiddleware:
                     "Cache-Control": "private, max-age=31536000, immutable" if font else "no-store",
                     "X-Content-Type-Options": "nosniff",
                     "Referrer-Policy": "no-referrer" if request.url.path == "/platform/discord/callback" else "same-origin",
-                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
+                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://0.gravatar.com; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
                 })
             await send(message)
 

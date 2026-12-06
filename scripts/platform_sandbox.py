@@ -128,6 +128,20 @@ def legacy_cpu_stopped(service_id, run_ids, *, command=docker_command):
                    for label in labels)
 
 
+def docker_isolation_available(value):
+    """Accept Docker's old and current names while requiring every isolation feature."""
+    if not isinstance(value, dict):
+        return False
+    options = value.get("SecurityOptions")
+    if not isinstance(options, list) or not any(
+            item in options for item in ("name=seccomp,profile=default", "name=seccomp,profile=builtin")):
+        return False
+    if any(value.get(field) is not True for field in ("MemoryLimit", "SwapLimit", "PidsLimit")):
+        return False
+    quotas = [value[key] for key in ("CpuCfsQuota", "CPUCfsQuota") if key in value]
+    return bool(quotas) and all(quota is True for quota in quotas)
+
+
 class SandboxRuntime:
     """Host facts and container checks that a GPU lease runtime builds on."""
 
@@ -144,9 +158,7 @@ class SandboxRuntime:
     def _info(self):
         value = json.loads(self.command(("info", "--format={{json .}}"), timeout=3))
         if not isinstance(value, dict): raise RuntimeRefused("invalid Docker info")
-        options = value.get("SecurityOptions")
-        if (not isinstance(options, list) or "name=seccomp,profile=default" not in options
-                or any(value.get(field) is not True for field in ("MemoryLimit", "SwapLimit", "CPUCfsQuota", "PidsLimit"))):
+        if not docker_isolation_available(value):
             raise RuntimeRefused("required Docker isolation unavailable")
         root = value.get("DockerRootDir")
         if not isinstance(root, str) or not root.startswith("/") or "\x00" in root:

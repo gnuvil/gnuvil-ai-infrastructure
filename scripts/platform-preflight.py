@@ -14,7 +14,7 @@ import sys
 
 import yaml
 
-from platform_sandbox import LEGACY_JOB_LABEL, LEGACY_WEB_LABEL, RuntimeRefused
+from platform_sandbox import LEGACY_JOB_LABEL, LEGACY_WEB_LABEL, RuntimeRefused, docker_isolation_available
 from platform_identity_lookup import read_api_token
 from platform_member_storage import MemberStorage
 from platform_state import validate_policy
@@ -65,9 +65,7 @@ def private_directory(path):
 def docker_baseline(image_downloads, containerd_root):
     cli = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
     value = json.loads(output(*cli, "info", "--format={{json .}}"))
-    if ("name=seccomp,profile=default" not in value.get("SecurityOptions", [])
-            or not all(value.get(key) is True for key in ("MemoryLimit", "SwapLimit", "CPUCfsQuota", "PidsLimit"))
-            or not output(*cli, "compose", "version").strip()):
+    if not docker_isolation_available(value) or not output(*cli, "compose", "version").strip():
         return False
     if not image_downloads:
         return True
@@ -108,10 +106,35 @@ def strong_token(name):
     return len(token) >= 32 and token.isascii() and all(33 <= ord(char) <= 126 for char in token)
 
 
+
+def persistent_root_layout(root, root_uuid, models_uuid):
+    """Explicit opt-in for a persistent root disk with a separate models mount."""
+    if (not root.is_absolute() or root.resolve() != root or not root_uuid or not models_uuid
+            or root_uuid == models_uuid or not all(re.fullmatch(r"[0-9a-fA-F-]{8,64}", x) for x in (root_uuid, models_uuid))):
+        return False
+    info = root.lstat()
+    model = (root / "models").lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+            or not stat.S_ISDIR(model.st_mode) or model.st_uid != 0 or model.st_mode & 0o002):
+        return False
+    expected = ((str(root), "/", root_uuid), (str(root / "models"), str(root / "models"), models_uuid))
+    for path, target, uuid in expected:
+        data = json.loads(output("/usr/bin/findmnt", "-J", "-o", "TARGET,UUID,FSTYPE", "--target", path))
+        entries = data.get("filesystems", [])
+        if len(entries) != 1 or entries[0] != {"target": target, "uuid": uuid, "fstype": "ext4"}:
+            return False
+    fstab = output("/usr/bin/findmnt", "--fstab", "--noheadings", "--output", "TARGET,SOURCE")
+    return all(any(len(parts := line.split()) == 2 and parts[0] == target
+                   and parts[1] in ("UUID=" + uuid, "/dev/disk/by-uuid/" + uuid)
+                   for line in fstab.splitlines()) for _, target, uuid in expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, default=Path("/srv/ai-data"))
     parser.add_argument("--containerd-root", type=Path)
+    parser.add_argument("--root-data-uuid", help="Explicitly accept a persistent root filesystem UUID for the data directory")
+    parser.add_argument("--models-uuid", help="Required separate models mount UUID when using --root-data-uuid")
     parser.add_argument("--feature", action="append", default=[],
                         choices=("gpu", "downloads", "storage", "gateway", "builtin-gateway", "discord", "discord-buttons"))
     args = parser.parse_args()
@@ -124,7 +147,9 @@ def main():
     checks.run("Docker, Compose, seccomp, resource limits and optional disk reserve",
                lambda: docker_baseline("downloads" in selected, args.containerd_root))
     checks.run("no running containers from the removed CPU-only features", no_removed_cpu_workloads)
-    checks.run("persistent data mount", lambda: args.data_root.is_absolute() and args.data_root.is_mount())
+    checks.run("persistent data mount", lambda: (
+        persistent_root_layout(args.data_root, args.root_data_uuid, args.models_uuid)
+        if args.root_data_uuid or args.models_uuid else args.data_root.is_absolute() and args.data_root.is_mount()))
     checks.run("root-only platform state directory", lambda: private_directory(args.data_root / "state/platform"))
     if selected.intersection({"gpu", "downloads", "discord-buttons"}):
         checks.run("private Authentik API token", lambda: strong_token("authentik-api-token"))

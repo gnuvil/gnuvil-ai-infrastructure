@@ -10,3 +10,10 @@
 !services/portal/static/**
 !scripts/
 !scripts/service_config.py
+
+!configs/
+!configs/platform-policy.yaml
+!scripts/identity.py
+!scripts/platform_state.py
+!scripts/platform_auth.py
+!scripts/platform_ui.py

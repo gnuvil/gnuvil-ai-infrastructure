@@ -7,6 +7,13 @@
     <div><dt>역할</dt><dd>{{ '운영진 (gnuvil-admins)' if role == 'admin' else '회원 (gnuvil-members)' }}</dd></div>
     <div><dt>사용자 UID</dt><dd class="break muted small">{{ viewer_uid }}</dd></div>
   </dl>
+  <label class="field">프로필 사진
+    <select id="avatar-preference" aria-describedby="avatar-preference-help">
+      <option value="gravatar">Gravatar (기본값)</option>
+      <option value="initials">이니셜</option>
+    </select>
+  </label>
+  <p id="avatar-preference-help" class="small muted">Gravatar는 이메일 해시로 사진을 조회합니다. 사진을 불러오지 못하면 이니셜이 표시됩니다. 선택은 이 브라우저에 저장됩니다.</p>
 </section>
 <section class="card card-body" aria-labelledby="discord-title">
   <div class="card-header"><div><h2 id="discord-title" class="card-title">{{ icon('link') }}Discord 계정</h2><p class="card-desc">연결하면 내 차례와 만료를 Discord로 알려 드립니다.</p></div>{% if discord.link %}{{ badge('연결됨', 'success', 'check') }}{% endif %}</div>
