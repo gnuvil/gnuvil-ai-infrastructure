@@ -12,6 +12,7 @@ import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from yarl import URL
+import chatlog
 from identity import extract_identity, read_identity_token
 
 ROUTER = "http://127.0.0.1:8082"
@@ -48,8 +49,9 @@ def worker_idle(metrics):
 
 
 class Lifecycle:
-    def __init__(self, session, router=ROUTER):
+    def __init__(self, session, router=ROUTER, chat_log=None):
         self.session = session
+        self.chat_log = chat_log
         self.router = router
         self.active = 0
         self.drained = False
@@ -139,31 +141,52 @@ class Lifecycle:
         if request.method == "GET" and request.path == "/models/sse":
             return await self.relay(request, passive=True)
         self.active += 1
-        marker = None
-        if request.method == "POST" and request.path in INFERENCE_PATHS:
+        marker = exchange = None
+        recorded = self.chat_log is not None and request.method == "POST" and request.path in chatlog.PATHS
+        if request.method == "POST" and (request.path in INFERENCE_PATHS or recorded):
             actor = extract_identity(request.headers, IDENTITY_TOKEN,
                                      os.environ.get("LLAMACPP_IDENTITY_ENCODING", "raw"))
-            marker = object()
-            self.requests[marker] = (actor, int(time.time()))
+            if request.path in INFERENCE_PATHS:
+                marker = object()
+                self.requests[marker] = (actor, int(time.time()))
+            if recorded:
+                exchange = chatlog.Exchange(request, actor)
         try:
-            return await self.relay(request)
+            return await self.relay(request, exchange=exchange)
         finally:
-            if marker is not None:
-                self.requests.pop(marker, None)
-            self.active -= 1
+            try:
+                # Saved before the request stops counting, so a service switch waits for it.
+                if exchange is not None:
+                    await self.chat_log.finish(exchange)
+            finally:
+                if marker is not None:
+                    self.requests.pop(marker, None)
+                self.active -= 1
 
-    async def relay(self, request, *, passive=False):
+    async def relay(self, request, *, passive=False, exchange=None):
         target = URL(self.router + request.rel_url.raw_path_qs, encoded=True)
+        headers = forwarded_headers(request.headers)
+        data = request.content.iter_chunked(65536) if request.can_read_body else None
+        if exchange is not None:
+            # The saved copy has to be readable, so ask for an uncompressed reply.
+            headers = [(key, value) for key, value in headers if key.lower() != "accept-encoding"]
+            if data is not None:
+                data = exchange.copy_request(data)
         try:
             upstream = await self.session.request(
-                request.method, target, headers=forwarded_headers(request.headers),
-                data=request.content.iter_chunked(65536) if request.can_read_body else None,
-                allow_redirects=False,
+                request.method, target, headers=headers, data=data, allow_redirects=False,
             )
         except (ClientError, TimeoutError):
+            if exchange is not None:
+                exchange.status = 502
             return web.json_response({"error": {"message": "llama.cpp is unavailable"}}, status=502)
         async with upstream:
-            response = web.StreamResponse(status=upstream.status, headers=forwarded_headers(upstream.headers))
+            reply_headers = forwarded_headers(upstream.headers)
+            if exchange is not None:
+                exchange.status = upstream.status
+                exchange.content_type = upstream.headers.get("Content-Type", "")
+                reply_headers.append((chatlog.HEADER, "on"))
+            response = web.StreamResponse(status=upstream.status, headers=reply_headers)
             connected = True
             try:
                 await response.prepare(request)
@@ -185,12 +208,16 @@ class Lifecycle:
                     chunk = await upstream.content.readany()
                 if not chunk:
                     break
+                if exchange is not None:
+                    exchange.feed_reply(chunk)
                 if connected:
                     try:
                         await response.write(chunk)
                     except ConnectionError:
                         # Keep reading model output, but not passive subscriptions.
                         connected = False
+            if exchange is not None:
+                exchange.complete, exchange.client_left = True, not connected
             if connected:
                 with suppress(ConnectionError):
                     await response.write_eof()
@@ -199,6 +226,7 @@ class Lifecycle:
 
 async def main(args):
     os.umask(0o077)
+    chat_log = chatlog.ChatLog.from_env()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -209,9 +237,10 @@ async def main(args):
     child_exit = asyncio.create_task(child.wait())
     stop_request = asyncio.create_task(stop.wait())
     timeout = ClientTimeout(total=None, sock_connect=3, sock_read=None)
+    cleanup = asyncio.create_task(chat_log.purge_forever()) if chat_log else None
     try:
         async with ClientSession(timeout=timeout, auto_decompress=False, skip_auto_headers={"Accept-Encoding"}) as session:
-            lifecycle = Lifecycle(session)
+            lifecycle = Lifecycle(session, chat_log=chat_log)
             public = web.Application()
             public.router.add_route("*", "/{path:.*}", lifecycle.forward)
             control = web.Application(client_max_size=1024)
@@ -241,6 +270,8 @@ async def main(args):
                     SOCKET.unlink()
     finally:
         stop_request.cancel()
+        if cleanup:
+            cleanup.cancel()
         if child.returncode is None:
             with suppress(ProcessLookupError):
                 child.terminate()
