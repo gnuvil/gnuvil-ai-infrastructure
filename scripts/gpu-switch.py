@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -16,7 +17,8 @@ import time
 import yaml
 
 from service_config import load_yaml, service_spec
-from service_runtime import ControlRefused, container_state, drain_services
+from service_runtime import (ControlRefused, TakedownRefused, container_state, drain_services,
+                             hold_drain_services, lifecycle_probes)
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
@@ -24,6 +26,8 @@ COMPOSE = (*DOCKER, "compose", "--file", str(ROOT / "compose.yaml"))
 LOCK_PATH = Path("/run/gnuvil-ai-gpu.lock")
 PLATFORM_STATE = Path(os.environ.get("PLATFORM_STATE_PATH", "/srv/ai-data/state/platform/platform.sqlite3"))
 GPU_FIELDS = "--query-gpu=name,compute_cap,driver_version,memory.used,memory.total"
+GPU_ACTIVE = ("starting", "ready", "draining", "stopping", "blocked", "recovery_required")
+FORCE_GRACE_SECONDS = 30
 
 
 def run(command, *, capture=True, timeout=30):
@@ -183,6 +187,123 @@ def stop_managed_services(project, policy, confirm_stop=False, *, safe=False):
     )
 
 
+def lease_container_ids(lease_id):
+    ids = run((*DOCKER, "ps", "--quiet", "--no-trunc", "--filter", f"label=org.gnuvil.gpu.lease={int(lease_id)}")).split()
+    if len(ids) > 16 or any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in ids):
+        raise RuntimeError("GPU 작업 컨테이너 상태를 확인할 수 없습니다.")
+    return ids
+
+
+def halt_containers(list_ids, signal_for, policy, *, force):
+    """Ask for a graceful stop; send SIGKILL only when an administrator chose force."""
+    for container in list_ids():
+        try:
+            run((*DOCKER, "kill", f"--signal={signal_for(container)}", container))
+        except subprocess.CalledProcessError:
+            pass  # It may already be exiting; the wait below decides.
+    grace = min(policy["stop_timeout_seconds"], FORCE_GRACE_SECONDS) if force else policy["stop_timeout_seconds"]
+    try:
+        wait_until(lambda: not list_ids(), grace, "graceful stop timed out")
+    except RuntimeError:
+        if not force:
+            raise TakedownRefused("정상 종료가 제한 시간 안에 끝나지 않았습니다. 강제 종료를 선택해 다시 실행하세요.") from None
+        for container in list_ids():
+            try:
+                run((*DOCKER, "kill", "--signal=SIGKILL", container))
+            except subprocess.CalledProcessError:
+                pass
+        wait_until(lambda: not list_ids(), FORCE_GRACE_SECONDS,
+                   "강제 종료 후에도 컨테이너가 남아 있습니다. Docker 상태를 확인하세요.")
+
+
+def _idle_now(policy):
+    try:
+        return gpu_idle(policy["idle_memory_mib"]) and not active_lease_containers()
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+        return False  # A failed reading is retried until the timeout, never taken as idle.
+
+
+def takedown_workload(policy, *, lease_id, force, project=None, config=None, service=None):
+    """Bring one lease's workload down and wait for an idle GPU. The caller holds the GPU lock.
+
+    Without force, admission is closed first and running work is never cut off: a busy or
+    unverifiable service refuses with a message. With force, SIGKILL follows a short grace.
+    """
+    if service is not None:
+        spec = service_spec(service, policy["services"][service])
+        def list_ids():
+            return active_containers(project, spec["targets"])
+        if list_ids() and not force:
+            if spec["mode"] == "job":
+                raise TakedownRefused("일회성 작업이 아직 실행 중입니다. 끝날 때까지 기다리거나 강제 종료를 선택하세요.")
+            try:
+                idle = all(hold_drain_services([adapter]) for adapter in lifecycle_probes(spec))
+            except ControlRefused as error:
+                raise TakedownRefused("서비스의 작업 상태를 확인할 수 없습니다. 강제 종료를 선택하면 바로 내립니다.") from error
+            if not idle:
+                raise TakedownRefused("진행 중인 작업이 있습니다. 새 작업은 막아 두었으니 끝난 뒤 다시 실행하거나 강제 종료를 선택하세요.")
+        signals = {}
+        for target in spec["targets"]:
+            signal = ((config or {}).get("services", {}).get(target) or {}).get("stop_signal", "SIGTERM")
+            for container in container_ids(project, target, running=True):
+                signals[container] = signal if signal in {"SIGTERM", "SIGINT"} else "SIGTERM"
+        halt_containers(list_ids, lambda container: signals.get(container, "SIGTERM"), policy, force=force)
+    halt_containers(lambda: lease_container_ids(lease_id), lambda container: "SIGTERM", policy, force=force)
+    try:
+        wait_until(lambda: _idle_now(policy), policy["idle_timeout_seconds"], "GPU idle not reached")
+    except RuntimeError:
+        raise TakedownRefused("서비스는 내렸지만 GPU가 비지 않았습니다. nvidia-smi로 남은 프로세스를 확인하세요.") from None
+
+
+@contextmanager
+def gpu_lock_waiting(seconds):
+    """The scheduler holds the lock only briefly; an operator command waits for it."""
+    with LOCK_PATH.open("a") as lock:
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ControlRefused("GPU 잠금을 얻지 못했습니다. 잠시 후 다시 실행하세요.") from None
+                time.sleep(0.5)
+        yield
+
+
+def takedown_lease(project, policy, config, lease_id, *, force, actor):
+    """Server-console fallback that works even when the controller or the portal does not."""
+    with gpu_lock_waiting(60):
+        with closing(sqlite3.connect(PLATFORM_STATE, timeout=10)) as db:
+            db.row_factory = sqlite3.Row
+            lease = db.execute("""SELECT l.status, b.service FROM leases l
+                LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
+        if not lease or lease["status"] not in GPU_ACTIVE:
+            raise RuntimeError(f"사용권 #{lease_id}은 진행 중인 사용권이 아닙니다.")
+        if lease["service"] and lease["service"] not in policy["services"]:
+            raise RuntimeError(f"사용권 #{lease_id}의 서비스를 GPU 정책에서 찾을 수 없습니다.")
+        takedown_workload(policy, lease_id=lease_id, force=force, project=project, config=config, service=lease["service"])
+        ended = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with closing(sqlite3.connect(PLATFORM_STATE, timeout=10, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute(f"""UPDATE leases SET status='failed', reason='admin_takedown', ended_at=?
+                    WHERE id=? AND status IN ({','.join('?' * len(GPU_ACTIVE))})""", (ended, lease_id, *GPU_ACTIVE))
+                db.execute("""UPDATE builtin_gpu_leases SET work_status='failed', checked_at=?, recovered_by=?, recovered_at=?
+                    WHERE lease_id=?""", (ended, actor, ended, lease_id))
+                db.execute("UPDATE gpu_lease_workloads SET work_status='failed', checked_at=? WHERE lease_id=?", (ended, lease_id))
+                try:
+                    db.execute("""INSERT INTO gpu_admin_takedowns(lease_id, actor_uid, force, requested_at, started_at, finished_at, result, message)
+                        VALUES (?, ?, ?, ?, ?, ?, 'done', '서버 콘솔에서 서비스를 내리고 사용권을 끝냈습니다.')""",
+                                  (lease_id, actor, int(force), ended, ended, ended))
+                except sqlite3.OperationalError:
+                    pass  # A database the controller has not migrated yet keeps the lease update.
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+
+
 def check_images(config, spec):
     for target in spec["targets"]:
         try:
@@ -319,14 +440,20 @@ def run_job(project, service, policy):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("build", "switch", "off", "status"))
+    parser.add_argument("action", choices=("build", "switch", "off", "status", "takedown"))
     parser.add_argument("service", nargs="?")
     parser.add_argument("--confirm-stop", action="store_true")
+    parser.add_argument("--lease", type=int, help="takedown: the GPU lease to end")
+    parser.add_argument("--force", action="store_true", help="takedown: also stop running work (SIGKILL after a short grace)")
     args = parser.parse_args()
     if (args.action in {"switch", "build"}) != bool(args.service):
         parser.error("build and switch require exactly one GPU service")
     if args.confirm_stop and args.action not in {"switch", "off"}:
         parser.error("--confirm-stop is for switch and off")
+    if (args.action == "takedown") != (args.lease is not None) or (args.force and args.action != "takedown"):
+        parser.error("takedown needs --lease N (and optionally --force); the other actions take neither")
+    if args.lease is not None and args.lease < 1:
+        parser.error("--lease must be a positive lease number")
     if os.geteuid() != 0:
         raise RuntimeError("Run this command on the AI VM with sudo")
 
@@ -344,6 +471,14 @@ def main():
         return
     if args.action == "build":
         run((*COMPOSE, "build", args.service), capture=False, timeout=None)
+        return
+    if args.action == "takedown":
+        actor = "cli:" + (os.environ.get("SUDO_USER") or "root")
+        try:
+            takedown_lease(project, policy, config, args.lease, force=args.force, actor=actor)
+        except TakedownRefused as error:
+            raise RuntimeError(str(error)) from None
+        print(f"Lease #{args.lease} was taken down: its workload is stopped, the GPU is idle and the queue can continue.")
         return
 
     transition(project, args.service, policy, config, confirm_stop=args.confirm_stop,

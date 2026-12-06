@@ -440,7 +440,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(26):
+            if version not in range(27):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -751,6 +751,19 @@ class Store:
                     if column not in columns:
                         db.execute(f"ALTER TABLE leases ADD COLUMN {column} {definition}")
                 db.execute("PRAGMA user_version=25")
+                version = 25
+            if version == 25:
+                # An administrator's request to take a lease's workload down; the GPU worker runs it.
+                db.execute("""CREATE TABLE IF NOT EXISTS gpu_admin_takedowns (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    lease_id INTEGER NOT NULL REFERENCES leases(id),
+                    actor_uid TEXT NOT NULL, force INTEGER NOT NULL CHECK(force IN (0, 1)),
+                    requested_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+                    result TEXT CHECK(result IN ('done', 'refused', 'failed')), message TEXT
+                )""")
+                db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_pending_takedown
+                    ON gpu_admin_takedowns(lease_id) WHERE finished_at IS NULL""")
+                db.execute("PRAGMA user_version=26")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)

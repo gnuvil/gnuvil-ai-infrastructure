@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import ipaddress
 
-from platform_sandbox import RuntimeRefused
+from platform_sandbox import RuntimeRefused, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
 from service_config import service_spec
@@ -25,9 +25,12 @@ class BuiltinRuntime(GpuDockerRuntime):
         if target not in ("comfyui", "studio", "llamacpp"):
             raise PermissionError("내장 GPU 서비스를 확인할 수 없습니다.")
         group = "comfyui" if target == "studio" else target
+        # A lease the scheduler could not re-check stays usable by its owner while
+        # the exact workload it started is still the one running (checked below).
         with closing(self.store.connect()) as db:
             binding = db.execute("""SELECT b.* FROM builtin_gpu_leases b JOIN leases l ON l.id=b.lease_id
-                WHERE b.service=? AND l.owner_uid=? AND l.status='ready' AND l.expires_at>? AND b.workload IS NOT NULL""",
+                WHERE b.service=? AND l.owner_uid=? AND l.status IN ('ready','recovery_required') AND l.expires_at>?
+                AND b.workload IS NOT NULL""",
                 (group, principal.uid, timestamp(utcnow()))).fetchone()
         if binding is None:
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
@@ -36,7 +39,7 @@ class BuiltinRuntime(GpuDockerRuntime):
             raise PermissionError("사용권과 실행 중인 서비스가 일치하지 않습니다.")
         # A return or expiry may have occurred while inspecting the containers.
         with closing(self.store.connect()) as db:
-            ready = db.execute("SELECT 1 FROM leases WHERE id=? AND status='ready' AND expires_at>?",
+            ready = db.execute("SELECT 1 FROM leases WHERE id=? AND status IN ('ready','recovery_required') AND expires_at>?",
                                (binding["lease_id"], timestamp(utcnow()))).fetchone()
         if not ready:
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
@@ -81,9 +84,9 @@ class BuiltinRuntime(GpuDockerRuntime):
     def _owned_builtin(self, row):
         proof = json.loads(row["workload"])
         if self._proof(row["service"], running=False) != proof:
-            raise RuntimeRefused("built-in workload changed")
+            raise WorkloadChanged("built-in workload changed")
         if not self._running_gpu_containers() <= {values[0] for values in proof["targets"].values()}:
-            raise RuntimeRefused("another GPU workload appeared")
+            raise WorkloadChanged("another GPU workload appeared")
         return proof
 
     def preflight(self, lease):
@@ -203,6 +206,15 @@ class BuiltinRuntime(GpuDockerRuntime):
         self.gpu.stop_targets(self.project, [spec], self.gpu_policy, self.compose, expected=expected)
         self.gpu.wait_until(self.gpu_idle, self.gpu_policy["idle_timeout_seconds"], "GPU return not verified")
         return True
+
+    def takedown(self, service_id, lease_id, *, force):
+        """Administrator takedown: close admission, stop the group, wait for an idle GPU."""
+        row = self._binding(lease_id)
+        if row is None:
+            return super().takedown(service_id, lease_id, force=force)
+        self._spec(row["service"])  # Only a configured built-in group is ever signalled.
+        self.gpu.takedown_workload(self.gpu_policy, lease_id=lease_id, force=force, project=self.project,
+                                   config=self.compose, service=row["service"])
 
     def recover_builtin(self, principal, lease_id):
         binding = self._binding(lease_id)

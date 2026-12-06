@@ -19,7 +19,7 @@ from member_gpu_lifecycle import LIFECYCLE_PORT
 from platform_compose import sandbox_compose
 from platform_image import assess_image
 from platform_member_storage import MemberStorage
-from platform_sandbox import CONTAINER_ID, RuntimeRefused, SandboxRuntime, private_network
+from platform_sandbox import CONTAINER_ID, RuntimeRefused, SandboxRuntime, WorkloadChanged, private_network
 from platform_state import role, timestamp, utcnow, validate_spec
 from service_runtime import hold_drain_services, probe
 
@@ -219,7 +219,7 @@ class GpuDockerRuntime(SandboxRuntime):
                 or labels.get('com.docker.compose.project') != 'gnuvil-gpu-lease-' + str(lease_id)
                 or obj.get('Image') != row['image_id'] or state.get('StartedAt') != row['started_at']
                 or state.get('Status') not in {'running', 'exited'}):
-            raise RuntimeRefused('lease workload changed')
+            raise WorkloadChanged('lease workload changed')
         return obj
 
     def lease_workload_matches(self, service_id, lease_id):
@@ -256,7 +256,7 @@ class GpuDockerRuntime(SandboxRuntime):
             with closing(self.store.connect()) as db:
                 return db.execute("""SELECT l.id FROM leases l JOIN gpu_lease_bindings b ON b.lease_id=l.id
                     JOIN services s ON s.id=l.service_id AND s.spec=b.spec
-                    WHERE l.service_id=? AND l.status='ready' AND l.owner_uid=? AND l.expires_at>?
+                    WHERE l.service_id=? AND l.status IN ('ready','recovery_required') AND l.owner_uid=? AND l.expires_at>?
                     AND s.status='approved' AND s.deleted_at IS NULL""",
                     (service_id, principal.uid, timestamp(utcnow()))).fetchone()
         row = active()
@@ -273,6 +273,10 @@ class GpuDockerRuntime(SandboxRuntime):
         if not current or current["id"] != row["id"]:
             raise PermissionError("현재 GPU 사용권이 변경되었습니다.")
         return f"{address}:{spec['port']}"
+
+    def takedown(self, service_id, lease_id, *, force):
+        """Administrator takedown of a member workload, found by its lease label."""
+        self.gpu.takedown_workload(self.gpu_policy, lease_id=lease_id, force=force)
 
     def work_result(self, service_id, lease_id):
         obj = self._owned(service_id, lease_id)

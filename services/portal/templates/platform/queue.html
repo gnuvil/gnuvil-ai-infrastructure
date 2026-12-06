@@ -56,6 +56,24 @@
         </div>
       </details>
       {% endif %}
+      {% if role == 'admin' and gpu_queue.recovery_available %}
+      {% set takedown = lease.takedown %}
+      {% set takedown_pending = takedown and not takedown.finished_at %}
+      {% if takedown_pending %}{% call alert('info') %}서비스를 내리는 중입니다{% if takedown.force %}(진행 중인 작업도 강제 종료){% endif %}. 끝나면 사용권이 종료되고 대기열이 이어집니다.{% endcall %}
+      {% elif takedown and takedown.result != 'done' %}{% call alert('warning') %}서비스 내리기가 멈췄습니다: {{ takedown.message }}{% endcall %}{% endif %}
+      <details class="disclosure" id="admin-takedown" data-key="admin-takedown"{% if lease.status in ['blocked', 'recovery_required'] %} open{% endif %}><summary>운영진: 서비스 내리고 사용권 끝내기</summary>
+        <div class="disclosure-body stack-sm">
+          <p class="small">새 작업을 막고 서비스를 정상 종료한 뒤, GPU가 비었는지 확인하고 사용권을 끝냅니다. 그다음 대기열이 이어집니다. 사용권 상태와 관계없이 쓸 수 있습니다.</p>
+          <form action="/platform/gpu-takedown" method="post" class="stack-sm">
+            <input type="hidden" name="lease_id" value="{{ lease.id }}">
+            <label class="check"><input type="checkbox" class="checkbox" name="force" value="yes"> 진행 중인 작업이 있어도 강제로 종료합니다. 저장되지 않은 결과는 사라집니다.</label>
+            <label class="check"><input type="checkbox" class="checkbox" name="confirm" value="yes" required> 이 사용권을 끝내고 서비스를 내립니다.</label>
+            <div><button type="submit" class="btn btn-danger" id="lease-takedown"{% if takedown_pending %} disabled{% endif %}>{{ icon('wrench') }}서비스 내리기</button></div>
+          </form>
+          <p class="hint">웹이 응답하지 않을 때는 AI 서버에서 <code>sudo make gpu-takedown LEASE={{ lease.id }}</code>(강제 종료는 <code>FORCE=1</code> 추가)를 실행하세요.</p>
+        </div>
+      </details>
+      {% endif %}
     {% else %}
       {{ empty('gpu', '현재 활성 사용권이 없습니다.', '대기 중인 요청이 있으면 차례대로 자동으로 시작합니다.') }}
     {% endif %}

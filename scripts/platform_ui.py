@@ -479,6 +479,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     @app.post("/platform/gpu-release", response_class=HTMLResponse)
     @app.post("/platform/gpu-recover", response_class=HTMLResponse)
     @app.post("/platform/gpu-recover-absent", response_class=HTMLResponse)
+    @app.post("/platform/gpu-takedown", response_class=HTMLResponse)
     async def platform_gpu_action(request: Request):
         try:
             identity(request)
@@ -513,6 +514,11 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")
                 data = {"lease_id": int(fields["lease_id"]), "confirmed": True}
+            elif (action == "gpu-takedown" and set(fields) in ({"lease_id", "confirm"}, {"lease_id", "confirm", "force"})
+                  and fields["confirm"] == "yes" and fields.get("force", "yes") == "yes"):
+                if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
+                    raise ValueError("사용권 번호를 확인하세요.")
+                data = {"lease_id": int(fields["lease_id"]), "force": "force" in fields}
             elif action in {"gpu-cancel", "gpu-extend", "gpu-release", "gpu-recover"}:
                 required = {"lease_id", "expected_extensions"} if action == "gpu-extend" else {"lease_id"}
                 if set(fields) != required:
@@ -541,7 +547,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         messages = {"gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
                     "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
                     "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다.",
-                    "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다."}
+                    "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다.",
+                    "gpu-takedown": "서비스 내리기를 요청했습니다. 진행 상황과 결과는 현재 사용권에 표시됩니다."}
         message = "시간 지정 예약을 등록했습니다." if action == "gpu-request" and data.get("scheduled_at") else messages[action]
         return await page(request, section="queue", message=message)
 
