@@ -419,6 +419,25 @@ class PortalTakedownTests(unittest.TestCase):
             self.assertEqual(tuple(db.execute("SELECT lease_id, actor_uid, force FROM gpu_admin_takedowns").fetchone()),
                              (self.lease, "admin", 1))
 
+    def test_llamacpp_restart_route_uses_controller_admin_authorization(self):
+        self.dispatcher.gpu_runtime.builtins = {"llamacpp": "llama.cpp"}
+        self.dispatcher.gpu_runtime.restart_llamacpp = Mock()
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='ready', expires_at=? WHERE id=?",
+                       (timestamp(utcnow() + timedelta(minutes=30)), self.lease))
+            db.execute("UPDATE builtin_gpu_leases SET service='llamacpp', name='llama.cpp', workload='{}' WHERE lease_id=?",
+                       (self.lease,))
+        self.assertNotIn("/platform/gpu-restart", self.client.get("/platform/queue", headers=self.member).text)
+        self.assertIn("/platform/gpu-restart", self.client.get("/platform/queue", headers=self.admin).text)
+        csrf = {"Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        values = {"lease_id": str(self.lease)}
+        denied = self.client.post("/platform/gpu-restart", headers={**self.member, **csrf}, data=values)
+        accepted = self.client.post("/platform/gpu-restart", headers={**self.admin, **csrf}, data=values)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(accepted.status_code, 200)
+        self.assertIn("llama.cpp 재시작 대기 중", accepted.text)
+        self.dispatcher.gpu_runtime.restart_llamacpp.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

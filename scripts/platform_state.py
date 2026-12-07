@@ -440,7 +440,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(27):
+            if version not in range(28):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -764,6 +764,13 @@ class Store:
                 db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_pending_takedown
                     ON gpu_admin_takedowns(lease_id) WHERE finished_at IS NULL""")
                 db.execute("PRAGMA user_version=26")
+                version = 26
+            if version == 26:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(gpu_admin_takedowns)")}
+                if "operation" not in columns:
+                    db.execute("""ALTER TABLE gpu_admin_takedowns ADD COLUMN operation
+                        TEXT NOT NULL DEFAULT 'takedown' CHECK(operation IN ('takedown', 'restart'))""")
+                db.execute("PRAGMA user_version=27")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)

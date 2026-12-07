@@ -173,6 +173,9 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-recover-absent" and set(data) == {"lease_id", "confirmed"} and data["confirmed"] is True:
         GpuQueue(store).recover_absent(principal, data["lease_id"], gpu_runtime)
         return {"ok": True}
+    if action == "platform-gpu-restart" and set(data) == {"lease_id"}:
+        GpuQueue(store, available=gpu_enabled).request_restart(principal, data["lease_id"], gpu_runtime)
+        return {"ok": True}
     if action == "platform-gpu-takedown" and set(data) == {"lease_id", "force"}:
         GpuQueue(store, available=gpu_enabled).request_takedown(principal, data["lease_id"], data["force"])
         return {"ok": True}

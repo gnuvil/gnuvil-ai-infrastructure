@@ -1,6 +1,6 @@
 """Lease adapter for trusted Compose services and their companion containers."""
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import ipaddress
 import time
@@ -9,7 +9,8 @@ from platform_sandbox import RuntimeRefused, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
 from service_config import service_spec
-from service_runtime import ControlRefused, hold_drain_services, http_ready, lifecycle_probes, probe
+from service_runtime import (ControlRefused, TakedownRefused, drain_services, hold_drain_services,
+                             http_ready, lifecycle_probes, probe)
 
 NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "gpu-smoke": "GPU 진단 (gpu-smoke)"}
 # A web page fires many requests at once. Re-inspecting the containers for each one
@@ -36,7 +37,8 @@ class BuiltinRuntime(GpuDockerRuntime):
         with closing(self.store.connect()) as db:
             binding = db.execute("""SELECT b.* FROM builtin_gpu_leases b JOIN leases l ON l.id=b.lease_id
                 WHERE b.service=? AND l.owner_uid=? AND l.status IN ('ready','recovery_required') AND l.expires_at>?
-                AND b.workload IS NOT NULL""",
+                AND b.workload IS NOT NULL AND NOT EXISTS (SELECT 1 FROM gpu_admin_takedowns r
+                    WHERE r.lease_id=l.id AND r.operation='restart' AND r.started_at IS NOT NULL AND r.finished_at IS NULL)""",
                 (group, principal.uid, timestamp(utcnow()))).fetchone()
         if binding is None:
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
@@ -52,8 +54,11 @@ class BuiltinRuntime(GpuDockerRuntime):
             self._verified[key] = clock + PROOF_REUSE_SECONDS
         # A return or expiry may have occurred while inspecting the containers.
         with closing(self.store.connect()) as db:
-            ready = db.execute("SELECT 1 FROM leases WHERE id=? AND status IN ('ready','recovery_required') AND expires_at>?",
-                               (binding["lease_id"], timestamp(utcnow()))).fetchone()
+            ready = db.execute("""SELECT 1 FROM leases l JOIN builtin_gpu_leases b ON b.lease_id=l.id
+                WHERE l.id=? AND l.status IN ('ready','recovery_required') AND l.expires_at>? AND b.workload=?
+                AND NOT EXISTS (SELECT 1 FROM gpu_admin_takedowns r WHERE r.lease_id=l.id AND r.operation='restart'
+                    AND r.started_at IS NOT NULL AND r.finished_at IS NULL)""",
+                (binding["lease_id"], timestamp(utcnow()), binding["workload"])).fetchone()
         if not ready:
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
 
@@ -129,6 +134,82 @@ class BuiltinRuntime(GpuDockerRuntime):
         if row is None:
             return super().lease_workload_matches(service_id, lease_id)
         self._owned_builtin(row)
+        return True
+
+    def reconcile_restart(self, lease_id):
+        """Under the GPU lock, rebind only the same live llama.cpp container."""
+        row = self._binding(lease_id)
+        if row is None or row["service"] != "llamacpp" or not row["workload"]:
+            return False
+        previous = json.loads(row["workload"])
+        observed = self._proof("llamacpp", local_only=True)
+        if observed["targets"].keys() != {"llamacpp"} or previous["targets"].keys() != {"llamacpp"}:
+            return False
+        container_id, image, started = observed["targets"]["llamacpp"]
+        old_id, old_image, old_started = previous["targets"]["llamacpp"]
+        if (observed["gpu"] != previous["gpu"]
+                or (container_id, image) != (old_id, old_image)
+                or datetime.fromisoformat(started) < datetime.fromisoformat(old_started)
+                or self._running_gpu_containers() != {container_id}):
+            return False
+        spec = self._spec("llamacpp")
+        try:
+            activity = probe(spec)
+            if not activity["ready"] or activity["drained"] or not http_ready(spec):
+                return False
+        except (OSError, ValueError, ControlRefused):
+            return False
+        if self._proof("llamacpp", local_only=True) != observed or self._running_gpu_containers() != {container_id}:
+            return False
+        with self.store.transaction() as db:
+            changed = db.execute("""UPDATE builtin_gpu_leases SET workload=?, work_status=?, checked_at=?, exit_code=NULL
+                WHERE lease_id=? AND workload=?""",
+                (json.dumps(observed, sort_keys=True), "busy" if activity["busy"] else "idle",
+                 timestamp(utcnow()), lease_id, row["workload"])).rowcount
+        return changed == 1
+
+    def recent_llamacpp_exit(self, lease_id, now):
+        """Keep the lease through the short stopped phase of a Docker restart."""
+        row = self._binding(lease_id)
+        if row is None or row["service"] != "llamacpp":
+            return False
+        container_id = self._owned_builtin(row)["targets"]["llamacpp"][0]
+        state = self._inspect(container_id)["State"]
+        if state["Status"] != "exited":
+            return True  # It started again after the exit check.
+        finished = datetime.fromisoformat(state["FinishedAt"])
+        return now < finished + timedelta(seconds=self.gpu_policy.get("ready_timeout_seconds", 120))
+
+    def restart_llamacpp(self, lease_id, deadline, may_start):
+        row = self._binding(lease_id)
+        if row is None or row["service"] != "llamacpp":
+            raise TakedownRefused("llama.cpp 사용권을 확인할 수 없습니다.")
+        ready_seconds = self.gpu_policy.get("ready_timeout_seconds", 120)
+        if not may_start(ready_seconds):
+            raise TakedownRefused("사용권이 반환 중이거나 종료가 가까워 재시작할 수 없습니다.")
+        spec = self._spec("llamacpp")
+        proof = self._owned_builtin(row)
+        container_id = proof["targets"]["llamacpp"][0]
+        if proof["targets"].keys() != {"llamacpp"} or self._proof("llamacpp", local_only=True) != proof:
+            raise TakedownRefused("실행 중인 llama.cpp 컨테이너가 사용권과 일치하지 않습니다.")
+        state = probe(spec)
+        if not state["ready"] or state["busy"] or state["drained"]:
+            raise TakedownRefused("진행 중인 요청이 있거나 새 요청이 차단되어 재시작하지 않았습니다.")
+        try:
+            drain_services([spec])
+        except ControlRefused as error:
+            raise TakedownRefused(str(error)) from error
+        self._owned_builtin(row)
+        remaining = (deadline - utcnow()).total_seconds() - ready_seconds
+        stop_policy = {**self.gpu_policy, "stop_timeout_seconds": min(self.gpu_policy["stop_timeout_seconds"], max(0, remaining))}
+        self.gpu.stop_targets(self.project, [spec], stop_policy, self.compose, expected={"llamacpp": container_id})
+        self.gpu.wait_until(self.gpu_idle, self.gpu_policy["idle_timeout_seconds"], "GPU return not verified")
+        if self._proof("llamacpp", running=False) != proof:
+            raise WorkloadChanged("llama.cpp container changed during restart")
+        if not may_start(ready_seconds):
+            return False  # The same container is stopped and the GPU is idle.
+        self.gpu.run((*self.gpu.DOCKER, "start", "--", container_id))
+        self.gpu.wait_until(lambda: self.reconcile_restart(lease_id), ready_seconds, "llama.cpp readiness not verified")
         return True
 
     def _record(self, lease_id, status, code=None):
