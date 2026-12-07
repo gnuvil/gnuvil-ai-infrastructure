@@ -14,6 +14,7 @@
   {% if service.id == "comfyui" %}<img src="/static/comfyui-logo.svg" alt="" width="28" height="28">
   {% elif service.id == "studio" %}<img src="/static/studio-favicon.svg" alt="" width="28" height="28">
   {% elif service.id == "llamacpp" %}<img src="/static/llamacpp-logo.svg" alt="" width="28" height="28">
+  {% elif service.id == "bitda" %}<img src="/static/bitda-logo.svg" alt="" width="28" height="28">
   {% else %}{{ icon(service.icon) }}{% endif %}
 {% endmacro %}
 <div id="dashboard" data-csrf="{{ csrf }}" hx-get="/status{% if view is defined and view != 'all' %}?view={{ view }}{% if focus_service %}&amp;service_id={{ focus_service }}{% endif %}{% endif %}" hx-trigger="every 3s" hx-swap="outerHTML" hx-sync="this:abort" hx-request='{"timeout":12000}'>

@@ -6,3 +6,4 @@ include:
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/comfyui/compose.yaml
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/llamacpp/compose.yaml
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/studio/compose.yaml
+  - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/bitda/compose.yaml

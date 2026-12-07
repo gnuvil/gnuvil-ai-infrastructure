@@ -4,6 +4,7 @@ map $host $builtin_service {
     comfyui.gnuvil.org comfyui;
     ai-studio.gnuvil.org studio;
     llamacpp.gnuvil.org llamacpp;
+    bitda.gnuvil.org bitda;
 }
 
 map $host $builtin_upstream {
@@ -11,10 +12,11 @@ map $host $builtin_upstream {
     comfyui.gnuvil.org 127.0.0.1:8188;
     ai-studio.gnuvil.org 127.0.0.1:8190;
     llamacpp.gnuvil.org 127.0.0.1:8081;
+    bitda.gnuvil.org 127.0.0.1:8195;
 }
 
-# Needs root-owned entries mapping the three service hostnames to their
-# corresponding backend X-Identity-Token values.
+# Needs root-owned entries mapping each service hostname above to its
+# backend X-Identity-Token value (ai-studio and bitda each have their own).
 map $host $builtin_identity_token {
     default "";
     include /etc/gnuvil-ai/builtin-gpu-identity-map.conf;
@@ -22,7 +24,7 @@ map $host $builtin_identity_token {
 
 server {
     listen 127.0.0.1:8092;
-    server_name comfyui.gnuvil.org ai-studio.gnuvil.org llamacpp.gnuvil.org;
+    server_name comfyui.gnuvil.org ai-studio.gnuvil.org llamacpp.gnuvil.org bitda.gnuvil.org;
     allow 127.0.0.1; # Replace with the NPM host address for remote NPM.
     deny all;
     client_max_body_size 32m;

@@ -12,7 +12,8 @@ from service_config import service_spec
 from service_runtime import (ControlRefused, TakedownRefused, drain_services, hold_drain_services,
                              http_ready, lifecycle_probes, probe)
 
-NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "gpu-smoke": "GPU 진단 (gpu-smoke)"}
+NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "bitda": "빚다 (2D → 3D)",
+         "gpu-smoke": "GPU 진단 (gpu-smoke)"}
 # A web page fires many requests at once. Re-inspecting the containers for each one
 # exceeded the portal's 4 s budget while a model loaded, so a confirmed container
 # match is reused briefly; the lease's owner, state and expiry are read every time.
@@ -29,7 +30,7 @@ class BuiltinRuntime(GpuDockerRuntime):
     def authorize_access(self, principal, target):
         """Authorize each new proxy request against the running lease owner."""
         role(principal, self.policy)
-        if target not in ("comfyui", "studio", "llamacpp"):
+        if target not in ("comfyui", "studio", "llamacpp", "bitda"):
             raise PermissionError("내장 GPU 서비스를 확인할 수 없습니다.")
         group = "comfyui" if target == "studio" else target
         # A lease the scheduler could not re-check stays usable by its owner while
