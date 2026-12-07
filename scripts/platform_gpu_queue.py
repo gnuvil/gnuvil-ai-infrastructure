@@ -93,9 +93,11 @@ class GpuQueue:
             candidate["wait_minutes"] = max(0, int((datetime.fromisoformat(beginning) - now).total_seconds() // 60)) if beginning else None
         if active and actor == "admin":
             with closing(self.store.connect()) as db:
-                takedown = db.execute("""SELECT force, requested_at, started_at, finished_at, result, message
-                    FROM gpu_admin_takedowns WHERE lease_id=? ORDER BY id DESC LIMIT 1""", (active["id"],)).fetchone()
-            active["takedown"] = dict(takedown) if takedown else None
+                for operation in ("takedown", "restart"):
+                    request = db.execute("""SELECT force, requested_at, started_at, finished_at, result, message
+                        FROM gpu_admin_takedowns WHERE lease_id=? AND operation=? ORDER BY id DESC LIMIT 1""",
+                        (active["id"], operation)).fetchone()
+                    active[operation] = dict(request) if request else None
         if active:
             active["extend_block_reason"] = extend_block
             if not extend_block:
@@ -377,14 +379,39 @@ class GpuQueue:
             lease = db.execute("SELECT status FROM leases WHERE id=?", (lease_id,)).fetchone()
             if not lease or lease["status"] not in GPU_ACTIVE:
                 raise GpuQueueUnavailable("진행 중인 사용권만 내릴 수 있습니다.")
-            pending = db.execute("SELECT id, force FROM gpu_admin_takedowns WHERE lease_id=? AND finished_at IS NULL",
+            pending = db.execute("SELECT id, force, operation FROM gpu_admin_takedowns WHERE lease_id=? AND finished_at IS NULL",
                                  (lease_id,)).fetchone()
             if pending:
+                if pending["operation"] == "restart":
+                    raise GpuQueueUnavailable("서비스 재시작 요청을 처리 중입니다.")
                 if force and not pending["force"]:
                     db.execute("UPDATE gpu_admin_takedowns SET force=1 WHERE id=? AND started_at IS NULL", (pending["id"],))
                 return
             db.execute("INSERT INTO gpu_admin_takedowns(lease_id, actor_uid, force, requested_at) VALUES (?, ?, ?, ?)",
                        (lease_id, principal.uid, int(force), timestamp(utcnow())))
+
+    def request_restart(self, principal, lease_id, runtime):
+        if role(principal, self.store.policy) != "admin":
+            raise PermissionError("운영진 권한이 필요합니다.")
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        if not self.available or not callable(getattr(runtime, "restart_llamacpp", None)):
+            raise GpuQueueUnavailable("llama.cpp 재시작 실행기가 연결되지 않았습니다.")
+        now = timestamp(utcnow())
+        with self.store.transaction() as db:
+            lease = db.execute("""SELECT l.status, l.expires_at, b.service, b.workload FROM leases l
+                JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
+            if (not lease or lease["service"] != "llamacpp" or lease["status"] != "ready"
+                    or not lease["workload"] or not lease["expires_at"] or lease["expires_at"] <= now):
+                raise GpuQueueUnavailable("사용 중인 llama.cpp 사용권만 재시작할 수 있습니다.")
+            pending = db.execute("""SELECT operation FROM gpu_admin_takedowns
+                WHERE lease_id=? AND finished_at IS NULL""", (lease_id,)).fetchone()
+            if pending:
+                if pending["operation"] == "restart":
+                    return
+                raise GpuQueueUnavailable("서비스 내리기 요청을 처리 중입니다.")
+            db.execute("""INSERT INTO gpu_admin_takedowns(lease_id, actor_uid, force, requested_at, operation)
+                          VALUES (?, ?, 0, ?, 'restart')""", (lease_id, principal.uid, now))
 
     def recover(self, principal, lease_id, runtime):
         """Resolve a confirmed exited GPU job without signalling or deleting it."""

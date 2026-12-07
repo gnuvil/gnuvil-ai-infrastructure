@@ -148,7 +148,9 @@ GPU 작업 실행기가 활성화되면 대기열에서 ComfyUI와 Image AI Stud
 - **서버 콘솔:** 웹이나 GPU 워커가 응답하지 않을 때는 AI VM의 배포 폴더에서 `sudo python3 scripts/gpu-switch.py takedown --lease 번호`(강제 종료는 `--force`)를 실행한다. 웹 업데이트가 `Makefile` 변경을 운영자 배포로 분류하므로 Make 대상은 두지 않는다. 같은 GPU 잠금을 최대 60초 기다린 뒤 같은 절차로 내리고 사용권을 끝낸다. 실행자는 `cli:<sudo 사용자>`로 기록한다.
 - **조회 제한 시간:** 점검에 쓰는 읽기 전용 Docker 조회(`info`, `container inspect`, 실행 중인 컨테이너 목록)와 `nvidia-smi` GPU 확인의 제한 시간을 3초에서 10초(`platform_sandbox.CHECK_TIMEOUT`)로 늘렸다. 라이프사이클 상태 확인도 10초다.
 - **알림:** 운영진이 내린 사용권은 「작업이 실패했습니다」 대신 「운영진이 GPU 서비스를 내렸습니다」로 알린다.
-- DB 스키마는 26이 된다(`gpu_admin_takedowns`).
+- **llama.cpp 재시작(운영진):** GPU 대기열의 현재 사용권에서 요청한다. 새 요청을 막고 진행 중인 요청이 없는지 확인한 뒤 정상 종료한다. GPU 반환을 확인하면 같은 컨테이너를 시작하고 준비 상태를 확인한다. 사용권은 기존 종료 시각을 유지한다. 반환이 요청됐거나 재시작 후 준비에 필요한 시간이 부족하면 다시 시작하지 않는다.
+- **수동 재시작:** `docker restart` 또는 `docker compose restart`로 같은 llama.cpp 컨테이너를 재시작하면 Controller가 컨테이너 ID, 이미지, GPU 및 서비스 준비 상태를 검증하고 원래 사용권에 다시 연결한다. 컨테이너를 재생성했거나 다른 GPU 작업이 확인되면 운영진 확인이 필요하다.
+- DB 스키마 27에서는 기존 `gpu_admin_takedowns` 요청 이력을 유지하며 재시작 요청도 기록한다.
 
 검증: 개발 PC에서 Docker·GPU 대역으로 단위 테스트를 실행했다. 2026-12-06 23:30 운영 배포(`246c04b`) 뒤 llama.cpp 예약 사용권이 준비된 직후 Controller 로그에 `check failed while ready: RuntimeRefused: Docker CLI timeout`이 남았다. 3초 Docker 조회 제한이 원인이었다. 90초 허용으로 사용권은 `ready`를 유지했다. 실제 V100에서 Docker `kill`을 쓰는 서비스 내리기와 10초 조회 제한, 게이트웨이 재사용은 아직 확인하지 않았다.
 
