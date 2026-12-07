@@ -197,7 +197,7 @@
   .input-icon > .icon { position: absolute; left: .7rem; top: 50%; translate: 0 -50%; color: var(--muted); pointer-events: none; }
   .input-icon > .input { padding-left: 2.25rem; }
   .check { display: flex; align-items: flex-start; gap: .6rem; font-size: .875rem; cursor: pointer; }
-  .checkbox { width: 1.05rem; height: 1.05rem; margin-top: .28rem; flex: none; accent-color: var(--primary); }
+  .checkbox { width: 1.05rem; height: 1.05rem; margin-top: .2rem; flex: none; accent-color: var(--primary); }
   .switch { appearance: none; flex: none; width: 2.5rem; height: 1.4rem; border-radius: 999px; cursor: pointer; background: radial-gradient(circle closest-side, #fff 92%, transparent) .15rem 50% / 1.1rem 1.1rem no-repeat, var(--border-strong); transition: background-position .16s var(--ease-ui), background-color .16s var(--ease-ui); }
   .switch:checked { background-color: var(--primary); background-position: 1.25rem 50%; }
   :root[data-theme="dark"] .switch:checked { background-image: radial-gradient(circle closest-side, #0a1b30 92%, transparent); }
@@ -225,7 +225,7 @@
   /* Cards and sections */
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); min-width: 0; }
   .card-body { padding: 1.25rem; }
-  .card-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .5rem 1rem; margin-bottom: 1rem; }
+  .card-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem 1rem; margin-bottom: 1rem; }
   .card-title { display: flex; align-items: center; gap: .5rem; }
   .card-title .icon { color: var(--primary); }
   .card-desc { color: var(--muted); font-size: .8125rem; margin-top: .15rem; }
@@ -255,7 +255,7 @@
 
   /* Description list */
   .dl { display: grid; gap: .1rem; }
-  .dl > div { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); gap: .25rem 1rem; padding: .45rem 0; border-top: 1px solid var(--border); }
+  .dl > div { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); align-items: baseline; gap: .25rem 1rem; padding: .45rem 0; border-top: 1px solid var(--border); }
   .dl > div:first-child { border-top: 0; }
   .dl dt { color: var(--muted); font-size: .8125rem; }
   .dl dd { margin: 0; min-width: 0; }
@@ -482,7 +482,9 @@
   .lease-detail { display: grid; gap: 1.25rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
   @media (max-width: 860px) { .lease-detail { grid-template-columns: minmax(0, 1fr); } }
   .lease-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
-  .item-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+  /* Status rows and disclosures below the action row share its vertical rhythm. */
+  .card-body > .lease-actions ~ * { margin-top: 1rem; }
+  .item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .6rem; }
   .item-body { display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
 
   .model-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .65rem 0; border-top: 1px solid var(--border); }
