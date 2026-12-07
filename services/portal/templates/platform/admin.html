@@ -24,7 +24,7 @@
     {% set gpu = resource_policy.gpu_jobs %}
     {% set leases = resource_policy.leases %}
     <dl class="dl">
-      <div><dt>GPU 실행기</dt><dd>{{ badge('사용 가능', 'success') if gpu_available else (badge('사용 불가', 'danger') if gpu.enabled else badge('정책에서 비활성화', 'warning')) }} <a class="link" href="/platform/queue">GPU 작업 큐 · 복구</a></dd></div>
+      <div><dt>GPU 실행기</dt><dd>{{ badge('연결됨', 'success') if gpu_available else (badge('연결 끊김', 'danger') if gpu.enabled else badge('정책에서 비활성화', 'warning')) }} <a class="link" href="/platform/queue">GPU 작업 큐 · 복구</a></dd></div>
       <div><dt>Discord 연동</dt><dd>{% if discord and discord.ok %}{{ badge('설정됨', 'success') if discord.configured else badge('설정 안 됨', 'neutral') }}{% else %}{{ badge('확인 불가', 'warning') }}{% endif %}</dd></div>
       <div><dt>GPU 사용권</dt><dd>기본 {{ leases.default_minutes|minutes }} · 회당 {{ leases.extension_minutes|minutes }}씩 최대 {{ leases.max_extensions }}회 연장 · 회원당 대기 {{ leases.max_queued_per_member }}개</dd></div>
       <div><dt>작업별 CPU</dt><dd>기본 {{ limits.default_cpus }}개 · 상한 {{ limits.max_cpus }}개</dd></div>

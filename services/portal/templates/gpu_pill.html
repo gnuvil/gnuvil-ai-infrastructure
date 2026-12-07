@@ -2,9 +2,12 @@
 {% set holder = queue_summary.active if queue_summary.ok else none %}
 {% set mine = lease_view.mine %}
 {% if not queue_summary.ok %}{% set tone, text = 'is-off', 'GPU 상태 확인 불가' %}
+{% elif queue_summary.get('host_gpu') == 'external' %}{% set tone, text = 'is-warn', '외부 GPU 작업 감지' %}
 {% elif holder and holder.status in ['blocked', 'recovery_required'] %}{% set tone, text = 'is-warn', 'GPU 확인 필요' %}
 {% elif not queue_summary.available %}{% set tone, text = 'is-off', 'GPU 실행기 미연결' %}
 {% elif holder %}{% set tone = 'is-busy' %}{% set text = ('내 사용권' if holder.own else holder.service_name) ~ (' · ' ~ lease_view.minutes_remaining|minutes ~ ' 남음' if lease_view.minutes_remaining is not none else '') %}
+{% elif queue_summary.get('host_gpu') == 'occupied' %}{% set tone, text = 'is-warn', 'GPU 사용 중' %}
+{% elif queue_summary.get('host_gpu') != 'idle' %}{% set tone, text = 'is-off', 'GPU 상태 확인 불가' %}
 {% else %}{% set tone, text = '', ('대기 ' ~ queue_summary.waiting|length ~ '건' if queue_summary.waiting else 'GPU 비어 있음') %}
 {% endif %}
 {% if mine %}{% set text = text ~ ' · 내 순서 ' ~ mine[0][0] %}{% endif %}

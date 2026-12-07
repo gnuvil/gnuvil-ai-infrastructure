@@ -574,13 +574,47 @@ class ControllerTests(unittest.TestCase):
                     return "101\n102\n103\n"
                 return f"{registered}\tmanaged\n{external}\tsage-test\n"
             result = controller_module.external_gpu_containers({registered}, run=run, proc_root=root)
-        self.assertEqual(result, {"containers": [{"name": "sage-test", "processes": 1}], "unknown_processes": 1})
+        self.assertEqual(result, {"containers": [{"name": "sage-test", "processes": 1}], "unknown_processes": 1, "unknown_containers": 0})
 
     def test_external_gpu_lookup_failure_and_empty_gpu_are_distinct(self):
         self.assertIsNone(controller_module.external_gpu_containers(None))
         self.assertIsNone(controller_module.external_gpu_containers(set(), run=Mock(side_effect=OSError())))
         self.assertEqual(controller_module.external_gpu_containers(set(), run=Mock(return_value="")),
-                         {"containers": [], "unknown_processes": 0})
+                         {"containers": [], "unknown_processes": 0, "unknown_containers": 0})
+
+    def test_external_gpu_assignment_without_a_compute_process_is_not_idle(self):
+        assigned, managed = "a" * 64, "b" * 64
+        run = Mock(side_effect=["", f"{assigned}\tbitda-test\n{managed}\tmanaged\n"])
+        external = controller_module.external_gpu_containers({managed}, {assigned, managed}, run=run)
+        self.assertEqual(external["containers"], [{"name": "bitda-test", "processes": 0}])
+        state = controller_module.host_gpu_state
+        self.assertEqual(state([], external, 4, 64, {assigned, managed}), "external")
+        empty = {"containers": [], "unknown_processes": 0, "unknown_containers": 0}
+        self.assertEqual(state([], empty, 4, 64, set()), "idle")
+        self.assertEqual(state([], empty, 65, 64, set()), "occupied")
+        self.assertEqual(state([], empty, 4, 64, None), "unknown")
+        self.assertEqual(state([], None, 4, 64, set()), "unknown")
+
+    def test_docker_lookup_error_keeps_unknown_gpu_process_and_container_visible(self):
+        assigned = "a" * 64
+        run = Mock(side_effect=["42\n", OSError()])
+        with tempfile.TemporaryDirectory() as directory:
+            external = controller_module.external_gpu_containers(set(), {assigned}, run=run, proc_root=Path(directory))
+        self.assertEqual(external, {"containers": [], "unknown_processes": 1, "unknown_containers": 1})
+
+    def test_queue_socket_uses_fresh_gpu_sample_and_hides_stale_occupancy(self):
+        self.controller.cache = {"host_gpu": "external"}
+        self.controller.cache_time = time.monotonic()
+        handler = object.__new__(controller_module.Handler)
+        handler.request = Mock()
+        handler.server = Mock(controller=self.controller)
+        with patch.object(self.controller.platform, "dispatch", return_value={"ok": True}):
+            for offset, expected in ((0, "external"), (20, "unknown")):
+                self.controller.cache_time -= offset
+                handler.rfile = io.BytesIO(b'{"action":"platform-gpu-queue"}\n')
+                handler.wfile = io.BytesIO()
+                handler.handle()
+                self.assertEqual(json.loads(handler.wfile.getvalue())["host_gpu"], expected)
 
     def test_idle_shutdown_schedules_only_an_opted_in_ready_service_at_threshold(self):
         self.assertNotIn("gpu-smoke", self.controller.idle_shutdowns)
@@ -908,6 +942,12 @@ class WebTests(unittest.TestCase):
         self.assertIn("등록되지 않은 컨테이너 · GPU", response.text)
         self.assertIn("sage-test", response.text)
         self.assertNotIn('hx-post="/services/sage-test/', response.text)
+
+    def test_dashboard_names_gpu_assigned_container_without_claiming_a_process(self):
+        self.data["external_gpu"] = {"containers": [{"name": "bitda-test", "processes": 0}], "unknown_processes": 0}
+        response = self.client.get("/", headers=self.headers)
+        self.assertIn("bitda-test · GPU 할당됨", response.text)
+        self.assertNotIn("프로세스 0개", response.text)
 
     def test_activity_card_separates_summary_users_and_unknown_work(self):
         self.data["active_gpu"] = ["comfyui"]
