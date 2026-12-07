@@ -4,6 +4,14 @@
 {% if not gpu_queue.available %}{% call alert('warning') %}GPU 사용권의 실제 실행기가 연결되지 않았습니다. 새 요청·연장·반환은 실행기가 준비되면 사용할 수 있습니다. 기존 서비스 상태는 <a href="/services">서비스</a>에서 확인하세요.{% endcall %}{% endif %}
 
 <div id="queue-live" class="stack" hx-get="/platform/queue" hx-select="#queue-live" hx-swap="outerHTML" hx-trigger="every 10s" hx-sync="this:drop" data-live>
+  {% set host_gpu = gpu_queue.get('host_gpu') %}
+  {% if host_gpu == 'external' %}
+    {% call alert('warning') %}<strong>외부 GPU 작업 감지.</strong> 등록되지 않은 프로세스 또는 GPU를 할당받은 외부 컨테이너가 있습니다. GPU를 반환하면 대기열이 이어집니다.{% endcall %}
+  {% elif not gpu_queue.active and host_gpu == 'occupied' %}
+    {% call alert('warning') %}현재 사용권 없이 GPU가 점유되어 있습니다. GPU가 비면 대기열이 이어집니다.{% endcall %}
+  {% elif not gpu_queue.active and gpu_queue.available and host_gpu != 'idle' %}
+    {% call alert('warning') %}GPU가 비어 있는지 확인하고 있습니다.{% endcall %}
+  {% endif %}
   <section class="card card-body" aria-labelledby="current-lease">
     {% set lease = gpu_queue.active %}
     <div class="card-header">
@@ -89,7 +97,7 @@
       </details>
       {% endif %}
     {% else %}
-      {{ empty('gpu', '현재 활성 사용권이 없습니다.', '대기 중인 요청이 있으면 차례대로 자동으로 시작합니다.') }}
+      {{ empty('gpu', '현재 활성 사용권이 없습니다.', '대기 중인 요청은 GPU가 비어 있음을 확인한 후 시작합니다.') }}
     {% endif %}
   </section>
 

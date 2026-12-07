@@ -24,8 +24,18 @@
         {% elif holder.status in ['blocked', 'recovery_required'] %}
           <p class="small">종료 상태를 확인할 때까지 다음 회원에게 GPU를 넘기지 않습니다.</p>
         {% endif %}
+        {% if queue_summary.get('host_gpu') == 'external' %}{{ badge('외부 GPU 작업도 감지됨', 'warning') }}{% endif %}
         {{ lease_steps(holder.status) }}
         <p class="small muted">실제 작업 상태: {{ work_status(holder.work_status if queue_summary.available and holder.status not in ['blocked', 'recovery_required'] else none) }}</p>
+      {% elif queue_summary.get('host_gpu') == 'external' %}
+        <div class="row">{{ badge('외부 GPU 작업 감지', 'warning') }}</div>
+        <p class="muted small">등록되지 않은 프로세스 또는 GPU를 할당받은 외부 컨테이너가 있습니다. GPU가 비면 대기열이 이어집니다.</p>
+      {% elif queue_summary.get('host_gpu') == 'occupied' %}
+        <div class="row">{{ badge('GPU 사용 중', 'warning') }}</div>
+        <p class="muted small">현재 사용권 없이 GPU가 점유되어 있습니다. GPU가 비면 대기열이 이어집니다.</p>
+      {% elif queue_summary.get('host_gpu') != 'idle' %}
+        <div class="row">{{ badge('GPU 상태 확인 불가', 'warning') }}</div>
+        <p class="muted small">GPU가 비어 있는지 확인하고 있습니다.</p>
       {% else %}
         <div class="row">{{ badge('비어 있음', 'neutral') }}</div>
         <div class="lease-service">{{ '다음 요청을 준비합니다' if queue_summary.waiting else '지금 아무도 사용하지 않습니다' }}</div>

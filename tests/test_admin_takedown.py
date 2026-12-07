@@ -419,6 +419,25 @@ class PortalTakedownTests(unittest.TestCase):
             self.assertEqual(tuple(db.execute("SELECT lease_id, actor_uid, force FROM gpu_admin_takedowns").fetchone()),
                              (self.lease, "admin", 1))
 
+    def test_queue_and_header_warn_when_an_external_workload_blocks_gpu(self):
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='completed' WHERE id=?", (self.lease,))
+        dispatch = self.dispatcher.dispatch
+
+        def with_host_sample(payload):
+            result = dispatch(payload)
+            if payload["action"] == "platform-gpu-queue" and result.get("ok"):
+                result["host_gpu"] = "external"
+            return result
+
+        with patch.object(self.dispatcher, "dispatch", side_effect=with_host_sample):
+            for url in ("/platform/queue", "/platform/queue-summary", "/platform/queue-summary?compact=1"):
+                with self.subTest(url=url):
+                    page = self.client.get(url, headers=self.member)
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn("외부 GPU 작업 감지", page.text)
+                    self.assertNotIn("GPU 비어 있음", page.text)
+
     def test_llamacpp_restart_route_uses_controller_admin_authorization(self):
         self.dispatcher.gpu_runtime.builtins = {"llamacpp": "llama.cpp"}
         self.dispatcher.gpu_runtime.restart_llamacpp = Mock()

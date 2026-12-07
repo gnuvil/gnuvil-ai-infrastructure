@@ -3,6 +3,7 @@
 
 import argparse
 from collections import deque
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ import shutil
 from pathlib import Path
 import re
 import socketserver
+import sqlite3
 import subprocess
 import threading
 import time
@@ -23,7 +25,8 @@ import time
 from service_config import load_yaml, portal_spec, validate_portal
 from platform_api import Dispatcher
 from platform_update import Mailbox
-from platform_sandbox import legacy_cpu_stopped
+from platform_sandbox import RuntimeRefused, legacy_cpu_stopped
+from platform_state import GPU_ACTIVE
 from service_runtime import ControlRefused, container_state, idle_for
 from model_manager import ModelManager
 
@@ -38,46 +41,64 @@ HISTORY_INTERVAL = 10
 DOCKER_CGROUP = re.compile(r"(?:^|/)(?:docker-|docker/)([0-9a-f]{64})(?:\.scope|/|$)")
 
 
-def external_gpu_containers(registered_ids, *, run=None, proc_root=Path("/proc")):
-    """Read GPU PIDs and match Docker cgroups; never infer ownership from a name."""
+def external_gpu_containers(registered_ids, assigned_ids=(), *, run=None, proc_root=Path("/proc")):
+    """Report externally assigned containers and match compute PIDs by Docker cgroup."""
     if registered_ids is None:
         return None
     run = run or gpu.run
+    external_ids = set(assigned_ids) - registered_ids
     try:
         raw = run(("nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"), timeout=3)
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
         if len(lines) > 128 or any(not line.isascii() or not line.isdecimal() or int(line) <= 0 for line in lines):
             raise ValueError("Invalid GPU process list")
         pids = set(lines)
-        if not pids:
-            return {"containers": [], "unknown_processes": 0}
-        listing = run((*gpu.DOCKER, "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"), timeout=3)
-        names = {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pids = None
+    names = {}
+    try:
+        listing = (run((*gpu.DOCKER, "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"), timeout=3)
+                   if pids or external_ids else "")
         for row in listing.splitlines():
             container_id, name = row.split("\t", 1)
             if (re.fullmatch(r"[0-9a-f]{64}", container_id)
                     and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name)):
                 names[container_id] = name
-        found, unknown = {}, 0
-        for pid in pids:
-            try:
-                cgroup = (proc_root / pid / "cgroup").read_text()
-                match = DOCKER_CGROUP.search(cgroup)
-                container_id = match.group(1) if match else None
-            except (OSError, UnicodeError):
-                container_id = None
-            if container_id in registered_ids:
-                continue
-            if container_id not in names:
-                unknown += 1
-                continue
-            name = names[container_id]
-            found[name] = found.get(name, 0) + 1
-        containers = [{"name": name, "processes": count} for name, count in sorted(found.items())[:16]]
-        unknown += sum(count for name, count in sorted(found.items())[16:])
-        return {"containers": containers, "unknown_processes": unknown}
     except (OSError, ValueError, subprocess.SubprocessError):
+        names = {}
+    if pids is None and not external_ids:
         return None
+    found = {names[item]: 0 for item in external_ids if item in names}
+    unknown = 0
+    for pid in pids or ():
+        try:
+            cgroup = (proc_root / pid / "cgroup").read_text()
+            match = DOCKER_CGROUP.search(cgroup)
+            container_id = match.group(1) if match else None
+        except (OSError, UnicodeError):
+            container_id = None
+        if container_id in registered_ids:
+            continue
+        if container_id not in names:
+            unknown += 1
+            continue
+        name = names[container_id]
+        found[name] = found.get(name, 0) + 1
+    containers = [{"name": name, "processes": count} for name, count in sorted(found.items())[:16]]
+    unknown += sum(count for name, count in sorted(found.items())[16:])
+    return {"containers": containers, "unknown_processes": unknown,
+            "unknown_containers": len(external_ids - names.keys()) + sum(count == 0 for _, count in sorted(found.items())[16:])}
+
+
+def host_gpu_state(active_gpu, external, memory_used, idle_limit, assigned):
+    if external and any(external.values()):
+        return "external"
+    memory_known = type(memory_used) in (int, float) and math.isfinite(memory_used) and memory_used >= 0
+    if active_gpu or assigned or (memory_known and memory_used > idle_limit):
+        return "occupied"
+    if assigned is None or external is None or not memory_known:
+        return "unknown"
+    return "idle"
 
 
 def system_metrics(previous_cpu=None):
@@ -191,8 +212,21 @@ class Controller:
                     registered_ids.update(ids)
         except Exception:
             active_gpu, registered_ids = None, None
-        external_gpu = external_gpu_containers(registered_ids)
+        assigned = None
+        runtime = self.platform.gpu_runtime
+        if runtime is not None and registered_ids is not None:
+            try:
+                with closing(runtime.store.connect()) as db:
+                    managed = db.execute(f"""SELECT w.container_id FROM gpu_lease_workloads w
+                        JOIN leases l ON l.id=w.lease_id WHERE l.status IN ({','.join('?' * len(GPU_ACTIVE))})""", GPU_ACTIVE)
+                    registered_ids.update(row["container_id"] for row in managed)
+                assigned = runtime._running_gpu_containers()
+            except (OSError, RuntimeError, RuntimeRefused, ValueError, sqlite3.Error, subprocess.SubprocessError):
+                pass  # Missing inventory must never be presented as an idle GPU.
+        external_gpu = external_gpu_containers(registered_ids, assigned if assigned is not None else ())
         metrics, self.cpu_sample = system_metrics(self.cpu_sample)
+        host_gpu = host_gpu_state(active_gpu, external_gpu, (metrics.get("gpu") or {}).get("memory_used"),
+                                  self.policy["idle_memory_mib"], assigned)
         with self.cache_lock:
             now = int(time.time())
             bucket = now // HISTORY_INTERVAL * HISTORY_INTERVAL
@@ -209,7 +243,7 @@ class Controller:
             while self.gpu_history and self.gpu_history[0][0] < now - 604800:
                 self.gpu_history.popleft()
             self.cache = {"services": states, "metrics": metrics, "active_gpu": active_gpu, "external_gpu": external_gpu,
-                          "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                          "host_gpu": host_gpu, "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             self.cache_time = time.monotonic()
         self.schedule_idle_shutdown(states)
 
@@ -246,6 +280,12 @@ class Controller:
             except Exception:
                 LOG.warning("host sampling failed")
             self.sampler_stop.wait(2)
+
+    def host_gpu_state(self):
+        with self.cache_lock:
+            if self.cache is None or time.monotonic() - self.cache_time >= 10:
+                return "unknown"
+            return self.cache.get("host_gpu", "unknown")
 
     def snapshot(self):
         with self.cache_lock:
@@ -339,6 +379,8 @@ class Handler(socketserver.StreamRequestHandler):
                 result = {"ok": True, "data": self.server.controller.snapshot()}
             elif isinstance(request, dict) and request.get("action") in {"platform-catalog", "platform-list", "platform-admin-audit", "platform-update-status", "platform-update-request", "platform-builtin-gpu-access", "platform-web-route", "platform-image-download-list", "platform-image-download-request", "platform-image-download-clear", "platform-local-images", "platform-registration-image", "platform-storage-status", "platform-gpu-queue", "platform-gpu-availability", "platform-gpu-preview", "platform-gpu-history", "platform-gpu-logs", "platform-gpu-cleanup", "platform-gpu-recover", "platform-gpu-recover-absent", "platform-gpu-takedown", "platform-gpu-restart", "platform-gpu-request", "platform-gpu-cancel", "platform-gpu-extend", "platform-gpu-release", "platform-notification-settings", "platform-notification-update", "platform-notification-test", "platform-discord-status", "platform-discord-begin", "platform-discord-finish", "platform-discord-unlink", "platform-register", "platform-decide", "platform-update-image", "platform-update-settings", "platform-decide-image", "platform-inspect-image", "platform-gpu-attest", "platform-delete-request", "platform-delete-cancel", "platform-delete-decide"}:
                 result = self.server.controller.platform.dispatch(request)
+                if request["action"] == "platform-gpu-queue" and result.get("ok"):
+                    result["host_gpu"] = self.server.controller.host_gpu_state()
             elif isinstance(request, dict) and set(request) == {"action", "seconds"} and request["action"] == "history":
                 result = {"ok": True, "data": self.server.controller.history(request["seconds"])}
             elif request == {"action": "models"}:
