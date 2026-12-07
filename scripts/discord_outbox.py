@@ -54,23 +54,28 @@ class Outbox:
         return buttons
 
     @staticmethod
-    def _warning_threshold(expires, now):
-        remaining = (datetime.fromisoformat(expires) - now).total_seconds()
+    def _warning_threshold(expires, now, started_at=None):
+        expires_at = datetime.fromisoformat(expires)
+        remaining = (expires_at - now).total_seconds()
         if remaining <= 0:
             return None
-        return next((minutes for minutes in (1, 10, 30) if remaining <= minutes * 60), None)
+        # A lease no longer than the warning window would otherwise announce
+        # its entire duration as "remaining" the moment it starts.
+        window = (expires_at - datetime.fromisoformat(started_at)).total_seconds() if started_at else None
+        return next((minutes for minutes in (1, 10, 30)
+                     if remaining <= minutes * 60 and (window is None or minutes * 60 < window)), None)
 
     def _enqueue_reminder(self, now):
         # Read first so an idle bot does not continually take a database write lock.
         with closing(self.store.connect()) as db:
-            lease = db.execute("""SELECT l.id, l.owner_uid, l.expires_at FROM leases l
+            lease = db.execute("""SELECT l.id, l.owner_uid, l.expires_at, l.started_at FROM leases l
                 JOIN discord_links d ON d.owner_uid=l.owner_uid
                 JOIN notification_preferences p ON p.owner_uid=l.owner_uid AND p.lease_events=1
                 WHERE l.status='ready' AND l.expires_at>? AND l.expires_at<=?""",
                 (timestamp(now), timestamp(now + timedelta(minutes=30)))).fetchone()
             if not lease:
                 return
-            threshold = self._warning_threshold(lease["expires_at"], now)
+            threshold = self._warning_threshold(lease["expires_at"], now, lease["started_at"])
             if not threshold or db.execute("""SELECT 1 FROM discord_lease_reminders
                 WHERE lease_id=? AND expires_at=? AND threshold=?""",
                 (lease["id"], lease["expires_at"], threshold)).fetchone():
@@ -96,7 +101,8 @@ class Outbox:
             return False
         with closing(self.store.connect()) as db:
             row = db.execute('''SELECT o.*, d.discord_id, p.lease_events, p.service_events,
-                r.expires_at AS reminder_expiry, r.threshold, l.status AS lease_status, l.expires_at AS current_expiry
+                r.expires_at AS reminder_expiry, r.threshold, l.status AS lease_status, l.expires_at AS current_expiry,
+                l.started_at AS lease_started_at
                 FROM discord_outbox o LEFT JOIN discord_links d ON d.owner_uid=o.owner_uid
                 LEFT JOIN notification_preferences p ON p.owner_uid=o.owner_uid
                 LEFT JOIN discord_lease_reminders r ON r.outbox_id=o.id
@@ -109,7 +115,7 @@ class Outbox:
         permitted = row["discord_id"] and (row["category"] == "test" or (preference and row[preference]))
         is_reminder = row["event"] == "expiring"
         stale = is_reminder and (row["lease_status"] != "ready" or row["current_expiry"] != row["reminder_expiry"]
-            or self._warning_threshold(row["reminder_expiry"], now) != row["threshold"])
+            or self._warning_threshold(row["reminder_expiry"], now, row["lease_started_at"]) != row["threshold"])
         is_lease = row["category"] == "lease"
         view = self._lease_view(row["object_id"], now) if permitted and is_lease else None
         if row["event"] in {"reservation_upcoming", "reservation_delayed"}:

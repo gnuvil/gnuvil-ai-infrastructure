@@ -440,7 +440,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(28):
+            if version not in range(29):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -771,6 +771,23 @@ class Store:
                     db.execute("""ALTER TABLE gpu_admin_takedowns ADD COLUMN operation
                         TEXT NOT NULL DEFAULT 'takedown' CHECK(operation IN ('takedown', 'restart'))""")
                 db.execute("PRAGMA user_version=27")
+                version = 27
+            if version == 27:
+                # A start that is re-checked and returned to the queue is still
+                # the same start attempt; announce it only once.
+                db.execute("DROP TRIGGER IF EXISTS discord_lease_progress")
+                db.execute("""CREATE TRIGGER discord_lease_progress AFTER UPDATE OF status ON leases
+                    WHEN OLD.status != NEW.status AND NEW.status IN ('starting','blocked','recovery_required')
+                    BEGIN
+                        INSERT INTO discord_outbox(owner_uid, category, object_id, event)
+                        SELECT p.owner_uid, 'lease', NEW.id, NEW.status FROM notification_preferences p
+                        JOIN discord_links d ON d.owner_uid=p.owner_uid
+                        WHERE p.owner_uid=NEW.owner_uid AND p.lease_events=1
+                          AND (NEW.status != 'starting' OR NOT EXISTS (
+                              SELECT 1 FROM discord_outbox o WHERE o.category='lease'
+                                AND o.object_id=NEW.id AND o.event='starting'));
+                    END""")
+                db.execute("PRAGMA user_version=28")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)

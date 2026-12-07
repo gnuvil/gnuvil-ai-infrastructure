@@ -82,6 +82,49 @@ class OutboxTests(ButtonTests):
                 self.assertEqual(len(self.client.send_dm.call_args.kwargs["buttons"]), 2)
                 self.assertFalse(self.outbox.deliver_one(now))
 
+    def test_thirty_minute_lease_skips_whole_window_reminder_and_keeps_buttons(self):
+        self.prepare()
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM discord_outbox")
+            db.execute("DELETE FROM discord_lease_reminders")
+            db.execute("UPDATE leases SET started_at=?, expires_at=? WHERE id=?",
+                       (timestamp(self.now), timestamp(self.now + timedelta(minutes=30)), self.lease))
+        self.client.reset_mock()
+        self.assertFalse(self.outbox.deliver_one(self.now))
+        self.client.send_dm.assert_not_called()
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM discord_outbox WHERE event='expiring'").fetchone()[0], 0)
+        at_ten = self.now + timedelta(minutes=20)
+        self.assertTrue(self.outbox.deliver_one(at_ten))
+        self.assertIn("10분 이내", text(self.client))
+        self.assertEqual([button["label"] for button in self.client.send_dm.call_args.kwargs["buttons"]],
+                         ["연장", "반환"])
+
+    def test_starting_notice_is_queued_once_when_start_returns_to_queue(self):
+        self.store.set_notification_preferences(self.store_principal(), {"lease_events": True, "service_events": False})
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM discord_outbox")
+            db.execute("DELETE FROM discord_lease_reminders")
+            db.execute("UPDATE leases SET status='queued', started_at=NULL, expires_at=NULL WHERE id=?", (self.lease,))
+        for status in ("starting", "queued", "starting", "ready"):
+            with self.store.transaction() as db:
+                if status == "ready":
+                    db.execute("UPDATE leases SET status=?, started_at=?, expires_at=? WHERE id=?",
+                               (status, timestamp(self.now), timestamp(self.now + timedelta(minutes=60)), self.lease))
+                else:
+                    db.execute("UPDATE leases SET status=? WHERE id=?", (status, self.lease))
+        with self.store.connect() as db:
+            events = [row["event"] for row in db.execute(
+                "SELECT event FROM discord_outbox WHERE object_id=? ORDER BY id", (self.lease,))]
+        self.assertEqual(events, ["starting", "ready"])
+        client = Mock()
+        worker = Outbox(self.store, client, self.buttons)
+        now = self.now
+        while worker.deliver_one(now):
+            now += timedelta(seconds=1)
+        titles = [call.kwargs["embeds"][0]["title"] for call in client.send_dm.call_args_list]
+        self.assertEqual(sum("작업을 시작" in title for title in titles), 1)
+
     def test_reminder_retry_is_skipped_after_lease_extension(self):
         self.prepare()
         self.assertTrue(self.outbox.deliver_one(self.now))
