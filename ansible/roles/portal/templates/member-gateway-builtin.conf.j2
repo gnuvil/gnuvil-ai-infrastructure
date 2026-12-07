@@ -29,6 +29,17 @@ server {
     deny all;
     client_max_body_size 32m;
 
+    error_page 403 502 503 504 /_builtin_service_unavailable;
+
+    location = /_builtin_service_unavailable {
+        internal;
+        alias /var/www/gnuvil-member-gateway/unavailable.html;
+        types { }
+        default_type text/html;
+        charset utf-8;
+        add_header Cache-Control "no-store" always;
+    }
+
     location = /_builtin_lease_auth {
         internal;
         proxy_pass_request_headers off;

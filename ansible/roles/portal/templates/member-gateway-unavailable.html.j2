@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>서비스 접속 안내 · Gnuvil AI랩</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg:#f4f6fa; --surface:#fff; --text:#131c2e; --muted:#55627a;
+  --border:#e1e7f0; --primary:#0b4a8b; --hover:#083a6f; --button-text:#fff;
+  --soft:#e6eefa; --accent:#0a3f78; --ring:#2f7ee6;
+  --shadow:0 1px 2px #1024400d, 0 3px 12px #1024400a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg:#0e151e; --surface:#151f2b; --text:#e6edf6; --muted:#a3b3c7;
+    --border:#263446; --primary:#8cc2ff; --hover:#a9d1ff; --button-text:#0a1b30;
+    --soft:#1d3350; --accent:#bcdbff; --ring:#6aaeff; --shadow:none;
+  }
+}
+* { box-sizing:border-box; }
+body {
+  display:grid; place-items:center; min-height:100vh; margin:0; padding:1rem;
+  background:var(--bg); color:var(--text); word-break:keep-all;
+  font:.9375rem/1.65 Pretendard,system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+}
+main {
+  width:min(100%,32rem); padding:clamp(1.25rem,5vw,2rem);
+  background:var(--surface); border:1px solid var(--border); border-radius:12px; box-shadow:var(--shadow);
+}
+.mark {
+  display:grid; place-items:center; width:2.75rem; height:2.75rem; margin-bottom:1rem;
+  border-radius:8px; background:var(--soft); color:var(--accent);
+}
+h1 { margin:0 0 .55rem; font-size:1.5rem; line-height:1.35; letter-spacing:-.022em; }
+p { margin:0 0 1.35rem; color:var(--muted); }
+a {
+  display:inline-flex; align-items:center; gap:.45rem; min-height:2.75rem; padding:.45rem .9rem;
+  border-radius:8px; background:var(--primary); color:var(--button-text);
+  font-size:.875rem; font-weight:650; text-decoration:none;
+}
+a:hover { background:var(--hover); }
+a:focus-visible { outline:2px solid var(--ring); outline-offset:3px; }
+svg { flex:none; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>
+  </div>
+  <h1>지금은 서비스에 접속할 수 없습니다</h1>
+  <p>AI랩 포털에서 서비스 상태와 GPU 사용권을 확인해 주세요.</p>
+  <a href="https://{{ member_gateway_portal_host }}/">AI랩 포털 바로가기
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h6v6m0-6-9 9m7-1v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5"/></svg>
+  </a>
+</main>
+</body>
+</html>
