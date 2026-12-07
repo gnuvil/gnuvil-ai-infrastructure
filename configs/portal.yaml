@@ -31,3 +31,10 @@ services:
     icon: chip
     url: https://llamacpp.gnuvil.org
     gpu_service: llamacpp
+  bitda:
+    name: 빚다 (2D → 3D)
+    description: 캐릭터 그림 한 장으로 텍스처·자동 리깅까지 된 3D 모델 · 1개 10–13분
+    category: 3D 생성
+    icon: box
+    url: https://bitda.gnuvil.org
+    gpu_service: bitda

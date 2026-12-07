@@ -114,6 +114,7 @@
     - {name: portal, gid: "{{ portal_socket_gid }}"}
     - {name: studio, gid: "1000"}
     - {name: llamacpp, gid: "65534"}
+    - {name: bitda, gid: "1000"}
   no_log: true
 
 - name: Initialize the Studio to ComfyUI identity secret once
@@ -216,6 +217,7 @@
     - {service: comfyui, uid: "1000"}
     - {service: studio, uid: "1000"}
     - {service: llamacpp, uid: "65534"}
+    - {service: bitda, uid: "1000"}
 
 - name: Create lifecycle directories and the shared GPU lock at boot
   ansible.builtin.copy:
@@ -225,6 +227,7 @@
       d /run/gnuvil-comfyui 0700 1000 1000 -
       d /run/gnuvil-studio 0700 1000 1000 -
       d /run/gnuvil-llamacpp 0700 65534 65534 -
+      d /run/gnuvil-bitda 0700 1000 1000 -
       f /run/gnuvil-ai-gpu.lock 0600 root root -
     owner: root
     group: root

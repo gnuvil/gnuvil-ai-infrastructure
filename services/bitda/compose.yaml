@@ -1,0 +1,72 @@
+---
+services:
+  bitda:
+    platform: linux/amd64
+    image: gnuvil-ai/bitda:0.1.0
+    build:
+      context: .
+      target: service
+    profiles: [bitda]
+    gpus: all
+    user: "1000:1000"
+    # Stage processes (and Blender helpers they spawn) are reaped by docker-init, not left as zombies.
+    init: true
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      HOME: /data/state/home
+      BITDA_OUTPUTS: /data/outputs
+      BITDA_STATE: /data/state
+      BITDA_ROOT: /bitda
+      BITDA_IDENTITY_ENCODING: ${BITDA_IDENTITY_ENCODING:-raw}
+      # Club rule for this VM: heavy CPU work uses at most 16 of the 20 cores.
+      BITDA_THREADS: "16"
+    ports:
+      - "127.0.0.1:8195:8000"
+      - "${GNUVIL_GPU_PROXY_BIND:-127.0.0.2}:8195:8000"
+    volumes:
+      - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
+      - type: bind
+        source: /etc/gnuvil-ai/bitda-identity-token
+        target: /run/gnuvil-identity/token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /run/gnuvil-bitda
+        target: /run/gnuvil-bitda
+        bind:
+          create_host_path: false
+      # Stage envs, model repos and weights built by setup-data.sh (Phase 0); read-only at run time.
+      - type: bind
+        source: /srv/ai-data/bitda
+        target: /bitda
+        read_only: true
+        bind:
+          create_host_path: false
+      # trust_remote_code models copy their module files into the Hugging Face cache.
+      - type: bind
+        source: /srv/ai-data/bitda/cache/hf
+        target: /bitda/cache/hf
+        bind:
+          create_host_path: false
+      - /srv/ai-data/outputs/bitda:/data/outputs
+      - /srv/ai-data/state/bitda:/data/state
+    pull_policy: never
+    restart: "no"
+    read_only: true
+    tmpfs: ["/tmp:size=4g,nosuid,nodev"]
+    shm_size: 2g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # cgroup pids count threads: torch and Blender each start one per core.
+    pids_limit: 2048
+    # The VM has 15.4 GB; the heaviest stage (texture) peaks near 8 GB with ESRGAN upscaling.
+    mem_limit: 11g
+    memswap_limit: 11g
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, /opt/bitda/venv/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s

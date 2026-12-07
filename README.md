@@ -61,5 +61,6 @@ AI VM 운영 명령은 `sudo make portal-build`, `portal-up`, `portal-down`, `po
 - [재구축 및 백업 복구](docs/recovery.md)
 - [ComfyUI와 NoobAI XL V-Pred 설치 및 사용](services/comfyui/README.md)
 - [llama.cpp 설치 및 사용](services/llamacpp/README.md)
+- [빚다: 그림 한 장 → 3D 캐릭터(텍스처·자동 리깅)](services/bitda/README.md)
 
 ComfyUI와 NoobAI 모델 매니페스트는 기존 VM의 운영 구성을 보존해 포함했다. 새 VM에서는 구성과 재부팅, CUDA 테스트 및 서비스별 검증을 수행하고 기준 버전을 기록한다. RVC, 음원 분리, Whisper, CPU 기반 Open WebUI는 향후 개별 서비스로 추가할 수 있다.

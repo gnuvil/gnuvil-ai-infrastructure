@@ -12,6 +12,11 @@ services:
     mode: service
     ready_url: http://127.0.0.1:8081/health
     probe_socket: /run/gnuvil-llamacpp/lifecycle.sock
+  # 빚다: image -> textured, auto-rigged 3D character; one job at a time on the V100
+  bitda:
+    mode: service
+    ready_url: http://127.0.0.1:8195/api/health
+    probe_socket: /run/gnuvil-bitda/lifecycle.sock
 # ComfyUI의 모델 정리와 컨테이너 종료를 기다린다.
 stop_timeout_seconds: 300
 idle_timeout_seconds: 30

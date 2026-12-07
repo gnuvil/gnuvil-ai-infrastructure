@@ -1,0 +1,315 @@
+"""Hunyuan3D-Paint 2.0, tuned for anime illustrations (bitda).
+Changes vs upstream __call__:
+  1. no delight (flat anime shading has no lighting to remove; delight shifted colors in tests)
+  2. each generated 512px view is upscaled with Real-ESRGAN anime (x4) instead of a plain resize
+  3. the ORIGINAL illustration is aligned to the mesh's front silhouette (IoU search over scale/shift/flip)
+     and composited over the generated front view, then baked with a higher weight -> exact face / line art
+Workdir /bitda/repos/Hunyuan3D-2."""
+import os, subprocess, sys
+sys.path.insert(0, "."); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import stage, emit, parser, outdir, mesh_stats
+import numpy as np, torch, trimesh
+from PIL import Image, ImageFilter
+
+ap = parser("hy20 paint plus")
+ap.add_argument("--image", required=True)
+ap.add_argument("--mesh", required=True)
+ap.add_argument("--subfolder", default="hunyuan3d-paint-v2-0")
+ap.add_argument("--front-weight", type=float, default=4.0)
+ap.add_argument("--no-front", action="store_true")
+ap.add_argument("--no-upscale", action="store_true")
+ap.add_argument("--texture-size", type=int, default=2048)
+ap.add_argument("--no-palette-guard", action="store_true", help="keep colours the original art does not have")
+ap.add_argument("--feather-in", type=float, default=3.0, help="px from a silhouette where the art starts (2048 px view)")
+ap.add_argument("--feather-ramp", type=float, default=12.0, help="px over which the art fades in")
+a = ap.parse_args(); out = outdir(a)
+
+import diffusers
+_dp = diffusers.DiffusionPipeline.from_pretrained.__func__
+diffusers.DiffusionPipeline.from_pretrained = classmethod(lambda cls, *x, **k: _dp(cls, *x, **{**k, "trust_remote_code": True}))
+import hy3dgen.texgen.pipelines as _hp
+_hp.Light_Shadow_Remover = lambda cfg: None      # never load the delight model (not used for anime art)
+from hy3dgen.texgen import Hunyuan3DPaintPipeline
+from hy3dgen.texgen.utils.uv_warp_utils import mesh_uv_wrap
+
+# ---------------- upscaler (Real-ESRGAN anime 6B via spandrel)
+ESR = "/bitda/models/realesrgan/RealESRGAN_x4plus_anime_6B.pth"
+def get_upscaler():
+    if a.no_upscale:
+        return None
+    try:
+        import spandrel  # noqa
+    except ImportError:
+        subprocess.run(["uv", "pip", "install", "--python", sys.executable, "spandrel"], check=True)
+    if not os.path.exists(ESR):
+        import urllib.request
+        os.makedirs(os.path.dirname(ESR), exist_ok=True)
+        urllib.request.urlretrieve("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth", ESR)
+    import spandrel
+    m = spandrel.ModelLoader().load_from_file(ESR)
+    return m.cuda().eval().half()
+
+@torch.no_grad()
+def upscale(model, img, size):
+    if model is None:
+        return img.resize((size, size), Image.LANCZOS)
+    x = torch.from_numpy(np.array(img.convert("RGB"))).permute(2, 0, 1)[None].float().div(255).cuda().half()
+    y = model(x).clamp(0, 1)[0].permute(1, 2, 0).float().cpu().numpy()
+    return Image.fromarray((y * 255).round().astype(np.uint8)).resize((size, size), Image.LANCZOS)
+
+# ---------------- front alignment
+def mesh_front_mask(render, res):
+    a0 = np.array(render.render_normal(0, 0, resolution=res, bg_color=[0, 0, 0], use_abs_coor=True, return_type="np"))
+    a1 = np.array(render.render_normal(0, 0, resolution=res, bg_color=[1, 1, 1], use_abs_coor=True, return_type="np"))
+    # the background takes bg_color, the surface does not: pixels that DIFFER are background
+    return ~np.any(np.abs(a0 - a1) > 1e-3, axis=-1)
+
+def bbox(m):
+    ys, xs = np.nonzero(m)
+    return xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+
+def warp(img, s, tx, ty, flip, size, aspect=1.0):
+    """Map original pixels to render pixels: x' = s*aspect*x + tx, y' = s*y + ty (after optional mirror)."""
+    if flip:
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
+    sx, sy = s * aspect, s
+    inv = (1 / sx, 0, -tx / sx, 0, 1 / sy, -ty / sy)
+    return img.transform((size, size), Image.AFFINE, inv, resample=Image.BICUBIC)
+
+def refine(orig, mask, s, tx, ty, flip, res=1024):
+    """1 px search at 1024 px over scale, aspect and shift around the coarse 512 px fit."""
+    al = Image.fromarray(((np.array(orig.split()[-1]) > 127) * 255).astype(np.uint8))
+    k = res / 512; s, tx, ty = s * k, tx * k, ty * k
+    best = (-1, None)
+    region = upper_region(mask)
+    for ds in np.linspace(0.985, 1.015, 7):
+        for asp in np.linspace(0.97, 1.03, 7):
+            for dx in range(-4, 5, 2):
+                for dy in range(-4, 5, 2):
+                    w = np.array(warp(al, s * ds, tx + dx, ty + dy, flip, res, asp)) > 127
+                    iou = iou_in(w, mask, region)
+                    if iou > best[0]:
+                        best = (iou, (s * ds / k, (tx + dx) / k, (ty + dy) / k, flip, asp))
+    return best
+
+def upper_region(mask, frac=0.6):
+    """Head + torso: the top part of the mesh silhouette, where detail matters and shapes are stable
+    (tails, sleeves and hems often differ between the art and the mesh)."""
+    x0, y0, x1, y1 = bbox(mask)
+    r = np.zeros_like(mask, dtype=bool); r[y0:int(y0 + frac * (y1 - y0)), :] = True
+    return r
+
+def iou_in(w, mask, region):
+    return np.logical_and(w & mask, region).sum() / max(np.logical_and(w | mask, region).sum(), 1)
+
+def align(orig, mask, res=512):
+    alpha = np.array(orig.split()[-1]) > 127
+    best = (-1, None)
+    region = upper_region(mask)
+    mx0, my0, mx1, my1 = bbox(mask)
+    for flip in (False, True):
+        al = alpha[:, ::-1] if flip else alpha
+        ox0, oy0, ox1, oy1 = bbox(al)
+        s0 = ((my1 - my0) / (oy1 - oy0) + (mx1 - mx0) / (ox1 - ox0)) / 2
+        for ds in np.linspace(0.94, 1.06, 13):
+            s = s0 * ds
+            cx = (mx0 + mx1) / 2 - s * (ox0 + ox1) / 2
+            cy = (my0 + my1) / 2 - s * (oy0 + oy1) / 2
+            for dx in range(-12, 13, 3):
+                for dy in range(-12, 13, 3):
+                    w = np.array(warp(Image.fromarray((al * 255).astype(np.uint8)), s, cx + dx, cy + dy, False, res)) > 127
+                    iou = iou_in(w, mask, region)
+                    if iou > best[0]:
+                        best = (iou, (s, cx + dx, cy + dy, flip))
+    return best
+
+# ---------------- run
+with stage("load"):
+    paint = Hunyuan3DPaintPipeline.from_pretrained("/bitda/models/hunyuan3d-2", subfolder=a.subfolder)
+    paint.models.pop("delight_model", None)
+    paint.render.set_default_texture_resolution(a.texture_size)
+    up = get_upscaler()
+orig = Image.open(a.image).convert("RGBA")
+prompt = paint.recenter_image(orig)
+prompt = prompt.convert("RGBA").resize((512, 512))
+bg = Image.new("RGB", prompt.size, (255, 255, 255)); bg.paste(prompt, mask=prompt.split()[-1]); prompt = bg
+
+mesh = trimesh.load(a.mesh, force="mesh")
+emit(stage="mesh_in", **mesh_stats(mesh))
+with stage("uv_unwrap_cpu"):
+    mesh = mesh_uv_wrap(mesh)
+paint.render.load_mesh(mesh)
+cfg = paint.config
+elevs, azims, weights = list(cfg.candidate_camera_elevs), list(cfg.candidate_camera_azims), list(cfg.candidate_view_weights)
+with stage("multiview"):
+    normal_maps = paint.render_normal_multiview(elevs, azims, use_abs_coor=True)
+    position_maps = paint.render_position_multiview(elevs, azims)
+    camera_info = [(((az // 30) + 9) % 12) // {-20: 1, 0: 1, 20: 1, -90: 3, 90: 3}[el] + {-20: 0, 0: 12, 20: 24, -90: 36, 90: 40}[el]
+                   for az, el in zip(azims, elevs)]
+    views = paint.models["multiview_model"]([prompt], normal_maps + position_maps, camera_info)
+w512 = Image.new("RGB", (512 * len(views), 512))
+for i, v in enumerate(views):
+    w512.paste(v.resize((512, 512)), (512 * i, 0))
+w512.save(out / "views.png")
+del paint.models["multiview_model"]; torch.cuda.empty_cache()
+
+R = cfg.render_size
+with stage("upscale_views", upscaler=up is not None):
+    views = [upscale(up, v, R) for v in views]
+
+if not a.no_front:
+    with stage("front_align_cpu"):
+        mask512 = mesh_front_mask(paint.render, 512)
+        iou, (s, tx, ty, flip) = align(orig, mask512)
+        iou1, (s, tx, ty, flip, asp) = refine(orig, mesh_front_mask(paint.render, 1024), s, tx, ty, flip)
+    emit(stage="front_align", iou_coarse=round(float(iou), 4), iou=round(float(iou1), 4), scale=round(float(s), 4), aspect=round(float(asp), 4), flip=flip)
+    iou = iou1
+    dbg = np.zeros((512, 512, 3), np.uint8); dbg[..., 0] = mask512 * 255
+    wa = np.array(warp(orig, s, tx, ty, flip, 512, asp).split()[-1]) > 127; dbg[..., 1] = wa * 255
+    Image.fromarray(dbg).save(out / "front_align_overlay.png")      # red = mesh, green = art, yellow = both
+    if iou >= 0.85:
+        k = R / 512
+        src, sk = orig, 1.0
+        if s * k > 1.05 and up is not None:
+            # the art is smaller than the texture it lands on: upscale it first so lines are not pixelated
+            x = torch.from_numpy(np.array(orig.convert("RGB"))).permute(2, 0, 1)[None].float().div(255).cuda().half()
+            with torch.no_grad():
+                y = up(x).clamp(0, 1)[0].permute(1, 2, 0).float().cpu().numpy()
+            big = Image.fromarray((y * 255).round().astype(np.uint8)).convert("RGBA")
+            big.putalpha(orig.split()[-1].resize(big.size, Image.BICUBIC))
+            src, sk = big, orig.size[0] / big.size[0]
+            emit(stage="art_upscaled", from_size=list(orig.size), to_size=list(big.size))
+        warped = warp(src, s * k * sk, tx * k, ty * k, flip, R, asp)
+        maskR = mesh_front_mask(paint.render, R)
+        valid = ((np.array(warped.split()[-1]) > 200) & maskR).astype(np.uint8)
+        # trust the art fully only away from silhouettes: thin parts (dolls, fingers) are where the fit is off
+        import cv2
+        dist = cv2.distanceTransform(valid, cv2.DIST_L2, 5)
+        soft = np.clip((dist - a.feather_in) / a.feather_ramp, 0, 1)   # 0 near silhouettes, 1 inside (2048 px view)
+        vimg = Image.fromarray((soft * 255).astype(np.uint8))
+        front = views[0].copy()
+        front.paste(warped.convert("RGB"), mask=vimg)
+        views[0] = front
+        weights[0] *= a.front_weight
+        front.resize((768, 768)).save(out / "front_composite.png")
+    else:
+        emit(stage="front_skipped", reason="upper-body silhouette IoU below 0.85")
+
+import time as _t
+import cv2 as _cv2
+import hy3dgen.texgen.differentiable_renderer.mesh_render as _MR
+@torch.no_grad()
+def vertex_inpaint_gpu(tex, mask, vtx_pos, vtx_uv, pos_idx, uv_idx, iters=400):
+    """Vectorized replacement for Hunyuan's pure-Python meshVerticeInpaint_smooth (8 min on 100k faces):
+    colour vertices from seen texels, propagate to unseen vertices over the mesh graph, write back to UV."""
+    dev = "cuda"
+    H, W, C = tex.shape
+    T = torch.as_tensor(tex, dtype=torch.float32, device=dev)
+    M = torch.as_tensor(mask, device=dev)
+    pi = torch.as_tensor(np.asarray(pos_idx), dtype=torch.long, device=dev)
+    ui = torch.as_tensor(np.asarray(uv_idx), dtype=torch.long, device=dev)
+    uv = torch.as_tensor(np.asarray(vtx_uv), dtype=torch.float32, device=dev)[ui.reshape(-1)]
+    px = (uv[:, 0] * (W - 1)).round().long().clamp(0, W - 1)
+    py = ((1 - uv[:, 1]) * (H - 1)).round().long().clamp(0, H - 1)
+    corner_v = pi.reshape(-1)
+    seen = M[py, px] > 0
+    nv = int(np.asarray(vtx_pos).shape[0])
+    col = torch.zeros(nv, C, device=dev); known = torch.zeros(nv, dtype=torch.bool, device=dev)
+    col[corner_v[seen]] = T[py[seen], px[seen]]; known[corner_v[seen]] = True
+    e = torch.cat([pi[:, [0, 1]], pi[:, [1, 2]], pi[:, [2, 0]]]); e = torch.cat([e, e.flip(1)])
+    src, dst = e[:, 0], e[:, 1]
+    for _ in range(iters):
+        w = known[src].float()
+        acc = torch.zeros(nv, C, device=dev).index_add_(0, dst, col[src] * w[:, None])
+        cnt = torch.zeros(nv, device=dev).index_add_(0, dst, w)
+        newly = (~known) & (cnt > 0)
+        if not bool(newly.any()):
+            break
+        col[newly] = acc[newly] / cnt[newly, None]; known |= newly
+    out = T.clone(); om = M.clone()
+    wr = ~seen
+    out[py[wr], px[wr]] = col[corner_v[wr]]; om[py[wr], px[wr]] = 255
+    return out.cpu().numpy(), om.cpu().numpy()
+
+def fast_inpaint(texture, mask_np, band=16):
+    t0 = _t.time()
+    tex = texture.cpu().numpy()
+    vtx_pos, pos_idx, vtx_uv, uv_idx = paint.render.get_mesh()
+    tex, m2 = vertex_inpaint_gpu(tex, mask_np, vtx_pos, vtx_uv, pos_idx, uv_idx)
+    t1 = _t.time()
+    t8 = (np.clip(tex, 0, 1) * 255).astype(np.uint8)
+    ring = _cv2.dilate((m2 > 0).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=band)
+    hole = ((ring > 0) & (m2 == 0)).astype(np.uint8) * 255
+    t8 = _cv2.inpaint(t8, hole, 3, _cv2.INPAINT_TELEA)
+    emit(stage="inpaint_detail", vertex_sec=round(t1 - t0, 1), band_sec=round(_t.time() - t1, 1))
+    return torch.tensor(t8 / 255.0).float().to(texture.device)
+
+@torch.no_grad()
+def palette_guard(texture, mask_np, art, bin_size=8.0, min_count=12, min_chroma=16.0, max_fraction=0.08):
+    """The multiview model sometimes invents colours the character does not have (orange hair tips on a
+    dark-haired girl). Mark seen texels whose colour is far from every colour of the original art as unseen,
+    so the mesh-graph inpaint refills them from their neighbours. Low-chroma texels (shading, greys) are kept."""
+    def lab(rgb01):                      # (N,3) float in [0,1] -> CIELAB via OpenCV (L 0..100, a/b ~ -128..127)
+        return _cv2.cvtColor(rgb01.reshape(-1, 1, 3).astype(np.float32), _cv2.COLOR_RGB2Lab).reshape(-1, 3)
+    a_np = np.asarray(art.convert("RGBA"))
+    src = a_np[a_np[..., 3] > 200][:, :3].astype(np.float32) / 255.0
+    if len(src) < 1000:
+        return mask_np, 0.0
+    shape = (13, 33, 33)                 # L 0..104, a/b -132..132 in 8-unit bins
+    def bins(lab_arr):
+        return np.stack([np.clip(lab_arr[:, 0] // bin_size, 0, shape[0] - 1),
+                         np.clip((lab_arr[:, 1] + 132) // bin_size, 0, shape[1] - 1),
+                         np.clip((lab_arr[:, 2] + 132) // bin_size, 0, shape[2] - 1)], 1).astype(np.int64)
+    hist = np.zeros(shape, np.int32)
+    np.add.at(hist, tuple(bins(lab(src)).T), 1)
+    occupied = (hist >= min_count).astype(np.uint8)
+    # tolerance: +-2 bins in lightness (shading), +-1 bin in hue/chroma
+    occ = torch.from_numpy(occupied).float()[None, None]
+    occ = torch.nn.functional.max_pool3d(occ, kernel_size=(5, 3, 3), stride=1, padding=(2, 1, 1))[0, 0].numpy() > 0
+    tex = texture.detach().float().cpu().numpy()
+    seen = mask_np > 0
+    texels = lab(np.clip(tex[seen], 0, 1))
+    chroma = np.hypot(texels[:, 1], texels[:, 2])
+    b = bins(texels)
+    outlier = (~occ[b[:, 0], b[:, 1], b[:, 2]]) & (chroma > min_chroma)
+    frac = float(outlier.mean()) if len(outlier) else 0.0
+    if frac == 0.0 or frac > max_fraction:   # nothing to do, or the art is not a fair palette (skip, keep colours)
+        return mask_np, frac
+    out_mask = np.zeros_like(seen)
+    out_mask[seen] = outlier
+    # grow a little so antialiased fringes of an invented patch go too
+    out_mask = _cv2.dilate(out_mask.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=2) > 0
+    guarded = mask_np.copy()
+    guarded[out_mask] = 0
+    return guarded, frac
+
+with stage("bake"):
+    texture, mask = paint.bake_from_multiview(views, elevs, azims, weights, method=cfg.merge_method)
+    mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
+    if not a.no_palette_guard:
+        mask_np, frac = palette_guard(texture, mask_np, orig)
+        emit(stage="palette_guard", outlier_fraction=round(frac, 4), applied=0 < frac <= 0.08)
+    texture = fast_inpaint(texture, mask_np)
+    paint.render.set_texture(texture)
+    textured = paint.render.save_mesh()
+def smooth_normals(m):
+    key = np.round(m.vertices, 5)
+    _, inv = np.unique(key, axis=0, return_inverse=True)
+    inv = inv.reshape(-1)
+    fn = np.cross(m.vertices[m.faces[:, 1]] - m.vertices[m.faces[:, 0]], m.vertices[m.faces[:, 2]] - m.vertices[m.faces[:, 0]])
+    acc = np.zeros((inv.max() + 1, 3))
+    for c in range(3):
+        np.add.at(acc, inv[m.faces[:, c]], fn)
+    n = acc[inv]; n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
+    return n
+geo = textured.dump(concatenate=True) if isinstance(textured, trimesh.Scene) else textured
+geo.vertex_normals = smooth_normals(geo)
+# matte material: the default glossy PBR gave hard specular patches on the pale anime skin
+mat = getattr(geo.visual, "material", None)
+if mat is not None:
+    if hasattr(mat, "roughnessFactor"):
+        mat.roughnessFactor = 1.0; mat.metallicFactor = 0.0
+    elif hasattr(mat, "to_pbr"):
+        pbr = mat.to_pbr(); pbr.roughnessFactor = 1.0; pbr.metallicFactor = 0.0; geo.visual.material = pbr
+geo.export(out / "textured.glb", include_normals=True)
+emit(stage="result", path=str(out / "textured.glb"))
