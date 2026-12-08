@@ -2,7 +2,7 @@
 services:
   bitda:
     platform: linux/amd64
-    image: gnuvil-ai/bitda:0.1.0
+    image: gnuvil-ai/bitda:0.1.1
     build:
       context: .
       target: service

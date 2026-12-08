@@ -20,6 +20,7 @@ ap.add_argument("--no-front", action="store_true")
 ap.add_argument("--no-upscale", action="store_true")
 ap.add_argument("--texture-size", type=int, default=2048)
 ap.add_argument("--no-palette-guard", action="store_true", help="keep colours the original art does not have")
+ap.add_argument("--no-color-match", action="store_true", help="keep the multiview model's colours on unseen sides")
 ap.add_argument("--feather-in", type=float, default=3.0, help="px from a silhouette where the art starts (2048 px view)")
 ap.add_argument("--feather-ramp", type=float, default=12.0, help="px over which the art fades in")
 a = ap.parse_args(); out = outdir(a)
@@ -156,6 +157,18 @@ del paint.models["multiview_model"]; torch.cuda.empty_cache()
 R = cfg.render_size
 with stage("upscale_views", upscaler=up is not None):
     views = [upscale(up, v, R) for v in views]
+
+
+if not a.no_color_match:
+    from colorgrade import grade_unseen_views
+    with stage("color_grade"):
+        views, report = grade_unseen_views(views, orig)
+    emit(stage="color_grade_report", **report)
+    strip = Image.new("RGB", (512 * len(views), 512))
+    for i, v in enumerate(views):
+        strip.paste(v.resize((512, 512)), (512 * i, 0))
+    (out / "views.png").replace(out / "views_raw.png")
+    strip.save(out / "views.png")
 
 if not a.no_front:
     with stage("front_align_cpu"):
