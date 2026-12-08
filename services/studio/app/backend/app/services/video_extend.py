@@ -11,6 +11,15 @@ from pathlib import Path
 from app.core.config import OUTPUTS_DIR
 
 FFMPEG = shutil.which("ffmpeg")
+# The Studio container allows 128 processes/threads. ffmpeg starts about one decoder thread per CPU core for
+# every input (20 on the AI VM) plus the x264 threads, so joining 5 clips failed with "Error while opening
+# encoder". Fixed counts keep any join well under the limit.
+DECODE_THREADS = "2"
+ENCODE_THREADS = "8"
+
+
+def _input(path: Path) -> list[str]:
+    return ["-threads", DECODE_THREADS, "-i", str(path)]
 
 
 class FfmpegMissingError(RuntimeError):
@@ -34,7 +43,7 @@ async def extract_last_frame(video: Path) -> bytes:
     ffmpeg = require_ffmpeg()
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "last.png"
-        await _run(ffmpeg, "-v", "error", "-y", "-sseof", "-0.2", "-i", str(video), "-update", "1", "-q:v", "1", str(out))
+        await _run(ffmpeg, "-v", "error", "-y", "-sseof", "-0.2", *_input(video), "-update", "1", "-q:v", "1", str(out))
         return out.read_bytes()
 
 
@@ -46,12 +55,12 @@ async def join_segments(segments: list[Path], name: str) -> Path:
     inputs: list[str] = []
     parts = []
     for i, seg in enumerate(segments):
-        inputs += ["-i", str(seg)]
+        inputs += _input(seg)
         parts.append(f"[{i}:v]setpts=PTS-STARTPTS[v{i}]" if i == 0 else f"[{i}:v]trim=start_frame=1,setpts=PTS-STARTPTS[v{i}]")
     chain = "".join(f"[v{i}]" for i in range(len(segments)))
     graph = ";".join(parts) + f";{chain}concat=n={len(segments)}:v=1:a=0[out]"
     await _run(ffmpeg, "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[out]",
-               "-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", str(out))
+               "-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", ENCODE_THREADS, str(out))
     return out
 
 
@@ -93,7 +102,7 @@ async def join_scenes(clips: list[Path], transition: str, name: str, fade_second
     inputs: list[str] = []
     prep = []
     for i, clip in enumerate(clips):
-        inputs += ["-i", str(clip)]
+        inputs += _input(clip)
         prep.append(
             f"[{i}:v]fps={fps},scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v{i}]"
@@ -116,5 +125,6 @@ async def join_scenes(clips: list[Path], transition: str, name: str, fade_second
 
     out = OUTPUTS_DIR / f"{name}.mp4"
     await _run(ffmpeg, "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[out]",
-               "-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", "-r", f"{fps}", str(out))
+               "-c:v", "libx264", "-crf", "17", "-pix_fmt", "yuv420p", "-r", f"{fps}", "-threads", ENCODE_THREADS,
+               str(out))
     return out

@@ -126,6 +126,22 @@ class HqWorkflowTests(unittest.TestCase):
 
 
 @unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class JoinThreadTests(unittest.TestCase):
+    def test_every_input_and_the_encoder_have_a_thread_cap(self):
+        from app.services import video_extend
+        run = AsyncMock()
+        clips = [Path(f"/tmp/clip{i}.mp4") for i in range(5)]
+        with patch.object(video_extend, "FFMPEG", "ffmpeg"), patch.object(video_extend, "_run", run):
+            asyncio.run(video_extend.join_segments(clips, "joined"))
+        args = list(run.await_args.args)
+        self.assertEqual(args.count("-i"), 5)
+        for i, arg in enumerate(args):
+            if arg == "-i":
+                self.assertEqual(args[i - 2:i], ["-threads", video_extend.DECODE_THREADS])
+        self.assertEqual(args[-3:-1], ["-threads", video_extend.ENCODE_THREADS])
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
 class VideoModelsEndpointTests(unittest.TestCase):
     def test_gguf_only_installs_are_available(self):
         client = video.comfyui_client
