@@ -161,6 +161,33 @@ class ColorMatchTests(unittest.TestCase):
 
 
 @unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class VideoUpscaleTests(unittest.TestCase):
+    def test_seedvr2_3b_and_its_vae_are_picked(self):
+        unets = ["Wan2.2-TI2V-5B-Q8_0.gguf", "seedvr2_7b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors"]
+        vaes = ["wan2.2_vae.safetensors", "seedvr2_ema_vae_fp16.safetensors"]
+        self.assertEqual(video.pick_seedvr2(unets, vaes),
+                         ("seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_ema_vae_fp16.safetensors"))
+        self.assertEqual(video.pick_seedvr2(["noobai.safetensors"], vaes), (None, "seedvr2_ema_vae_fp16.safetensors"))
+
+    def test_workflow_upscales_with_the_source_frame_rate(self):
+        from app.services.workflow_service import build_seedvr2_upscale_workflow
+        wf = build_seedvr2_upscale_workflow("clip.mp4", "seedvr2_3b.safetensors", "seedvr2_vae.safetensors", 2, "lab", 7)
+        self.assertEqual(wf["1"]["inputs"]["file"], "clip.mp4")
+        self.assertEqual(wf["3"]["inputs"]["resize_type.multiplier"], 2)
+        self.assertEqual(wf["8"]["inputs"]["unet_name"], "seedvr2_3b.safetensors")
+        self.assertEqual(wf["10"]["inputs"]["steps"], 1)
+        self.assertEqual(wf["13"]["inputs"]["color_correction_method"], "lab")
+        self.assertEqual(wf["14"]["inputs"]["fps"], ["2", 2])
+        self.assertEqual(wf["15"]["class_type"], "SaveVideo")
+
+    def test_fps_is_read_from_ffmpeg_output(self):
+        err = "Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 480x704, 3979 kb/s, 24 fps, 24 tbr, 12288 tbn"
+        self.assertEqual(video.parse_ffmpeg_fps(err), 24.0)
+        self.assertEqual(video.parse_ffmpeg_fps("Stream: Video: h264, 480x704, 23.98 fps"), 23.98)
+        self.assertIsNone(video.parse_ffmpeg_fps("no video here"))
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
 class JoinThreadTests(unittest.TestCase):
     def test_every_input_and_the_encoder_have_a_thread_cap(self):
         from app.services import video_extend

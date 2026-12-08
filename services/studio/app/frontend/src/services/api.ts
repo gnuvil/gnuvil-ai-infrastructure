@@ -358,6 +358,16 @@ export interface VideoModelsInfo {
   available: boolean
   hq_available: boolean
   interpolation_available?: boolean
+  upscale_available?: boolean
+}
+
+export async function videoUpscale(generationId: number, scale = 2): Promise<GenerateResponse> {
+  const res = await fetch('/api/video_upscale', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ generation_id: generationId, scale }),
+  })
+  return handleJson<GenerateResponse>(res)
 }
 
 export async function videoInterpolate(generationId: number, multiplier: number): Promise<GenerateResponse> {

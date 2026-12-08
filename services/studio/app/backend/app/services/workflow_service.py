@@ -368,6 +368,44 @@ def build_upscale_workflow(image_name: str, model_name: str, scale_by: float, ke
     return workflow
 
 
+def build_seedvr2_upscale_workflow(
+    video_name: str, unet: str, vae: str, scale: int, color_correction: str, seed: int
+) -> dict:
+    """SeedVR2 video upscale/restoration of a file in ComfyUI's input folder (ComfyUI's built-in nodes).
+
+    Mirrors ComfyUI's "Upscale Video (SeedVR2 3B Int8)" blueprint: lanczos resize, one sampling step per
+    temporal chunk (chunk size chosen automatically to fit free VRAM), colour matched back to the resized
+    input. The source frame rate is taken from the video itself.
+    """
+    return {
+        "1": {"class_type": "LoadVideo", "inputs": {"file": video_name}},
+        "2": {"class_type": "GetVideoComponents", "inputs": {"video": ["1", 0]}},
+        "3": {"class_type": "ResizeImageMaskNode", "inputs": {
+            "input": ["2", 0], "resize_type": "scale by multiplier", "resize_type.multiplier": scale,
+            "scale_method": "lanczos"}},
+        "4": {"class_type": "SeedVR2Preprocess", "inputs": {"resized_images": ["3", 0]}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
+        "6": {"class_type": "VAEEncodeTiled", "inputs": {
+            "pixels": ["4", 0], "vae": ["5", 0], "tile_size": 512, "overlap": 128, "temporal_size": 64,
+            "temporal_overlap": 8}},
+        "7": {"class_type": "SeedVR2TemporalChunk", "inputs": {"latent": ["6", 0], "temporal_overlap": 0, "chunking_mode": "auto"}},
+        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
+        "9": {"class_type": "SeedVR2Conditioning", "inputs": {"model": ["8", 0], "vae_conditioning": ["7", 0]}},
+        "10": {"class_type": "KSampler", "inputs": {
+            "model": ["8", 0], "positive": ["9", 0], "negative": ["9", 1], "latent_image": ["7", 0],
+            "seed": seed, "steps": 1, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+        "11": {"class_type": "SeedVR2TemporalMerge", "inputs": {"latents": ["10", 0], "temporal_overlap": ["7", 1]}},
+        "12": {"class_type": "VAEDecodeTiled", "inputs": {
+            "samples": ["11", 0], "vae": ["5", 0], "tile_size": 512, "overlap": 128, "temporal_size": 64,
+            "temporal_overlap": 8}},
+        "13": {"class_type": "SeedVR2PostProcessing", "inputs": {
+            "images": ["12", 0], "original_resized_images": ["3", 0], "color_correction_method": color_correction}},
+        "14": {"class_type": "CreateVideo", "inputs": {"images": ["13", 0], "fps": ["2", 2]}},
+        "15": {"class_type": "SaveVideo", "inputs": {
+            "video": ["14", 0], "filename_prefix": "video/local_image_ai_upscaled", "format": "auto", "codec": "auto"}},
+    }
+
+
 def build_interpolation_workflow(video_name: str, model_name: str, multiplier: int, fps: float) -> dict:
     """Interpolates an existing video file that sits in ComfyUI's input folder."""
     return {

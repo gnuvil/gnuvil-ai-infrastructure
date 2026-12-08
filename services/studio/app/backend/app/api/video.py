@@ -15,6 +15,7 @@ from app.services.request_logging import log_generation_request
 from app.services.workflow_service import (
     apply_interpolation,
     build_interpolation_workflow,
+    build_seedvr2_upscale_workflow,
     build_video_hq_workflow,
     build_video_workflow,
 )
@@ -51,6 +52,27 @@ def wants_hq(quality: str, has_image: bool, hq_ready: bool) -> bool:
     """The 14B path only when asked for by name: on the AI VM (15 GB RAM) one clip took ~14 min and filled
     swap, so "auto" (the old default, still sent by API callers) now means the fast 5B path."""
     return has_image and hq_ready and quality == "high"
+
+
+SEEDVR2_HINT = "seedvr2"
+UPSCALE_MAX_SIDE = 1664  # 960x1408 (2x of 480x704) was run on the V100; larger outputs are refused
+UPSCALE_COLOR_METHODS = ("lab", "wavelet", "adain", "none")
+
+
+def pick_seedvr2(unets: list[str], vaes: list[str]) -> tuple[Optional[str], Optional[str]]:
+    """SeedVR2 model (3B preferred: it fits the V100 next to its activations) and its VAE, or None."""
+    models = [n for n in unets if SEEDVR2_HINT in n.lower()]
+    models.sort(key=lambda n: (0 if "3b" in n.lower() else 1, n))
+    vae = next((n for n in vaes if SEEDVR2_HINT in n.lower() or "ema_vae" in n.lower()), None)
+    return (models[0] if models else None), vae
+
+
+def parse_ffmpeg_fps(stderr: str) -> Optional[float]:
+    """The frame rate from `ffmpeg -i` output (the Studio image has ffmpeg but no ffprobe)."""
+    import re
+
+    match = re.search(r"(\d+(?:\.\d+)?) fps", stderr)
+    return float(match.group(1)) if match else None
 
 
 def max_segments(use_hq: bool) -> int:
@@ -187,6 +209,7 @@ async def video_models():
         "available": bool(models and text and any("2.2" in v for v in vaes)),
         "hq_available": bool(hq["available"] and text and any("2.1" in v for v in vaes)),
         "interpolation_available": bool(await comfyui_client.get_interpolation_models()),
+        "upscale_available": all(pick_seedvr2(await comfyui_client.get_unets(), await comfyui_client.get_vaes())),
         "limits": {
             "max_pixels": MAX_PIXELS,
             "max_frames": MAX_FRAMES,
@@ -556,8 +579,15 @@ async def _video_fps(path: Path) -> float:
     import shutil
 
     ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
-        return 16.0
+    if not ffprobe:  # the Studio image ships ffmpeg only; without this every clip was treated as 16 fps
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return 16.0
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-hide_banner", "-i", str(path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        _, err = await proc.communicate()
+        return parse_ffmpeg_fps(err.decode(errors="ignore")) or 16.0
     proc = await asyncio.create_subprocess_exec(
         ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate", "-of", "default=nw=1:nk=1", str(path),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -568,3 +598,62 @@ async def _video_fps(path: Path) -> float:
         return float(num) / float(den)
     except (ValueError, ZeroDivisionError):
         return 16.0
+
+
+class UpscaleVideoRequest(BaseModel):
+    generation_id: int
+    scale: int = 2
+    color_correction: str = "lab"
+
+
+@router.post("/video_upscale", response_model=GenerateResponse)
+async def video_upscale(req: UpscaleVideoRequest):
+    """Upscale and restore an already generated video with SeedVR2 (a new gallery entry; the source stays)."""
+    if not await comfyui_client.is_available():
+        raise HTTPException(status_code=503, detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.")
+    if req.scale != 2:
+        raise HTTPException(status_code=400, detail="업스케일 배수는 2만 지원합니다.")
+    if req.color_correction not in UPSCALE_COLOR_METHODS:
+        raise HTTPException(status_code=400, detail=f"색 보정 방식은 {', '.join(UPSCALE_COLOR_METHODS)} 중 하나여야 합니다.")
+    row = db.get_generation(req.generation_id)
+    if row is None or not row["image_path"] or row["media_type"] != "video":
+        raise HTTPException(status_code=404, detail="업스케일할 영상 기록을 찾을 수 없습니다.")
+    width, height = (row["width"] or 0) * req.scale, (row["height"] or 0) * req.scale
+    if max(width, height) > UPSCALE_MAX_SIDE:
+        raise HTTPException(status_code=400, detail=f"결과가 너무 큽니다 ({width}x{height}). 긴 변 {UPSCALE_MAX_SIDE}px까지만 업스케일합니다.")
+    src = output_files.find_result(row["image_path"])
+    if src is None:
+        raise HTTPException(status_code=404, detail="영상 파일을 찾을 수 없습니다.")
+    unet, vae = pick_seedvr2(await comfyui_client.get_unets(), await comfyui_client.get_vaes())
+    if not (unet and vae):
+        raise HTTPException(status_code=400, detail="SeedVR2 모델이 없습니다. services/studio/fetch-seedvr2.sh로 받으세요.")
+
+    upload = await comfyui_client.upload_image(f"upscale_{src.name}", src.read_bytes())
+    seed = row["seed"] if row["seed"] is not None else 0
+    workflow = build_seedvr2_upscale_workflow(upload["name"], unet, vae, req.scale, req.color_correction, seed)
+    generation_id = db.create_generation(
+        prompt=f"[업스케일 x{req.scale}] {row['prompt']}",
+        negative_prompt=row["negative_prompt"],
+        model=unet,
+        loras=[],
+        seed=seed,
+        steps=1,
+        cfg=1.0,
+        width=width,
+        height=height,
+        sampler="seedvr2",
+        parent_image_id=req.generation_id,
+        status="queued",
+        media_type="video",
+        frames=row["frames"] or 0,
+    )
+    await queue_service.enqueue(
+        generation_id,
+        workflow,
+        timeout=queue_service.VIDEO_WAIT_TIMEOUT_SECONDS,
+        dimensions=(width, height),
+        free_before=True,
+        progress_nodes=("10",),
+        stage_names={"10": "업스케일 (SeedVR2)"},
+    )
+    return GenerateResponse(generation_id=generation_id, prompt_id="", status="queued")

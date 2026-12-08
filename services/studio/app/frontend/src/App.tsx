@@ -3,6 +3,7 @@ import {
   videoGenerate,
   getVideoModels,
   videoInterpolate,
+  videoUpscale,
   getUpscaleModels,
   upscaleImage,
   getLoraInfo,
@@ -225,6 +226,7 @@ function App() {
   const [videoSegments, setVideoSegments] = useState(1)
   const [videoInterp, setVideoInterp] = useState(1)
   const [interpAvailable, setInterpAvailable] = useState(false)
+  const [videoUpscaleAvailable, setVideoUpscaleAvailable] = useState(false)
   const [upscaleAvailable, setUpscaleAvailable] = useState(false)
   const [videoSteps, setVideoSteps] = useState(20)
   const [contextCrop, setContextCrop] = useState<'auto' | 'always' | 'off'>('auto')
@@ -337,6 +339,7 @@ function App() {
       .then((m) => {
         setHqAvailable(m.hq_available)
         setInterpAvailable(!!m.interpolation_available)
+        setVideoUpscaleAvailable(!!m.upscale_available)
       })
       .catch(() => setHqAvailable(false))
   }, [videoSource])
@@ -355,6 +358,21 @@ function App() {
     ])
     try {
       const res = await videoInterpolate(generationId, 2)
+      followJob(aiMsgId, res.generation_id)
+    } catch (e) {
+      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
+    }
+  }
+
+  async function upscaleVideo(generationId: number) {
+    const aiMsgId = newId()
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: 'user', text: '🔍 이 영상을 2배로 업스케일' },
+      { id: aiMsgId, role: 'ai', status: 'queued', note: '🔍 SeedVR2 2배 업스케일: 디테일을 살려 크게 만듭니다. 원본 영상은 그대로 둡니다 (몇 분 걸림).' },
+    ])
+    try {
+      const res = await videoUpscale(generationId, 2)
       followJob(aiMsgId, res.generation_id)
     } catch (e) {
       setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
@@ -480,8 +498,14 @@ function App() {
   useEffect(() => {
     // the smooth button on existing videos needs to know about the model before a video source is chosen
     getVideoModels()
-      .then((m) => setInterpAvailable(!!m.interpolation_available))
-      .catch(() => setInterpAvailable(false))
+      .then((m) => {
+        setInterpAvailable(!!m.interpolation_available)
+        setVideoUpscaleAvailable(!!m.upscale_available)
+      })
+      .catch(() => {
+        setInterpAvailable(false)
+        setVideoUpscaleAvailable(false)
+      })
   }, [])
 
   useEffect(() => {
@@ -2018,11 +2042,18 @@ function App() {
                   {m.status === 'done' && m.imageUrl && isVideoUrl(m.imageUrl) && (
                     <>
                       <video src={m.imageUrl} controls loop muted autoPlay playsInline className="reveal rounded-xl max-w-full max-h-[70vh] shadow-2xl shadow-black/40 ring-1 ring-white/5" />
-                      {m.generationId && interpAvailable && (
-                        <button className="chip" onClick={() => smoothVideo(m.generationId!)}>
-                          🎞 부드럽게 (프레임 2배, 약 10초)
-                        </button>
-                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {m.generationId && interpAvailable && (
+                          <button className="chip" onClick={() => smoothVideo(m.generationId!)}>
+                            🎞 부드럽게 (프레임 2배, 약 10초)
+                          </button>
+                        )}
+                        {m.generationId && videoUpscaleAvailable && (
+                          <button className="chip" onClick={() => upscaleVideo(m.generationId!)}>
+                            🔍 2배 업스케일 (SeedVR2, 몇 분)
+                          </button>
+                        )}
+                      </div>
                     </>
                   )}
                   {m.status === 'done' && m.imageUrl && !isVideoUrl(m.imageUrl) && (
