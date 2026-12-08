@@ -125,12 +125,16 @@ class DiscordBotClient:
         except Exception as exc:
             raise DeliveryError('Discord request failed') from exc
 
-    def send_dm(self, discord_id, content=None, *, embeds=(), buttons=()):
+    def send_dm(self, discord_id, content=None, *, embeds=(), buttons=(), nonce=None):
         if (not isinstance(discord_id, str) or not SNOWFLAKE.fullmatch(discord_id)
                 or not (content is None or isinstance(content, str) and 1 <= len(content) <= 2000)
                 or not (content or embeds)):
             raise ValueError('Invalid Discord message')
         message = {'allowed_mentions': {'parse': []}, 'components': _row(buttons)}
+        if nonce is not None:
+            if not isinstance(nonce, str) or not 1 <= len(nonce) <= 25:
+                raise ValueError('Invalid Discord message nonce')
+            message.update(nonce=nonce, enforce_nonce=True)
         if content:
             message['content'] = content
         if embeds:

@@ -1,6 +1,7 @@
 """Deliver persisted notification events with bounded retries and live preferences."""
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 
 from discord_bot_client import DeliveryError, DeliveryRateLimited
 from discord_messages import notice_embed, portal_button
@@ -130,8 +131,11 @@ class Outbox:
         embed = notice_embed(row["event"], threshold=row["threshold"], lease=view, now=now,
                              number=row["object_id"] if row["category"] != "test" else None,
                              extend_button=any(item.get("style") == 1 for item in buttons))
+        # A send may succeed before SQLite can record delivery. Reuse the nonce on retry.
+        delivery_key = f"{row['id']}:{row['created_at']}:{row['discord_id']}"
+        nonce = sha256(delivery_key.encode("ascii")).hexdigest()[:25]
         try:
-            self.client.send_dm(row["discord_id"], embeds=[embed], buttons=buttons)
+            self.client.send_dm(row["discord_id"], embeds=[embed], buttons=buttons, nonce=nonce)
         except ValueError:
             # A message that can never be valid must not block every notice behind it.
             with self.store.transaction() as db:
