@@ -19,7 +19,7 @@ from platform_sandbox import RuntimeRefused
 from platform_gpu_runtime import GpuDockerRuntime, GPU_LABEL
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 from platform_scheduler import Scheduler
-from platform_state import Store, validate_spec, utcnow
+from platform_state import Principal, Store, validate_spec, utcnow
 
 GPU = 'GPU-12345678-1234-1234-1234-123456789abc'
 STARTED = '2026-01-01T00:00:00.000000000Z'
@@ -133,7 +133,7 @@ class GpuRuntimeTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT exit_code FROM gpu_lease_workloads').fetchone()[0], 0)
         self.assertFalse(any(args[0] in {'kill', 'stop', 'rm', 'pull'} for args, _ in self.command.calls))
 
-    def test_gpu_web_routes_only_the_active_owner_and_drains_before_signalling(self):
+    def test_gpu_web_sharing_and_drain_before_signalling(self):
         self.store.cancel(MEMBER, self.lease)
         service_id = "web-gpu"
         spec = validate_spec({**SPEC, "id": service_id, "mode": "service", "gpu": True}, POLICY)
@@ -169,12 +169,21 @@ class GpuRuntimeTests(unittest.TestCase):
         self.assertEqual(self.row()['status'], 'ready')
         with self.assertRaises(GpuQueueUnavailable):
             queue.cleanup(ADMIN, self.lease, self.runtime)
+        address = f"172.20.0.2:{spec['port']}"
+        outsider = Principal("outsider", frozenset())
+        self.assertEqual(self.row()["visibility"], "members")
+        self.assertEqual(self.runtime.web_route(MEMBER, service_id), address)
+        self.assertEqual(self.runtime.web_route(OTHER, service_id), address)
+        with self.assertRaises(PermissionError):
+            self.runtime.web_route(outsider, service_id)
+        queue.update_sharing(MEMBER, self.lease, "accounts", outsider.uid)
+        self.assertEqual(self.runtime.web_route(outsider, service_id), address)
         with self.assertRaises(PermissionError):
             self.runtime.web_route(OTHER, service_id)
-        self.assertEqual(self.runtime.web_route(MEMBER, service_id), f"172.20.0.2:{spec['port']}")
         queue.release(MEMBER, self.lease)
-        with self.assertRaises(PermissionError):
-            self.runtime.web_route(MEMBER, service_id)
+        for principal in (MEMBER, OTHER, outsider):
+            with self.assertRaises(PermissionError):
+                self.runtime.web_route(principal, service_id)
         with patch("platform_gpu_runtime.hold_drain_services", side_effect=[False, True, True]):
             self.scheduler.tick(now + timedelta(seconds=2))
             self.assertEqual(self.row()['status'], 'draining')

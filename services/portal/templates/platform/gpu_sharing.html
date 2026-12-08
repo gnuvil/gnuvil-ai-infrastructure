@@ -1,0 +1,16 @@
+<fieldset class="stack-sm" data-lease-sharing>
+  <legend class="label">공개 범위</legend>
+  <div class="form-grid">
+    <label class="field"><span class="label">접속할 수 있는 사람</span>
+      <select class="select" name="visibility">
+        {% for value, label in [('private', '비공개'), ('members', '동아리원 공개'), ('accounts', '특정 계정에 공개')] %}
+          <option value="{{ value }}"{% if (visibility|default('members')) == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field" data-shared-accounts><span class="label">공개할 사용자 UID</span>
+      <textarea class="input" name="accounts" rows="2" maxlength="1024">{{ accounts|default('') }}</textarea>
+      <span class="hint">특정 계정에 공개할 때 상대방의 사용자 설정에 있는 UID를 쉼표나 줄바꿈으로 구분해 최대 8개 입력하세요.</span>
+    </label>
+  </div>
+</fieldset>

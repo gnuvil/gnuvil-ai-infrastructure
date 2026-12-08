@@ -10,7 +10,7 @@ from pathlib import Path
 import secrets
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -232,7 +232,7 @@ async def member_catalog(request, service_id=None):
 
 
 async def viewer_queue(request):
-    """The viewer's view of the lease queue, so cards can offer access only to the holder.
+    """The viewer's view of the lease queue, so cards can offer links to permitted viewers.
 
     Display only: the gateway and Controller enforce access. Unknown means no access link.
     """
@@ -294,12 +294,17 @@ async def gpu_history(seconds: int = 3600):
         return JSONResponse({"detail": "GPU 기록을 가져올 수 없습니다."}, status_code=503)
 
 
-@app.get("/models/manage", response_class=HTMLResponse)
+def require_model_member(request: Request):
+    if not nav_state(request)["role"]:
+        raise HTTPException(status_code=403, detail="동아리 회원 권한이 필요합니다.")
+
+
+@app.get("/models/manage", response_class=HTMLResponse, dependencies=[Depends(require_model_member)])
 async def manage_models(request: Request):
     return render(request, "models.html", await snapshot())
 
 
-@app.get("/models")
+@app.get("/models", dependencies=[Depends(require_model_member)])
 async def models():
     try:
         result = await controller_request({"action": "models"})
@@ -310,7 +315,7 @@ async def models():
         return JSONResponse({"detail": "모델 목록을 확인할 수 없습니다."}, status_code=503)
 
 
-@app.post("/models/{action}")
+@app.post("/models/{action}", dependencies=[Depends(require_model_member)])
 async def model_action(request: Request, action: str):
     fields = {"inspect": ("url", "model-inspect"), "download": ("name", "model-download"), "delete": ("name", "model-delete")}
     if action not in fields:
