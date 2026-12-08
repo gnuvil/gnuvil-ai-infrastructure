@@ -7,7 +7,7 @@ from platform_auth import UID
 
 
 def sharing_values(visibility, accounts):
-    if visibility not in ("private", "members", "accounts", "public"):
+    if visibility not in ("private", "members", "accounts"):
         raise ValueError("공개 범위를 선택하세요.")
     if not isinstance(accounts, str) or len(accounts) > 1024:
         raise ValueError("계정 UID 입력을 확인하세요.")
@@ -21,10 +21,6 @@ def sharing_values(visibility, accounts):
 
 def can_access(lease, principal, policy):
     visibility = lease["visibility"]
-    if visibility == "public":
-        return True
-    if principal is None:
-        return False
     member = bool(principal.groups.intersection(
         (policy["roles"]["member_group"], policy["roles"]["admin_group"])))
     if member and lease["owner_uid"] == principal.uid:

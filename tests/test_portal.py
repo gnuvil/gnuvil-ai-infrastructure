@@ -822,6 +822,15 @@ class WebTests(unittest.TestCase):
         self.client.get("/", headers=self.headers)
         return {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
 
+    def model_headers(self, *, csrf=False):
+        token = "p" * 48
+        auth = patch.object(web.platform_ui, "SECRET", token)
+        auth.start()
+        self.addCleanup(auth.stop)
+        headers = self.csrf_headers() if csrf else self.headers
+        return {**headers, "X-Platform-Identity-Token": token, "X-Authentik-Uid": "member",
+                "X-Authentik-Groups": "gnuvil-members"}
+
     def test_unauthenticated_rejected_but_liveness_works(self):
         self.assertEqual(self.client.get("/").status_code, 403)
         self.assertEqual(self.client.post("/services/gpu-smoke/start").status_code, 403)
@@ -882,12 +891,13 @@ class WebTests(unittest.TestCase):
     def test_model_management_requires_authentication_csrf_and_confirmation(self):
         self.assertEqual(self.client.get('/models').status_code, 403)
         self.assertEqual(self.client.post('/models/delete', headers=self.headers, json={'name': 'test.gguf', 'confirm': True}).status_code, 403)
-        headers = self.csrf_headers()
+        headers = self.model_headers(csrf=True)
         self.assertEqual(self.client.post('/models/delete', headers=headers, json={'name': 'test.gguf', 'confirm': False}).status_code, 400)
         self.assertNotIn('model-delete', [call.args[0]['action'] for call in self.request.call_args_list])
 
     def test_service_filters_model_page_and_gpu_summary_are_present(self):
-        response = self.client.get('/', headers=self.headers)
+        headers = self.model_headers()
+        response = self.client.get('/', headers=headers)
         self.assertEqual(response.status_code, 200)
         self.assertIn('id="gpu-activity-title"', response.text)
         self.assertIn('id="gpu-history-card"', response.text)
@@ -895,7 +905,7 @@ class WebTests(unittest.TestCase):
         listing = self.client.get('/services', headers=self.headers)
         self.assertIn('id="service-category"', listing.text)
         self.assertIn('id="service-type"', listing.text)
-        models = self.client.get('/models/manage', headers=self.headers)
+        models = self.client.get('/models/manage', headers=headers)
         self.assertIn('id="model-page"', models.text)
         self.assertIn('id="model-search"', models.text)
         self.assertIn('id="model-download"', models.text)
@@ -1014,7 +1024,7 @@ class WebTests(unittest.TestCase):
                 self.assertNotIn("hx-post=", html)
 
     def test_large_body_and_forged_confirmation_rejected(self):
-        headers = self.csrf_headers()
+        headers = self.model_headers(csrf=True)
         self.request.reset_mock()
         self.assertEqual(self.client.post("/models/delete", headers=headers, content="x" * 4096).status_code, 400)
         self.assertEqual(self.client.post("/models/delete", headers=headers, json={"name": "a.gguf", "confirm": "yes"}).status_code, 400)

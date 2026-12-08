@@ -27,7 +27,7 @@
     <a class="sidebar-brand" href="/"><span class="brand-logo"><img src="/static/gnuvil-logo.png" alt="그누빌" width="112" height="112"></span><span class="nav-label">AI Lab<small>공유 GPU 플랫폼</small></span></a>
     <nav class="sidebar-nav" id="sidebar-nav" aria-label="플랫폼 메뉴">
       <span class="nav-caption nav-label">WORKSPACE</span>
-      {% for href, key, glyph, label in [('/', 'dashboard', 'dashboard', '대시보드'), ('/services', 'services', 'grid', '서비스'), ('/platform', 'my', 'package', '내 서비스'), ('/platform/queue', 'queue', 'queue', 'GPU 작업 큐'), ('/platform/jobs', 'jobs', 'history', '작업 이력'), ('/models/manage', 'models', 'brain', '모델 관리')] %}
+      {% for href, key, glyph, label in [('/', 'dashboard', 'dashboard', '대시보드'), ('/services', 'services', 'grid', '서비스'), ('/platform', 'my', 'package', '내 서비스'), ('/platform/queue', 'queue', 'queue', 'GPU 작업 큐'), ('/platform/jobs', 'jobs', 'history', '작업 이력'), ('/models/manage', 'models', 'brain', '모델 관리')] if key != 'models' or nav.role %}
       <a class="nav-link" href="{{ href }}"{% if active_page == key %} aria-current="page"{% endif %} title="{{ label }}">{{ icon(glyph) }}<span class="nav-label">{{ label }}</span></a>
       {% endfor %}
       <span class="nav-caption nav-label">ACCOUNT</span>

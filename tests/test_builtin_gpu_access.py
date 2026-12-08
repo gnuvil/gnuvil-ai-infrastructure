@@ -84,7 +84,7 @@ class BuiltinAccessTests(unittest.TestCase):
             runtime = BuiltinRuntime(POLICY, Mock(), store, Mock(), {"services": {"comfyui": {}}},
                                      project="project", compose={})
             queue = GpuQueue(store, available=True, builtins=runtime.builtins)
-            lease = queue.request(MEMBER, "builtin:comfyui", 60)
+            lease = queue.request(MEMBER, "builtin:comfyui", 60, visibility="private")
             proof = {"gpu": "test", "targets": {"comfyui": ["id"], "studio": ["companion"]}}
             runtime._proof = Mock(return_value=proof)
             with store.transaction() as db:

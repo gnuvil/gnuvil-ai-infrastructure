@@ -177,8 +177,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     def identity(request, *, gateway=False):
         header_names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
         values = {key: request.headers.getlist(name) for key, name in header_names.items()}
-        if len(values["token"]) != 1 or any(len(value) > 1 or (not value and not gateway)
-                                               for value in values.values()):
+        if (len(values["token"]) != 1 or len(values["uid"]) != 1
+                or len(values["groups"]) > 1 or (not values["groups"] and not gateway)):
             raise PermissionError("Missing or duplicate identity header")
         assertion = {key: value[0] if value else "" for key, value in values.items()}
         authenticate(assertion, SECRET, POLICY, gateway=gateway)

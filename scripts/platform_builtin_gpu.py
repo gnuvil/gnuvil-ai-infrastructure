@@ -17,7 +17,7 @@ NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "bitd
          "gpu-smoke": "GPU 진단 (gpu-smoke)"}
 # A web page fires many requests at once. Re-inspecting the containers for each one
 # exceeded the portal's 4 s budget while a model loaded, so a confirmed container
-# match is reused briefly; the lease's owner, state and expiry are read every time.
+# match is reused briefly; lease scope, owner, state and expiry are read every time.
 PROOF_REUSE_SECONDS = 10
 
 
@@ -33,7 +33,7 @@ class BuiltinRuntime(GpuDockerRuntime):
         if target not in ("comfyui", "studio", "llamacpp", "bitda"):
             raise PermissionError("내장 GPU 서비스를 확인할 수 없습니다.")
         group = "comfyui" if target == "studio" else target
-        # A lease the scheduler could not re-check stays usable by its owner while
+        # A lease the scheduler could not re-check stays usable within its access scope while
         # the exact workload it started is still the one running (checked below).
         with closing(self.store.connect()) as db:
             binding = db.execute("""SELECT b.*, l.owner_uid, l.visibility, l.shared_uids

@@ -792,7 +792,7 @@ class Store:
             if version == 28:
                 columns = {row["name"] for row in db.execute("PRAGMA table_info(leases)")}
                 for column, definition in (
-                    ("visibility", "TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','members','accounts','public'))"),
+                    ("visibility", "TEXT NOT NULL DEFAULT 'members' CHECK (visibility IN ('private','members','accounts'))"),
                     ("shared_uids", "TEXT NOT NULL DEFAULT '[]'"),
                 ):
                     if column not in columns:
@@ -1046,7 +1046,7 @@ class Store:
 
     def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None,
                       scheduled_at=None, duration_mode="fixed", minimum_minutes=None,
-                      visibility="private", shared_uids="[]"):
+                      visibility="members", shared_uids="[]"):
         role(principal, self.policy)
         if not isinstance(gpu_group, str) or not SERVICE_ID.fullmatch(gpu_group) or gpu_group != service_id:
             raise ValueError("서비스의 GPU 그룹이 일치하지 않습니다.")

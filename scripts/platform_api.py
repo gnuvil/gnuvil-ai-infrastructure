@@ -123,7 +123,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         authorize(principal, data["id"])
         return {"ok": True}
     if action == "platform-web-route" and set(data) == {"id"}:
-        # Only member GPU web services exist, and only the lease owner reaches them.
+        # The runtime checks the active lease and its access scope.
         if (not isinstance(data["id"], str) or not getattr(gpu_runtime, "web_route", None)
                 or data["id"] not in getattr(gpu_runtime, "web_services", ())):
             raise PermissionError("웹 서비스 접근 권한을 확인할 수 없습니다.")
@@ -157,7 +157,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         with updater.reservation_admission() if updater and "scheduled_at" in data else nullcontext():
             return {"ok": True, "lease_id": queue.request(
                 principal, data["id"], data["minutes"], name=data.get("name"),
-                visibility=data.get("visibility", "private"), accounts=data.get("accounts", ""), **options)}
+                visibility=data.get("visibility", "members"), accounts=data.get("accounts", ""), **options)}
     if action == "platform-gpu-sharing" and set(data) == {"lease_id", "visibility", "accounts"}:
         queue = GpuQueue(store, available=gpu_enabled, web_services=getattr(gpu_runtime, "web_services", ()))
         queue.update_sharing(principal, data["lease_id"], data["visibility"], data["accounts"])

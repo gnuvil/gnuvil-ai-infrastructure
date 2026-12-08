@@ -194,8 +194,11 @@ class PlatformWebTests(unittest.TestCase):
         self.dispatcher.gpu_runtime, self.dispatcher.gpu_enabled = runtime, True
         request_form = {"id": "builtin:llamacpp", "minutes": "60", "visibility": "accounts", "accounts": "friend"}
         page = self.client.get("/platform/queue", headers=self.headers)
-        self.assertIn("동아리원 공개", page.text)
+        self.assertIn('<option value="members" selected>동아리원 공개</option>', page.text)
+        self.assertNotIn('<option value="public"', page.text)
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        self.assertEqual(self.client.post("/platform/gpu-request", headers=headers,
+                                          data={**request_form, "visibility": "public"}).status_code, 400)
         self.assertEqual(self.client.post("/platform/gpu-request", headers=headers, data=request_form).status_code, 200)
         with store.transaction() as db:
             lease = db.execute("SELECT id, visibility, shared_uids FROM leases").fetchone()
@@ -205,16 +208,25 @@ class PlatformWebTests(unittest.TestCase):
             db.execute("UPDATE builtin_gpu_leases SET workload=? WHERE lease_id=?", (json.dumps(proof), lease["id"]))
 
         path = "/internal/builtin-gpu-access"
-        guest = {"X-Portal-Token": "a" * 48, "X-Platform-Identity-Token": TOKEN,
-                 "X-Member-Service": "llamacpp", "X-Member-Route-Token": "g" * 48}
-        friend = {**guest, "X-Authentik-Uid": "friend", "X-Authentik-Groups": "other"}
-        member = {**guest, "X-Authentik-Uid": "another", "X-Authentik-Groups": "gnuvil-members"}
+        gateway = {"X-Portal-Token": "a" * 48, "X-Platform-Identity-Token": TOKEN,
+                   "X-Member-Service": "llamacpp", "X-Member-Route-Token": "g" * 48}
+        friend = {**gateway, "X-Authentik-Uid": "friend"}
+        member = {**gateway, "X-Authentik-Uid": "another", "X-Authentik-Groups": "gnuvil-members"}
         sharing = "/platform/gpu-sharing"
         with patch.object(platform_ui, "MEMBER_ROUTE_TOKEN", "g" * 48):
             self.assertEqual(self.client.get(path, headers=friend).status_code, 204)
             self.assertEqual(self.client.get(path, headers=member).status_code, 403)
-            self.assertEqual(self.client.get(path, headers=guest).status_code, 403)
-            self.assertEqual(self.client.get("/platform/queue", headers=guest).status_code, 403)
+            self.assertEqual(self.client.get(path, headers=gateway).status_code, 403)
+            self.assertEqual(self.client.get(path, headers={**member, "X-Authentik-Uid": ""}).status_code, 403)
+            self.assertEqual(self.client.get(path, headers={**friend, "X-Platform-Identity-Token": "forged"}).status_code, 403)
+            # The same account, with or without a group assertion, cannot reach management endpoints.
+            for identity in (friend, {**friend, "X-Authentik-Groups": "external"}):
+                for url in ("/platform/queue", "/platform/admin", "/models/manage", "/models"):
+                    self.assertEqual(self.client.get(url, headers=identity).status_code, 403)
+                csrf = {"Origin": headers["Origin"], "X-CSRF-Token": headers["X-CSRF-Token"]}
+                self.assertEqual(self.client.post("/models/delete", headers={**identity, **csrf},
+                                                  json={"name": "example.gguf", "confirm": True}).status_code, 403)
+                self.assertEqual(self.client.post(sharing, headers={**identity, **csrf}, data=request_form).status_code, 403)
             fields = {"lease_id": str(lease["id"]), "visibility": "members", "accounts": ""}
             self.assertEqual(self.client.post(sharing, headers={**headers, "X-Authentik-Uid": "another"},
                                               data=fields).status_code, 403)
@@ -222,14 +234,13 @@ class PlatformWebTests(unittest.TestCase):
             self.assertEqual(self.client.get(path, headers=member).status_code, 204)
             self.assertEqual(self.client.get(path, headers=friend).status_code, 403)
 
-            fields["visibility"] = "public"
-            self.assertEqual(self.client.post(sharing, headers=headers, data=fields).status_code, 200)
-            self.assertEqual(self.client.get(path, headers=guest).status_code, 204)
-            self.assertEqual(self.client.get(path, headers={**guest, "X-Platform-Identity-Token": "forged"}).status_code, 403)
+            self.assertEqual(self.client.post(sharing, headers=headers,
+                                              data={**fields, "visibility": "public"}).status_code, 400)
+            self.assertEqual(self.client.get(path, headers=member).status_code, 204)
             fields["visibility"] = "private"
             self.assertEqual(self.client.post(sharing, headers=headers, data=fields).status_code, 200)
-            self.assertEqual(self.client.get(path, headers=guest).status_code, 403)
-            self.assertEqual(self.client.get(path, headers={**guest, **self.headers}).status_code, 204)
+            self.assertEqual(self.client.get(path, headers=member).status_code, 403)
+            self.assertEqual(self.client.get(path, headers={**gateway, **self.headers}).status_code, 204)
 
     def test_local_image_selection_and_registration(self):
         image = 'sha256:' + 'f' * 64

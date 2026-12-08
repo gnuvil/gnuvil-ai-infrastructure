@@ -183,9 +183,9 @@ class GpuQueue:
         return {"slots": options, "reasons": sorted(reasons)}
 
     def request(self, principal, service_id, minutes, *, name=None, scheduled_at=None,
-                duration_mode="fixed", minimum_minutes=None, visibility="private", accounts=""):
+                duration_mode="fixed", minimum_minutes=None, visibility="members", accounts=""):
         visibility, shared_uids = sharing_values(visibility, accounts)
-        if visibility != "private" and not self.shareable(service_id):
+        if visibility != "members" and not self.shareable(service_id):
             raise ValueError("웹 서비스에서만 공개 범위를 설정할 수 있습니다.")
         lease_id = self._enqueue(principal, service_id, minutes, scheduled_at, duration_mode, minimum_minutes,
                                  visibility, shared_uids)
