@@ -113,6 +113,9 @@ class HqWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow["5"]["class_type"], "CLIPLoader")
         self.assertEqual(workflow["5"]["inputs"]["clip_name"], TE_FP8)
 
+    def test_fast_mode_chains_more_segments_than_high_quality(self):
+        self.assertEqual((video.max_segments(False), video.max_segments(True)), (5, 3))
+
     def test_high_quality_is_opt_in(self):
         self.assertTrue(video.wants_hq("high", True, True))
         for args in (("auto", True, True), ("fast", True, True), ("high", False, True), ("high", True, False)):

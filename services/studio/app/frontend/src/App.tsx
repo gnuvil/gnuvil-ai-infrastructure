@@ -343,7 +343,7 @@ function App() {
 
   useEffect(() => {
     setVideoLength(videoHq ? 81 : 49)
-    if (!videoHq) setVideoSegments(1)
+    setVideoSegments(1) // fast allows up to 5 segments, high quality up to 3
   }, [videoHq])
 
   async function smoothVideo(generationId: number) {
@@ -2111,18 +2111,21 @@ function App() {
                   <option value={2}>부드럽게 2배</option>
                 </select>
               )}
-              {videoHq && (
-                <select
-                  className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
-                  value={videoSegments}
-                  onChange={(e) => setVideoSegments(Number(e.target.value))}
-                  title="이어 붙이기: 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 약 9분, 인물이 조금씩 변할 수 있습니다"
-                >
-                  <option value={1}>1구간</option>
-                  <option value={2}>2구간 (약 10초)</option>
-                  <option value={3}>3구간 (약 15초)</option>
-                </select>
-              )}
+              <select
+                className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
+                value={videoSegments}
+                onChange={(e) => setVideoSegments(Number(e.target.value))}
+                title={`이어 붙이기: 앞 구간의 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 ${videoHq ? '약 9~15분' : '약 2~3분'}, 인물이 조금씩 변할 수 있습니다`}
+              >
+                {Array.from({ length: videoHq ? 3 : 5 }, (_, i) => i + 1).map((n) => {
+                  const seconds = Math.round(((videoLength - 1) / (videoHq ? 16 : 24)) * n)
+                  return (
+                    <option key={n} value={n}>
+                      {n === 1 ? '1구간' : `${n}구간 (약 ${seconds}초)`}
+                    </option>
+                  )
+                })}
+              </select>
               {!videoHq && (
                 <label className="text-xs text-neutral-500">
                   스텝{' '}

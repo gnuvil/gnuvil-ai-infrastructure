@@ -56,7 +56,7 @@
 
 ## 영상 모델 (빠른 모드)
 
-텍스트→영상과 빠른 이미지→영상은 Wan 2.2 TI2V 5B를 쓴다. `sudo sh services/studio/fetch-wan-video.sh`가 GGUF 5B(Q8_0, 5.4GB)·umt5 인코더(Q5_K_M, 4.1GB)·Wan 2.2 VAE·RIFE 4.26을 리비전과 SHA-256을 고정해 받는다. `diffusion_models`에 `wan`과 `5b`가 들어간 `.gguf`가, `text_encoders`에 `umt5`가 들어간 `.gguf`가 있으면 Studio는 ComfyUI-GGUF 로더(`UnetLoaderGGUF`, `CLIPLoaderGGUF`)로 이것을 먼저 쓰고, 없으면 safetensors(`UNETLoader`, `CLIPLoader`)를 쓴다. 고화질 14B 경로(`fetch-wan-video-hq.sh`)도 umt5 GGUF 인코더를 먼저 쓴다. 고화질은 화면에서 직접 골랐을 때(`quality=high`)만 쓰며, `auto`는 빠른 모드다. 2026-12-08 AI VM에서 480×704 81프레임 1건이 약 14분 걸렸고 스왑 4GB가 가득 찼기 때문이다.
+텍스트→영상과 빠른 이미지→영상은 Wan 2.2 TI2V 5B를 쓴다. `sudo sh services/studio/fetch-wan-video.sh`가 GGUF 5B(Q8_0, 5.4GB)·umt5 인코더(Q5_K_M, 4.1GB)·Wan 2.2 VAE·RIFE 4.26을 리비전과 SHA-256을 고정해 받는다. `diffusion_models`에 `wan`과 `5b`가 들어간 `.gguf`가, `text_encoders`에 `umt5`가 들어간 `.gguf`가 있으면 Studio는 ComfyUI-GGUF 로더(`UnetLoaderGGUF`, `CLIPLoaderGGUF`)로 이것을 먼저 쓰고, 없으면 safetensors(`UNETLoader`, `CLIPLoader`)를 쓴다. 고화질 14B 경로(`fetch-wan-video-hq.sh`)도 umt5 GGUF 인코더를 먼저 쓴다. 고화질은 화면에서 직접 골랐을 때(`quality=high`)만 쓰며, `auto`는 빠른 모드다. 이어 붙이기(구간)는 빠른 모드도 지원한다: 앞 구간의 마지막 프레임을 다음 구간의 시작 이미지로 써서 5B는 최대 5구간(2초씩, 약 10초), 14B는 최대 3구간까지 잇는다. 2026-12-08 AI VM에서 480×704 81프레임 1건이 약 14분 걸렸고 스왑 4GB가 가득 찼기 때문이다.
 
 2026-12-08 AI VM(V100 16GB, RAM 15GB)에서 fp16 5B(10GB)와 fp8 인코더(6.7GB)로 704×480 49프레임을 만들었을 때 샘플링은 2분이었지만 가중치를 올리는 동안 RAM이 스왑까지 차서 전체 24분이 걸렸고, 그동안 ComfyUI가 응답하지 않아 사용권 점검이 몇 분간 실패했다. GGUF 두 파일은 합쳐 9.5GB라 GPU에 함께 올라간다. `video.py`와 `workflow_service.py`는 이미지를 다시 빌드하지 않고 바꾸도록 `compose.yaml`에서 읽기 전용으로 덮어쓴다.
 

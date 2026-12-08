@@ -28,6 +28,7 @@ MAX_FRAMES = 49
 HQ_MAX_FRAMES = 81  # 14B path (5s at 16fps); the real limit is confirmed by measurement, see HQ_LIMITS_NOTE
 HQ_FPS = 16.0
 MAX_SEGMENTS = 3  # each extra segment costs a full ~9 min generation and adds drift risk
+FAST_MAX_SEGMENTS = 5  # 5B segments are ~2-3 min each; the character drifts a little more with every one
 SEGMENT_TIMEOUT_SECONDS = 1800
 HQ_STAGE_NAMES = {"3": "샘플링 1/2 (고노이즈 모델)", "15": "샘플링 2/2 (저노이즈 모델)"}
 MIN_FRAMES = 9
@@ -50,6 +51,11 @@ def wants_hq(quality: str, has_image: bool, hq_ready: bool) -> bool:
     """The 14B path only when asked for by name: on the AI VM (15 GB RAM) one clip took ~14 min and filled
     swap, so "auto" (the old default, still sent by API callers) now means the fast 5B path."""
     return has_image and hq_ready and quality == "high"
+
+
+def max_segments(use_hq: bool) -> int:
+    """How many clips may be chained, each starting from the previous clip's last frame."""
+    return MAX_SEGMENTS if use_hq else FAST_MAX_SEGMENTS
 
 
 def text_encoder_choices(gguf_encoders: list[str], encoders: list[str]) -> list[str]:
@@ -241,11 +247,10 @@ async def create_video_job(
     interp_model = None
     if interpolate > 1:
         interp_model = _pick_interpolation_model(await comfyui_client.get_interpolation_models())
-    if not 1 <= segments <= MAX_SEGMENTS:
-        raise HTTPException(status_code=400, detail=f"구간 수는 1~{MAX_SEGMENTS} 사이여야 합니다.")
+    limit = max_segments(use_hq)
+    if not 1 <= segments <= limit:
+        raise HTTPException(status_code=400, detail=f"구간 수는 1~{limit} 사이여야 합니다.")
     if segments > 1:
-        if not use_hq:
-            raise HTTPException(status_code=400, detail="여러 구간 이어 붙이기는 고화질(14B) 이미지→영상에서만 지원합니다.")
         try:
             video_extend.require_ffmpeg()
         except video_extend.FfmpegMissingError as e:
@@ -350,7 +355,7 @@ async def create_video_job(
     if segments > 1:
         total_frames = frames * segments - (segments - 1)
 
-        seg_length = normalize_length(length, HQ_MAX_FRAMES)  # frames asked of the model (before interpolation)
+        seg_length = normalize_length(length, HQ_MAX_FRAMES if use_hq else MAX_FRAMES)  # before interpolation
         seg_fps = fps / interpolate if interpolate > 1 else fps
 
         async def post_process(first_clip: Path, _seg=segments, _seed=seed_used):
@@ -361,30 +366,47 @@ async def create_video_job(
                 )
                 last = await video_extend.extract_last_frame(clips[-1])
                 up = await comfyui_client.upload_image(f"seg{i}_{first_clip.stem}.png", last)
-                seg_workflow, _ = build_video_hq_workflow(
-                    prompt=prompt,
-                    negative_prompt=negative_prompt,
-                    high_model=hq["high"],
-                    low_model=hq["low"],
-                    high_lora=hq["high_lora"],
-                    low_lora=hq["low_lora"],
-                    text_encoder=encoder,
-                    vae=vae,
-                    width=w,
-                    height=h,
-                    length=seg_length,
-                    seed=(_seed + i) % (2**32),
-                    fps=seg_fps,
-                    image_name=up["name"],
-                )
+                if use_hq:
+                    seg_workflow, _ = build_video_hq_workflow(
+                        prompt=prompt,
+                        negative_prompt=negative_prompt,
+                        high_model=hq["high"],
+                        low_model=hq["low"],
+                        high_lora=hq["high_lora"],
+                        low_lora=hq["low_lora"],
+                        text_encoder=encoder,
+                        vae=vae,
+                        width=w,
+                        height=h,
+                        length=seg_length,
+                        seed=(_seed + i) % (2**32),
+                        fps=seg_fps,
+                        image_name=up["name"],
+                    )
+                else:  # 5B image-to-video from the previous clip's last frame
+                    seg_workflow, _ = build_video_workflow(
+                        prompt=prompt,
+                        negative_prompt=negative_prompt,
+                        unet=unet,
+                        text_encoder=encoder,
+                        vae=vae,
+                        width=w,
+                        height=h,
+                        length=seg_length,
+                        steps=steps,
+                        cfg=cfg,
+                        seed=(_seed + i) % (2**32),
+                        fps=seg_fps,
+                        image_name=up["name"],
+                    )
                 seg_workflow = apply_interpolation(seg_workflow, interpolate, interp_model)
                 seg_job = queue_service.GenerationJob(
                     generation_id,
                     seg_workflow,
                     timeout=queue_service.VIDEO_WAIT_TIMEOUT_SECONDS,
                     dimensions=(w, h),
-                    progress_nodes=("15", "3"),
-                    stage_names=HQ_STAGE_NAMES,
+                    progress_nodes=("15", "3") if use_hq else ("3",),
+                    stage_names=HQ_STAGE_NAMES if use_hq else {"3": "샘플링"},
                     segment=(i + 1, _seg),
                 )
                 seg_path, _, _ = await queue_service.run_job(seg_job)
