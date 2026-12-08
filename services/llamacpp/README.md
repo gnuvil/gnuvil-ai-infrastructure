@@ -12,7 +12,16 @@
 
 [models.ini](models.ini)의 `[*]`는 기본 GPU 계층 99개, 컨텍스트 4096, 동시 요청 1개다. 모델별 설정은 예시 주석을 참고해 섹션을 추가한다. 예를 들어 `[example]`에 `model = /models/example.gguf`, `n-gpu-layers = 20`, `threads = 8`을 지정하면 API의 모델 이름 `example`로 선택할 수 있다. 해당 모델의 나머지 계층은 CPU에서 처리한다. GPU 계층 수가 작아질수록 시스템 RAM 사용량과 CPU 작업이 늘 수 있다. 모델 파일 크기에 KV 캐시와 CUDA 작업 공간을 더해 VRAM 및 RAM 예산을 확인한다. BF16·FP8 네이티브 연산은 전제하지 않는다.
 
-프리셋은 root가 소유하고 다른 사용자가 쓰지 못하도록 유지한다. 변경 전 작업을 끝내고 저장소에서 수정한 뒤 라우터 컨테이너를 재생성한다. 모델별 값이 적용되도록 `n-gpu-layers`, `ctx-size`, `parallel`을 라우터 명령줄에 중복 지정하지 않는다. llama.cpp에서는 명령줄 인자가 프리셋보다 우선한다.
+운영 프리셋은 VM의 `/etc/gnuvil-ai/llamacpp/models.ini`에 둔다. Compose는 전용 디렉터리를 `/etc/llamacpp`에 읽기 전용으로 마운트한다. 최초 배포 시 AI VM의 저장소 루트에서 운영자 권한으로 아래 명령을 실행한다. 이미 운영 중인 프리셋이 있다면 이 경로에 그 파일을 보존한다.
+
+```sh
+sudo install -d -o root -g root -m 0755 /etc/gnuvil-ai/llamacpp
+if ! sudo test -e /etc/gnuvil-ai/llamacpp/models.ini; then
+    sudo install -o root -g root -m 0644 services/llamacpp/models.ini /etc/gnuvil-ai/llamacpp/models.ini
+fi
+```
+
+운영 프리셋 변경 후에는 진행 중인 작업을 마치고 라우터를 정상 종료한 뒤 다시 시작한다. 모델별 값이 적용되도록 `n-gpu-layers`, `ctx-size`, `parallel`을 라우터 명령줄에 중복 지정하지 않는다. llama.cpp에서는 명령줄 인자가 프리셋보다 우선한다.
 
 빌드 병렬도는 VM RAM 16GiB를 고려하여 기본 4개로 낮췄다. 필요하면 `sudo LLAMACPP_BUILD_JOBS=2 make build SERVICE=llamacpp`처럼 조정한다. Qwen4 모델 파일이 있을 때 models.ini의 주석 예제를 활성화한다. 동적 Expert Cache는 별도 실험 옵션이며 MTP·Vision은 기본 활성화하지 않는다.
 
