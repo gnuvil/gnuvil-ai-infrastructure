@@ -94,6 +94,7 @@ def summary(store, job, *, detail=False):
     result = {key: job.get(key) for key in ("id", "name", "status", "message", "created_at", "started_at", "finished_at", "options")}
     result["stages"] = [{key: stage.get(key) for key in ("name", "label", "status", "sec", "progress")} for stage in job["stages"]]
     result["files"] = sorted(files)
+    result["views"] = ["front", *pipeline.extra_views(job)]
     result["remaining_seconds"] = pipeline.estimate(job) if job["status"] in ("queued", "running") else 0
     if job["status"] == "queued":
         queue = store.queued()
@@ -171,28 +172,34 @@ def make_app(store=None, *, token=None, socket_path=SOCKET):
             return error(507, "서버 저장 공간이 부족합니다. 운영진에게 알려 주세요.")
         if not request.content_type.startswith("multipart/"):
             return error(400, "이미지를 올려 주세요.")
-        fields, image = {}, None
+        fields, images = {}, {}
         reader = await request.multipart()
         async for part in reader:
-            if part.name == "image":
+            # "image" is the front; image_left / image_back / image_right are optional drawings of the same character
+            if part.name == "image" or (part.name.startswith("image_") and part.name[6:] in pipeline.EXTRA_VIEWS):
                 data = await part.read()
                 if len(data) > MAX_UPLOAD:
                     return error(413, "이미지는 25 MB 이하만 받습니다.")
-                image = data
+                if data:
+                    images["front" if part.name == "image" else part.name[6:]] = data
             elif part.name in ("name", "quality", "rig", "skirt_fix"):
                 fields[part.name] = (await part.text())[:80]
-        if not image:
-            return error(400, "이미지를 올려 주세요.")
-        try:
-            from PIL import Image
-            Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-            with Image.open(io.BytesIO(image)) as probe:
-                kind, size = probe.format, probe.size
-                probe.verify()
-        except Exception:
-            return error(400, "PNG, JPEG, WebP 이미지만 받습니다.")
-        if kind not in ("PNG", "JPEG", "WEBP") or min(size) < 256:
-            return error(400, "PNG, JPEG, WebP 이미지(짧은 변 256 px 이상)만 받습니다.")
+        if "front" not in images:
+            return error(400, "정면 그림을 올려 주세요.")
+        kinds = {}
+        for tag, data in images.items():
+            try:
+                from PIL import Image
+                Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+                with Image.open(io.BytesIO(data)) as probe:
+                    kind, size = probe.format, probe.size
+                    probe.verify()
+            except Exception:
+                return error(400, "PNG, JPEG, WebP 이미지만 받습니다.")
+            # profiles cut from a turnaround sheet are tall and narrow: judge the long side
+            if kind not in ("PNG", "JPEG", "WEBP") or max(size) < 384 or min(size) < 64:
+                return error(400, "PNG, JPEG, WebP 이미지(긴 변 384 px 이상)만 받습니다.")
+            kinds[tag] = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[kind]
         quality = fields.get("quality", "high")
         if quality not in pipeline.QUALITY:
             return error(400, "품질 값이 올바르지 않습니다.")
@@ -204,9 +211,11 @@ def make_app(store=None, *, token=None, socket_path=SOCKET):
         name = " ".join(fields.get("name", "").split())[:40] or datetime.now(KST).strftime("캐릭터 %m-%d %H:%M")
         job = {"id": store.new_id(), "name": name, "owner": {"uid": actor["uid"], "name": actor["name"]},
                "status": "queued", "message": "", "created_at": now, "queued_at": now, "options": options,
-               "upload": "upload." + {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[kind], "stages": pipeline.plan(options)}
+               "upload": "upload." + kinds["front"], "stages": pipeline.plan(options),
+               "uploads": {tag: ("upload." if tag == "front" else f"upload_{tag}.") + ext for tag, ext in kinds.items()}}
         job_dir = store.create(job)
-        (job_dir / job["upload"]).write_bytes(image)
+        for tag, data in images.items():
+            (job_dir / job["uploads"][tag]).write_bytes(data)
         lifecycle.worker.wake()
         return web.json_response(summary(store, job), status=201, **JSON)
 

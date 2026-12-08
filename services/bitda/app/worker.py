@@ -29,8 +29,17 @@ STAGES = {
     "skirt": ("치마 보정", "hy21", PIPELINE, (45, 45)),
     "preview": ("미리보기 렌더", "hy21", PIPELINE, (25, 60)),
 }
+# Optional drawings of the other sides, in Hunyuan's view order (left = profile with the face toward image left).
+EXTRA_VIEWS = ("left", "back", "right")
+MULTIVIEW_SHAPE = ("hy20", BITDA / "repos/Hunyuan3D-2", (120, 160))   # Hunyuan3D-2mv (1.1B): 154 s at 50 steps on the V100
 LOG_TAIL_BYTES = 6000
 PERCENT = re.compile(rb"(\d{1,3})%\|")
+
+
+def extra_views(job):
+    """Tags of the optional side/back drawings this job has, in a fixed order."""
+    uploads = job.get("uploads") or {}
+    return [tag for tag in EXTRA_VIEWS if tag in uploads]
 
 
 def plan(options):
@@ -43,9 +52,17 @@ def plan(options):
     return [{"name": name, "label": STAGES[name][0], "status": "pending"} for name in names]
 
 
+def stage_spec(job, name):
+    """(label, env, workdir, estimates): a job with side/back drawings builds its shape with Hunyuan3D-2mv."""
+    label, env, workdir, est = STAGES[name]
+    if name == "shape" and extra_views(job):
+        env, workdir, est = MULTIVIEW_SHAPE
+    return label, env, workdir, est
+
+
 def estimate(job):
     column = 1 if job["options"]["quality"] == "high" else 0
-    return sum(STAGES[stage["name"]][3][column] for stage in job["stages"] if stage["status"] in ("pending", "running"))
+    return sum(stage_spec(job, stage["name"])[3][column] for stage in job["stages"] if stage["status"] in ("pending", "running"))
 
 
 def outputs(job_dir):
@@ -70,13 +87,18 @@ def command(job, name, job_dir):
     quality = QUALITY[job["options"]["quality"]]
     seed = str(job["options"]["seed"])
     art = str(job_dir / "prep/input.png")
+    views = extra_views(job)
+    view_args = [arg for tag in views for arg in (f"--{tag}", str(job_dir / f"prep/{tag}.png"))]
     if name == "cutout":
         args = ["cutout.py", "--image", str(job_dir / job["upload"])]
+        args += [arg for tag in views for arg in (f"--{tag}", str(job_dir / job["uploads"][tag]))]
     elif name == "shape":
-        args = ["hy21_shape.py", "--image", art, "--steps", str(quality["steps"]), "--octree", str(quality["octree"]),
+        script = "hy2mv_shape.py" if views else "hy21_shape.py"
+        args = [script, "--image", art, *view_args, "--steps", str(quality["steps"]),
+                "--octree", str(min(quality["octree"], 384) if views else quality["octree"]),
                 "--max-faces", str(quality["max_faces"]), "--num-chunks", str(quality["chunks"])]
     elif name == "texture":
-        args = ["hy20_paint_plus.py", "--image", art, "--mesh", str(job_dir / "shape/shape.glb")]
+        args = ["hy20_paint_plus.py", "--image", art, *view_args, "--mesh", str(job_dir / "shape/shape.glb")]
     elif name == "rig":
         args = ["skt_rig.py", "--mesh", str(job_dir / "texture/textured.glb"), "--transfer"]
     elif name == "skirt":
@@ -91,8 +113,8 @@ def command(job, name, job_dir):
     args += ["--out", str(job_dir / out)]
     if name in ("cutout", "shape", "texture", "rig"):
         args += ["--seed", seed]
-    env = STAGES[name][1]
-    return [str(BITDA / "envs" / env / "bin/python"), str(PIPELINE / args[0]), *args[1:]], STAGES[name][2], env
+    _, env, workdir, _ = stage_spec(job, name)
+    return [str(BITDA / "envs" / env / "bin/python"), str(PIPELINE / args[0]), *args[1:]], workdir, env
 
 
 def stage_env(env):
@@ -187,7 +209,7 @@ class Worker:
         self.store.save(job)
         started = time.monotonic()
         column = 1 if job["options"]["quality"] == "high" else 0
-        limit = 3 * STAGES[stage["name"]][3][column] + 600
+        limit = 3 * stage_spec(job, stage["name"])[3][column] + 600
         with open(job_dir / "logs" / f"{stage['name']}.log", "wb") as log:
             log.write(("$ " + " ".join(argv) + "\n").encode())
             log.flush()

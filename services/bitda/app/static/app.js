@@ -6,6 +6,7 @@ const FILES = [
   ["preview.jpg", "미리보기"], ["preview_detail.jpg", "확대 미리보기"], ["views.png", "다시점 텍스처"], ["input.png", "배경 지운 원본"],
 ];
 let jobs = [], selected = null, file = null, timer = null;
+const extras = {};   // left / back / right drawings of the same character
 
 async function api(path, options = {}) {
   const response = await fetch(path, {credentials: "same-origin", ...options});
@@ -43,7 +44,8 @@ function renderList() {
     const done = job.stages.filter((s) => s.status === "done").length;
     const extra = job.status === "queued" && job.queue_position ? ` · ${job.queue_position}번째` :
       job.status === "running" ? ` · ${done}/${job.stages.length} · ${minutes(job.remaining_seconds)} 남음` : "";
-    text.innerHTML = `<b></b><small><span class="badge ${job.status}">${STATUS[job.status]}</span>${extra}</small>`;
+    const angles = job.views && job.views.length > 1 ? ` · 그림 ${job.views.length}장` : "";
+    text.innerHTML = `<b></b><small><span class="badge ${job.status}">${STATUS[job.status]}</span>${angles}${extra}</small>`;
     text.querySelector("b").textContent = job.name;
     li.append(img, text);
     li.onclick = li.onkeydown = (event) => {
@@ -121,7 +123,34 @@ async function act(path, method = "POST") {
   refresh();
 }
 
+function setExtra(slot, next) {
+  if (!next) return;
+  extras[slot.dataset.view] = next;
+  const img = slot.querySelector("img");
+  img.src = URL.createObjectURL(next); img.hidden = false;
+  slot.querySelector("span").hidden = true; slot.querySelector(".clear").hidden = false;
+}
+
+function clearExtra(slot) {
+  delete extras[slot.dataset.view];
+  const img = slot.querySelector("img");
+  img.hidden = true; img.removeAttribute("src");
+  slot.querySelector("span").hidden = false; slot.querySelector(".clear").hidden = true;
+  slot.querySelector("input").value = "";
+}
+
+function clearExtras() { document.querySelectorAll(".angle").forEach(clearExtra); }
+
 function init() {
+  document.querySelectorAll(".angle").forEach((slot) => {
+    const input = slot.querySelector("input");
+    input.onchange = () => setExtra(slot, input.files[0]);
+    slot.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") input.click(); };
+    slot.ondragover = (event) => { event.preventDefault(); slot.classList.add("over"); };
+    slot.ondragleave = () => slot.classList.remove("over");
+    slot.ondrop = (event) => { event.preventDefault(); slot.classList.remove("over"); setExtra(slot, event.dataTransfer.files[0]); };
+    slot.querySelector(".clear").onclick = (event) => { event.preventDefault(); event.stopPropagation(); clearExtra(slot); };
+  });
   const drop = $("drop");
   drop.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") $("file").click(); };
   $("file").onchange = () => setFile($("file").files[0]);
@@ -133,6 +162,7 @@ function init() {
     if (!file) return;
     const data = new FormData();
     data.append("image", file);
+    for (const [view, extra] of Object.entries(extras)) data.append(`image_${view}`, extra);
     data.append("name", $("name").value);
     data.append("quality", document.querySelector("input[name=quality]:checked").value);
     data.append("rig", $("rig").checked ? "true" : "false");
@@ -140,7 +170,7 @@ function init() {
     $("submit").disabled = true; $("form-msg").textContent = "올리는 중…";
     try {
       const job = await api("/api/jobs", {method: "POST", body: data});
-      selected = job.id; file = null; $("form").reset();
+      selected = job.id; file = null; $("form").reset(); clearExtras();
       $("thumb").hidden = true; $("drop-hint").hidden = false;
       $("form-msg").textContent = "대기열에 올렸습니다.";
     } catch (error) {

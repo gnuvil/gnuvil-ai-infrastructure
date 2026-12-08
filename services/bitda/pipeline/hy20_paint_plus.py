@@ -21,6 +21,9 @@ ap.add_argument("--no-upscale", action="store_true")
 ap.add_argument("--texture-size", type=int, default=2048)
 ap.add_argument("--no-palette-guard", action="store_true", help="keep colours the original art does not have")
 ap.add_argument("--no-color-match", action="store_true", help="keep the multiview model's colours on unseen sides")
+ap.add_argument("--left", help="member's drawing of the left profile (face toward image left)")
+ap.add_argument("--back", help="member's drawing of the back")
+ap.add_argument("--right", help="member's drawing of the right profile (face toward image right)")
 ap.add_argument("--feather-in", type=float, default=3.0, help="px from a silhouette where the art starts (2048 px view)")
 ap.add_argument("--feather-ramp", type=float, default=12.0, help="px over which the art fades in")
 a = ap.parse_args(); out = outdir(a)
@@ -59,9 +62,9 @@ def upscale(model, img, size):
     return Image.fromarray((y * 255).round().astype(np.uint8)).resize((size, size), Image.LANCZOS)
 
 # ---------------- front alignment
-def mesh_front_mask(render, res):
-    a0 = np.array(render.render_normal(0, 0, resolution=res, bg_color=[0, 0, 0], use_abs_coor=True, return_type="np"))
-    a1 = np.array(render.render_normal(0, 0, resolution=res, bg_color=[1, 1, 1], use_abs_coor=True, return_type="np"))
+def mesh_mask(render, res, azim=0, elev=0):
+    a0 = np.array(render.render_normal(elev, azim, resolution=res, bg_color=[0, 0, 0], use_abs_coor=True, return_type="np"))
+    a1 = np.array(render.render_normal(elev, azim, resolution=res, bg_color=[1, 1, 1], use_abs_coor=True, return_type="np"))
     # the background takes bg_color, the surface does not: pixels that DIFFER are background
     return ~np.any(np.abs(a0 - a1) > 1e-3, axis=-1)
 
@@ -77,9 +80,16 @@ def warp(img, s, tx, ty, flip, size, aspect=1.0):
     inv = (1 / sx, 0, -tx / sx, 0, 1 / sy, -ty / sy)
     return img.transform((size, size), Image.AFFINE, inv, resample=Image.BICUBIC)
 
+def warp_mask(alpha_u8, s, tx, ty, flip, size, aspect=1.0):
+    """warp() for a uint8 alpha array with OpenCV: the alignment searches run thousands of these."""
+    import cv2
+    a8 = alpha_u8[:, ::-1] if flip else alpha_u8
+    M = np.float32([[s * aspect, 0, tx], [0, s, ty]])
+    return cv2.warpAffine(np.ascontiguousarray(a8), M, (size, size), flags=cv2.INTER_LINEAR, borderValue=0)
+
 def refine(orig, mask, s, tx, ty, flip, res=1024):
     """1 px search at 1024 px over scale, aspect and shift around the coarse 512 px fit."""
-    al = Image.fromarray(((np.array(orig.split()[-1]) > 127) * 255).astype(np.uint8))
+    al = ((np.array(orig.split()[-1]) > 127) * 255).astype(np.uint8)
     k = res / 512; s, tx, ty = s * k, tx * k, ty * k
     best = (-1, None)
     region = upper_region(mask)
@@ -87,7 +97,7 @@ def refine(orig, mask, s, tx, ty, flip, res=1024):
         for asp in np.linspace(0.97, 1.03, 7):
             for dx in range(-4, 5, 2):
                 for dy in range(-4, 5, 2):
-                    w = np.array(warp(al, s * ds, tx + dx, ty + dy, flip, res, asp)) > 127
+                    w = warp_mask(al, s * ds, tx + dx, ty + dy, flip, res, asp) > 127
                     iou = iou_in(w, mask, region)
                     if iou > best[0]:
                         best = (iou, (s * ds / k, (tx + dx) / k, (ty + dy) / k, flip, asp))
@@ -103,14 +113,15 @@ def upper_region(mask, frac=0.6):
 def iou_in(w, mask, region):
     return np.logical_and(w & mask, region).sum() / max(np.logical_and(w | mask, region).sum(), 1)
 
-def align(orig, mask, res=512):
+def align(orig, mask, res=512, flips=(False, True)):
     alpha = np.array(orig.split()[-1]) > 127
     best = (-1, None)
     region = upper_region(mask)
     mx0, my0, mx1, my1 = bbox(mask)
-    for flip in (False, True):
+    for flip in flips:
         al = alpha[:, ::-1] if flip else alpha
         ox0, oy0, ox1, oy1 = bbox(al)
+        al8 = np.ascontiguousarray((al * 255).astype(np.uint8))
         s0 = ((my1 - my0) / (oy1 - oy0) + (mx1 - mx0) / (ox1 - ox0)) / 2
         for ds in np.linspace(0.94, 1.06, 13):
             s = s0 * ds
@@ -118,7 +129,7 @@ def align(orig, mask, res=512):
             cy = (my0 + my1) / 2 - s * (oy0 + oy1) / 2
             for dx in range(-12, 13, 3):
                 for dy in range(-12, 13, 3):
-                    w = np.array(warp(Image.fromarray((al * 255).astype(np.uint8)), s, cx + dx, cy + dy, False, res)) > 127
+                    w = warp_mask(al8, s, cx + dx, cy + dy, False, res) > 127
                     iou = iou_in(w, mask, region)
                     if iou > best[0]:
                         best = (iou, (s, cx + dx, cy + dy, flip))
@@ -170,43 +181,63 @@ if not a.no_color_match:
     (out / "views.png").replace(out / "views_raw.png")
     strip.save(out / "views.png")
 
-if not a.no_front:
-    with stage("front_align_cpu"):
-        mask512 = mesh_front_mask(paint.render, 512)
-        iou, (s, tx, ty, flip) = align(orig, mask512)
-        iou1, (s, tx, ty, flip, asp) = refine(orig, mesh_front_mask(paint.render, 1024), s, tx, ty, flip)
-    emit(stage="front_align", iou_coarse=round(float(iou), 4), iou=round(float(iou1), 4), scale=round(float(s), 4), aspect=round(float(asp), 4), flip=flip)
-    iou = iou1
+EXTRA = {"left": a.left, "back": a.back, "right": a.right}
+EXTRA_AZIM = {"left": 90, "back": 180, "right": 270}   # Hunyuan view order: front, +90 (left), back, +270 (right)
+
+
+def project_art(tag, art, idx, azim, allow_flip):
+    """Paste the member's own drawing of this side into multiview image idx, aligned to the mesh silhouette
+    seen from the same camera, with feathered edges; return True when it was used."""
+    import cv2
+    with stage(f"align_{tag}_cpu"):
+        mask512 = mesh_mask(paint.render, 512, azim)
+        iou, (s, tx, ty, flip) = align(art, mask512, flips=(False, True) if allow_flip else (False,))
+        iou1, (s, tx, ty, flip, asp) = refine(art, mesh_mask(paint.render, 1024, azim), s, tx, ty, flip)
+    emit(stage=f"align_{tag}", iou_coarse=round(float(iou), 4), iou=round(float(iou1), 4), scale=round(float(s), 4),
+         aspect=round(float(asp), 4), flip=flip)
     dbg = np.zeros((512, 512, 3), np.uint8); dbg[..., 0] = mask512 * 255
-    wa = np.array(warp(orig, s, tx, ty, flip, 512, asp).split()[-1]) > 127; dbg[..., 1] = wa * 255
-    Image.fromarray(dbg).save(out / "front_align_overlay.png")      # red = mesh, green = art, yellow = both
-    if iou >= 0.85:
-        k = R / 512
-        src, sk = orig, 1.0
-        if s * k > 1.05 and up is not None:
-            # the art is smaller than the texture it lands on: upscale it first so lines are not pixelated
-            x = torch.from_numpy(np.array(orig.convert("RGB"))).permute(2, 0, 1)[None].float().div(255).cuda().half()
-            with torch.no_grad():
-                y = up(x).clamp(0, 1)[0].permute(1, 2, 0).float().cpu().numpy()
-            big = Image.fromarray((y * 255).round().astype(np.uint8)).convert("RGBA")
-            big.putalpha(orig.split()[-1].resize(big.size, Image.BICUBIC))
-            src, sk = big, orig.size[0] / big.size[0]
-            emit(stage="art_upscaled", from_size=list(orig.size), to_size=list(big.size))
-        warped = warp(src, s * k * sk, tx * k, ty * k, flip, R, asp)
-        maskR = mesh_front_mask(paint.render, R)
-        valid = ((np.array(warped.split()[-1]) > 200) & maskR).astype(np.uint8)
-        # trust the art fully only away from silhouettes: thin parts (dolls, fingers) are where the fit is off
-        import cv2
-        dist = cv2.distanceTransform(valid, cv2.DIST_L2, 5)
-        soft = np.clip((dist - a.feather_in) / a.feather_ramp, 0, 1)   # 0 near silhouettes, 1 inside (2048 px view)
-        vimg = Image.fromarray((soft * 255).astype(np.uint8))
-        front = views[0].copy()
-        front.paste(warped.convert("RGB"), mask=vimg)
-        views[0] = front
-        weights[0] *= a.front_weight
-        front.resize((768, 768)).save(out / "front_composite.png")
-    else:
-        emit(stage="front_skipped", reason="upper-body silhouette IoU below 0.85")
+    wa = np.array(warp(art, s, tx, ty, flip, 512, asp).split()[-1]) > 127; dbg[..., 1] = wa * 255
+    Image.fromarray(dbg).save(out / f"align_{tag}_overlay.png")      # red = mesh, green = art, yellow = both
+    # a side drawing that does not line up with the mesh smears hair and hems across the body: then the
+    # multiview model's own view is the better texture (the drawing still shaped the mesh)
+    if iou1 < (0.85 if tag == "front" else 0.82):
+        emit(stage=f"{tag}_skipped", reason="upper-body silhouette IoU too low", iou=round(float(iou1), 4))
+        return False
+    k = R / 512
+    src, sk = art, 1.0
+    if s * k > 1.05 and up is not None:
+        # the art is smaller than the texture it lands on: upscale it first so lines are not pixelated
+        x = torch.from_numpy(np.array(art.convert("RGB"))).permute(2, 0, 1)[None].float().div(255).cuda().half()
+        with torch.no_grad():
+            y = up(x).clamp(0, 1)[0].permute(1, 2, 0).float().cpu().numpy()
+        big = Image.fromarray((y * 255).round().astype(np.uint8)).convert("RGBA")
+        big.putalpha(art.split()[-1].resize(big.size, Image.BICUBIC))
+        src, sk = big, art.size[0] / big.size[0]
+        emit(stage=f"art_upscaled_{tag}", from_size=list(art.size), to_size=list(big.size))
+    warped = warp(src, s * k * sk, tx * k, ty * k, flip, R, asp)
+    maskR = mesh_mask(paint.render, R, azim)
+    valid = ((np.array(warped.split()[-1]) > 200) & maskR).astype(np.uint8)
+    # trust the art fully only away from silhouettes: thin parts (dolls, fingers) are where the fit is off
+    dist = cv2.distanceTransform(valid, cv2.DIST_L2, 5)
+    soft = np.clip((dist - a.feather_in) / a.feather_ramp, 0, 1)   # 0 near silhouettes, 1 inside (2048 px view)
+    composite = views[idx].copy()
+    composite.paste(warped.convert("RGB"), mask=Image.fromarray((soft * 255).astype(np.uint8)))
+    views[idx] = composite
+    weights[idx] *= a.front_weight
+    composite.resize((768, 768)).save(out / f"{tag}_composite.png")
+    return True
+
+
+def view_index(azim):
+    return next(i for i, (el, az) in enumerate(zip(elevs, azims)) if el == 0 and az % 360 == azim)
+
+
+extra = {tag: Image.open(path).convert("RGBA") for tag, path in EXTRA.items() if path}
+if not a.no_front:
+    # with member-drawn sides the views must agree, so the front art is never mirrored then
+    project_art("front", orig, view_index(0), 0, allow_flip=not extra)
+for tag, art in extra.items():
+    project_art(tag, art, view_index(EXTRA_AZIM[tag]), EXTRA_AZIM[tag], allow_flip=False)
 
 import time as _t
 import cv2 as _cv2
@@ -264,8 +295,9 @@ def palette_guard(texture, mask_np, art, bin_size=8.0, min_count=12, min_chroma=
     so the mesh-graph inpaint refills them from their neighbours. Low-chroma texels (shading, greys) are kept."""
     def lab(rgb01):                      # (N,3) float in [0,1] -> CIELAB via OpenCV (L 0..100, a/b ~ -128..127)
         return _cv2.cvtColor(rgb01.reshape(-1, 1, 3).astype(np.float32), _cv2.COLOR_RGB2Lab).reshape(-1, 3)
-    a_np = np.asarray(art.convert("RGBA"))
-    src = a_np[a_np[..., 3] > 200][:, :3].astype(np.float32) / 255.0
+    arts = art if isinstance(art, (list, tuple)) else [art]
+    src = np.concatenate([np.asarray(x.convert("RGBA"))[np.asarray(x.convert("RGBA"))[..., 3] > 200][:, :3]
+                          for x in arts]).astype(np.float32) / 255.0
     if len(src) < 1000:
         return mask_np, 0.0
     shape = (13, 33, 33)                 # L 0..104, a/b -132..132 in 8-unit bins
@@ -300,7 +332,7 @@ with stage("bake"):
     texture, mask = paint.bake_from_multiview(views, elevs, azims, weights, method=cfg.merge_method)
     mask_np = (mask.squeeze(-1).cpu().numpy() * 255).astype(np.uint8)
     if not a.no_palette_guard:
-        mask_np, frac = palette_guard(texture, mask_np, orig)
+        mask_np, frac = palette_guard(texture, mask_np, [orig, *extra.values()])
         emit(stage="palette_guard", outlier_fraction=round(frac, 4), applied=0 < frac <= 0.08)
     texture = fast_inpaint(texture, mask_np)
     paint.render.set_texture(texture)

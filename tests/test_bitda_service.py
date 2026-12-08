@@ -47,6 +47,7 @@ class BitdaServiceTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.store = store_module.Store(self.tmp.name)
+        self.real_command = worker_module.command
         patcher = patch.object(worker_module, "command", fake_command("print('BITDA {}'); print(' 50%|##')"))
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -176,6 +177,37 @@ class BitdaServiceTests(unittest.IsolatedAsyncioTestCase):
         reloaded = store_module.Store(self.tmp.name)
         reloaded.pause_unfinished("restarted")
         self.assertEqual(reloaded.get(job_id)["status"], "interrupted")
+
+    async def test_side_and_back_drawings_switch_to_the_multiview_shape(self):
+        self.lifecycle.worker.stopping = True
+        self.lifecycle.worker.wake()
+        await asyncio.sleep(0.05)
+        form = FormData()
+        form.add_field("image", png(), filename="front.png", content_type="image/png")
+        form.add_field("image_back", png(), filename="back.png", content_type="image/png")
+        form.add_field("image_left", png(), filename="left.png", content_type="image/png")
+        form.add_field("image_top", png(), filename="top.png", content_type="image/png")   # unknown view: ignored
+        form.add_field("quality", "high")
+        response = await self.client.post("/api/jobs", data=form, headers={**IDENTITY, "Origin": self.origin})
+        self.assertEqual(response.status, 201)
+        body = await response.json()
+        self.assertEqual(body["views"], ["front", "left", "back"])
+        job = self.store.get(body["id"])
+        self.assertEqual(job["uploads"], {"front": "upload.png", "back": "upload_back.png", "left": "upload_left.png"})
+        job_dir = self.store.path(job["id"])
+        self.assertTrue((job_dir / "upload_back.png").is_file())
+        with patch.object(worker_module, "command", self.real_command):
+            argv, workdir, env = worker_module.command(job, "shape", job_dir)
+            self.assertEqual((Path(argv[1]).name, env), ("hy2mv_shape.py", "hy20"))
+            self.assertIn("--back", argv)
+            self.assertNotIn("--right", argv)
+            argv, _, _ = worker_module.command(job, "cutout", job_dir)
+            self.assertIn(str(job_dir / "upload_left.png"), argv)
+            argv, _, _ = worker_module.command(job, "texture", job_dir)
+            self.assertEqual(argv[argv.index("--left") + 1], str(job_dir / "prep/left.png"))
+        single = {**job, "uploads": {"front": "upload.png"}}
+        argv, _, env = self.real_command(single, "shape", job_dir)
+        self.assertEqual((Path(argv[1]).name, env), ("hy21_shape.py", "hy21"))
 
     def test_job_ids_cannot_escape_the_output_folder(self):
         for bad in ("../x", "20261207-120000-abcdeg", "", "20261207-120000-abcdef/..", "a" * 30):
