@@ -34,6 +34,16 @@ class DiscordBotClientTests(unittest.TestCase):
         self.assertEqual(payload['allowed_mentions'], {'parse': []})
         self.assertEqual(payload['components'][0]['components'][0]['custom_id'], 'signed')
 
+    def test_dm_enforces_nonce_on_message_creation(self):
+        opener = Opener()
+        bot = DiscordBotClient('x' * 30, opener=opener)
+        bot.send_dm('123456789012345678', 'GPU 작업을 시작합니다', nonce='same-delivery')
+        channel_payload = json.loads(opener.calls[0][0].data)
+        message_payload = json.loads(opener.calls[1][0].data)
+        self.assertNotIn('nonce', channel_payload)
+        self.assertEqual(message_payload['nonce'], 'same-delivery')
+        self.assertIs(message_payload['enforce_nonce'], True)
+
     def test_rate_limit_reads_retry_delay_and_scope_without_exposing_body(self):
         class Limited:
             def open(self, request, timeout):

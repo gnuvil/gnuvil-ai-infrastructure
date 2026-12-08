@@ -3,7 +3,8 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from datetime import timedelta
-from unittest.mock import Mock
+from sqlite3 import OperationalError
+from unittest.mock import Mock, patch
 import json
 
 from test_platform_discord_control import ButtonTests
@@ -70,6 +71,18 @@ class OutboxTests(ButtonTests):
         self.assertEqual(len(self.client.send_dm.call_args.kwargs['buttons']), 2)
         with self.store.connect() as db:
             self.assertIsNotNone(db.execute('SELECT delivered_at FROM discord_outbox').fetchone()[0])
+
+    def test_retry_reuses_nonce_when_recording_delivery_fails(self):
+        self.prepare()
+        with patch.object(self.store, "transaction", side_effect=OperationalError("database is locked")):
+            with self.assertRaises(OperationalError):
+                self.outbox.deliver_one(self.now)
+        first_nonce = self.client.send_dm.call_args.kwargs["nonce"]
+        self.assertTrue(first_nonce)
+        self.assertTrue(self.outbox.deliver_one(self.now + timedelta(seconds=5)))
+        self.assertEqual(self.client.send_dm.call_count, 2)
+        self.assertEqual(self.client.send_dm.call_args.kwargs["nonce"], first_nonce)
+        self.assertFalse(self.outbox.deliver_one(self.now + timedelta(seconds=6)))
 
     def test_expiry_reminders_are_sent_once_with_controls(self):
         self.prepare()
