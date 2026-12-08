@@ -113,6 +113,11 @@ class HqWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow["5"]["class_type"], "CLIPLoader")
         self.assertEqual(workflow["5"]["inputs"]["clip_name"], TE_FP8)
 
+    def test_high_quality_is_opt_in(self):
+        self.assertTrue(video.wants_hq("high", True, True))
+        for args in (("auto", True, True), ("fast", True, True), ("high", False, True), ("high", True, False)):
+            self.assertFalse(video.wants_hq(*args), args)
+
     def test_text_encoder_choices_put_gguf_first(self):
         self.assertEqual(video.text_encoder_choices([TE_GGUF, QWEN], [TE_FP8]), [TE_GGUF, TE_FP8])
 

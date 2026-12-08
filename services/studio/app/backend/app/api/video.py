@@ -46,6 +46,12 @@ def _is_gguf(name: str) -> bool:
     return name.lower().endswith(".gguf")
 
 
+def wants_hq(quality: str, has_image: bool, hq_ready: bool) -> bool:
+    """The 14B path only when asked for by name: on the AI VM (15 GB RAM) one clip took ~14 min and filled
+    swap, so "auto" (the old default, still sent by API callers) now means the fast 5B path."""
+    return has_image and hq_ready and quality == "high"
+
+
 def text_encoder_choices(gguf_encoders: list[str], encoders: list[str]) -> list[str]:
     """umt5 text-encoder candidates for both video paths, GGUF first (smaller in RAM when offloaded)."""
     return [n for n in gguf_encoders if _is_gguf(n) and TEXT_ENCODER_HINT in n.lower()] + list(encoders)
@@ -229,7 +235,7 @@ async def create_video_job(
             detail="고화질 모델(Wan 2.2 I2V 14B GGUF 고노이즈/저노이즈 + Lightning LoRA)이 없습니다. "
             "models/diffusion_models와 models/loras에 파일을 넣고 ComfyUI를 재시작하세요.",
         )
-    use_hq = has_image and hq["available"] and quality in ("auto", "high")
+    use_hq = wants_hq(quality, has_image, hq["available"])
     if interpolate not in (1, 2, 3, 4):
         raise HTTPException(status_code=400, detail="보간 배수는 1(끄기), 2, 3, 4 중 하나여야 합니다.")
     interp_model = None

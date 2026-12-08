@@ -220,7 +220,7 @@ function App() {
   const [clock, setClock] = useState(() => Date.now())
   const [videoSource, setVideoSource] = useState<{ generationId: number; imageUrl: string } | null>(null)
   const [videoLength, setVideoLength] = useState(49)
-  const [videoQuality, setVideoQuality] = useState<'auto' | 'fast' | 'high'>('auto')
+  const [videoQuality, setVideoQuality] = useState<'fast' | 'high'>('fast')
   const [hqAvailable, setHqAvailable] = useState(false)
   const [videoSegments, setVideoSegments] = useState(1)
   const [videoInterp, setVideoInterp] = useState(1)
@@ -328,7 +328,8 @@ function App() {
     return () => clearInterval(t)
   }, [anyRunning])
 
-  const videoHq = videoQuality === 'high' || (videoQuality === 'auto' && hqAvailable)
+  // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
+  const videoHq = videoQuality === 'high' && hqAvailable
 
   useEffect(() => {
     if (!videoSource) return
@@ -697,7 +698,7 @@ function App() {
           sourceGenerationId: videoPlan.sourceGenId,
           length: videoLength,
           steps: videoSteps,
-          quality: videoQuality,
+          quality: videoHq ? 'high' : 'fast',
           segments: videoSegments,
           interpolate: videoInterp,
           seed: seedValue,
@@ -2075,12 +2076,11 @@ function App() {
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoQuality}
-                onChange={(e) => setVideoQuality(e.target.value as 'auto' | 'fast' | 'high')}
-                title="고화질: Wan 2.2 14B(GGUF) + 4스텝 가속. 빠름: 5B"
+                onChange={(e) => setVideoQuality(e.target.value as 'fast' | 'high')}
+                title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 15분이 걸리고 서버 메모리를 많이 씁니다"
               >
-                <option value="auto">품질 자동</option>
-                <option value="fast">빠름 (5B)</option>
-                <option value="high" disabled={!hqAvailable}>고화질 (14B)</option>
+                <option value="fast">빠름 (5B, 약 2~3분)</option>
+                <option value="high" disabled={!hqAvailable}>고화질 (14B, 약 15분)</option>
               </select>
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
