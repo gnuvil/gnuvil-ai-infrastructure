@@ -5,6 +5,7 @@ import json
 import ipaddress
 import time
 
+from platform_lease_access import can_access
 from platform_sandbox import RuntimeRefused, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
@@ -28,20 +29,20 @@ class BuiltinRuntime(GpuDockerRuntime):
         self._verified = {}
 
     def authorize_access(self, principal, target):
-        """Authorize each new proxy request against the running lease owner."""
-        role(principal, self.policy)
+        """Authorize each new proxy request against the running lease."""
         if target not in ("comfyui", "studio", "llamacpp", "bitda"):
             raise PermissionError("내장 GPU 서비스를 확인할 수 없습니다.")
         group = "comfyui" if target == "studio" else target
         # A lease the scheduler could not re-check stays usable by its owner while
         # the exact workload it started is still the one running (checked below).
         with closing(self.store.connect()) as db:
-            binding = db.execute("""SELECT b.* FROM builtin_gpu_leases b JOIN leases l ON l.id=b.lease_id
-                WHERE b.service=? AND l.owner_uid=? AND l.status IN ('ready','recovery_required') AND l.expires_at>?
+            binding = db.execute("""SELECT b.*, l.owner_uid, l.visibility, l.shared_uids
+                FROM builtin_gpu_leases b JOIN leases l ON l.id=b.lease_id
+                WHERE b.service=? AND l.status IN ('ready','recovery_required') AND l.expires_at>?
                 AND b.workload IS NOT NULL AND NOT EXISTS (SELECT 1 FROM gpu_admin_takedowns r
                     WHERE r.lease_id=l.id AND r.operation='restart' AND r.started_at IS NOT NULL AND r.finished_at IS NULL)""",
-                (group, principal.uid, timestamp(utcnow()))).fetchone()
-        if binding is None:
+                (group, timestamp(utcnow()))).fetchone()
+        if binding is None or not can_access(binding, principal, self.policy):
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
         proof = json.loads(binding["workload"])
         if target not in proof["targets"]:
@@ -55,12 +56,13 @@ class BuiltinRuntime(GpuDockerRuntime):
             self._verified[key] = clock + PROOF_REUSE_SECONDS
         # A return or expiry may have occurred while inspecting the containers.
         with closing(self.store.connect()) as db:
-            ready = db.execute("""SELECT 1 FROM leases l JOIN builtin_gpu_leases b ON b.lease_id=l.id
+            ready = db.execute("""SELECT l.owner_uid, l.visibility, l.shared_uids
+                FROM leases l JOIN builtin_gpu_leases b ON b.lease_id=l.id
                 WHERE l.id=? AND l.status IN ('ready','recovery_required') AND l.expires_at>? AND b.workload=?
                 AND NOT EXISTS (SELECT 1 FROM gpu_admin_takedowns r WHERE r.lease_id=l.id AND r.operation='restart'
                     AND r.started_at IS NOT NULL AND r.finished_at IS NULL)""",
                 (binding["lease_id"], timestamp(utcnow()), binding["workload"])).fetchone()
-        if not ready:
+        if not ready or not can_access(ready, principal, self.policy):
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
 
     def _spec(self, key):

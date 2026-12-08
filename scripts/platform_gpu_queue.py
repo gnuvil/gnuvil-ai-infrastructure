@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 
+from platform_lease_access import can_access, sharing_values
 from platform_state import (GPU_ACTIVE, KST, ReservationRefused, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
                             reservation_block, reservation_constraints, reservation_end,
                             request_duration, role, timestamp, utcnow)
@@ -27,7 +28,7 @@ class GpuQueue:
             db.execute("BEGIN")
             rows = db.execute("""SELECT l.id, l.owner_uid, l.service_id, l.status, l.requested_minutes,
                        l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, l.scheduled_at, l.reservation_delay, s.spec,
-                       l.duration_mode, l.minimum_minutes, l.allocated_minutes,
+                       l.duration_mode, l.minimum_minutes, l.allocated_minutes, l.visibility, l.shared_uids,
                        (SELECT min(e.recorded_at) FROM gpu_lease_events e
                         WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at,
                        coalesce(b.work_status,w.work_status) AS work_status, coalesce(b.checked_at,w.checked_at) AS checked_at,
@@ -56,6 +57,13 @@ class GpuQueue:
                     'can_manage': can_manage, 'own': own, 'has_workload': bool(row['has_workload']),
                     'work_status': row['work_status'], 'work_checked_at': row['checked_at'], 'builtin': bool(row['builtin']),
                     'builtin_key': row['builtin_key'], 'holder_name': row['holder_name']}
+            shareable = (row["builtin_key"] in {"comfyui", "llamacpp", "bitda"}
+                         or row["service_id"] in self.web_services)
+            if shareable:
+                item["visibility"] = row["visibility"]
+                item["can_access"] = can_access(row, principal, self.store.policy)
+                if own:
+                    item["shared_accounts"] = ", ".join(json.loads(row["shared_uids"]))
             if can_manage: item['reason'] = row['reason']
             if can_manage: item['exit_code'] = row['exit_code']
             if actor == "admin":
@@ -175,12 +183,36 @@ class GpuQueue:
         return {"slots": options, "reasons": sorted(reasons)}
 
     def request(self, principal, service_id, minutes, *, name=None, scheduled_at=None,
-                duration_mode="fixed", minimum_minutes=None):
-        lease_id = self._enqueue(principal, service_id, minutes, scheduled_at, duration_mode, minimum_minutes)
+                duration_mode="fixed", minimum_minutes=None, visibility="private", accounts=""):
+        visibility, shared_uids = sharing_values(visibility, accounts)
+        if visibility != "private" and not self.shareable(service_id):
+            raise ValueError("웹 서비스에서만 공개 범위를 설정할 수 있습니다.")
+        lease_id = self._enqueue(principal, service_id, minutes, scheduled_at, duration_mode, minimum_minutes,
+                                 visibility, shared_uids)
         self.store.record_lease_owner_name(principal, lease_id, name)
         return lease_id
 
-    def _enqueue(self, principal, service_id, minutes, scheduled_at, duration_mode, minimum_minutes):
+    def shareable(self, service_id):
+        return (isinstance(service_id, str)
+                and (service_id in ("builtin:comfyui", "builtin:llamacpp", "builtin:bitda")
+                     or service_id in self.web_services))
+
+    def update_sharing(self, principal, lease_id, visibility, accounts):
+        role(principal, self.store.policy)
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        visibility, shared_uids = sharing_values(visibility, accounts)
+        with self.store.transaction() as db:
+            row = db.execute("""SELECT service_id FROM leases WHERE id=? AND owner_uid=?
+                AND status IN ('ready','recovery_required') AND expires_at>?
+                AND NOT EXISTS (SELECT 1 FROM gpu_lease_events WHERE lease_id=leases.id AND event='release_requested')""",
+                (lease_id, principal.uid, timestamp(utcnow()))).fetchone()
+            if not row or not self.shareable(row["service_id"]):
+                raise PermissionError("사용 중인 웹 서비스의 소유자만 공개 범위를 변경할 수 있습니다.")
+            db.execute("UPDATE leases SET visibility=?, shared_uids=? WHERE id=?", (visibility, shared_uids, lease_id))
+
+    def _enqueue(self, principal, service_id, minutes, scheduled_at, duration_mode, minimum_minutes,
+                 visibility, shared_uids):
         if not self.available:
             raise GpuQueueUnavailable("GPU 사용권 실행기가 연결되지 않았습니다.")
         try:
@@ -194,14 +226,17 @@ class GpuQueue:
                     minutes, minimum = request_duration(db, self.store.policy, minutes, duration_mode, minimum_minutes, scheduled_at, now)
                     scheduled = lease_request_time(db, principal, minutes, scheduled_at, self.store.policy, now)
                     cursor = db.execute("""INSERT INTO leases(owner_uid,service_id,gpu_group,requested_minutes,purpose,status,
-                        created_at,scheduled_at,duration_mode,minimum_minutes) VALUES (?,?,?,?, '', 'queued', ?, ?, ?, ?)""",
-                        (principal.uid, service_id, service_id, minutes, timestamp(now), scheduled, duration_mode, minimum))
+                        created_at,scheduled_at,duration_mode,minimum_minutes,visibility,shared_uids)
+                        VALUES (?,?,?,?, '', 'queued', ?, ?, ?, ?, ?, ?)""",
+                        (principal.uid, service_id, service_id, minutes, timestamp(now), scheduled, duration_mode, minimum,
+                         visibility, shared_uids))
                     db.execute("INSERT INTO builtin_gpu_leases(lease_id,service,name) VALUES (?,?,?)",
                                (cursor.lastrowid, key, self.builtins[key]))
                     return cursor.lastrowid
             modes = {"job", "service"} if isinstance(service_id, str) and service_id in self.web_services else {"job"}
             return self.store.request_lease(principal, service_id, service_id, minutes, allowed_modes=modes, scheduled_at=scheduled_at,
-                                            duration_mode=duration_mode, minimum_minutes=minimum_minutes)
+                                            duration_mode=duration_mode, minimum_minutes=minimum_minutes,
+                                            visibility=visibility, shared_uids=shared_uids)
         except sqlite3.IntegrityError as exc:
             raise ValueError("이미 해당 서비스에 대한 대기 또는 사용권이 있습니다.") from exc
 

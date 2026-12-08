@@ -45,7 +45,7 @@
         </dl>
       </div>
       <div class="lease-actions">
-        {% if lease.own and lease.status == 'ready' and member_domain and lease.service_id in (gpu_queue.web_services or []) %}
+        {% if lease.can_access and lease.status in ['ready', 'recovery_required'] and member_domain and lease.service_id in (gpu_queue.web_services or []) %}
           <a class="btn btn-primary" href="https://member-{{ lease.service_id }}.{{ member_domain }}" rel="noopener noreferrer">{{ icon('external') }}GPU 웹 서비스 열기</a>
         {% endif %}
         {% if gpu_queue.available and lease.can_manage and lease.status == 'ready' %}
@@ -55,6 +55,13 @@
         {% if gpu_queue.available and lease.can_manage and lease.has_workload %}<form action="/platform/gpu-logs" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-ghost" id="lease-logs" type="submit">{{ icon('terminal') }}GPU 작업 로그 보기</button></form>{% endif %}
         {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' %}<form action="/platform/gpu-recover" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-recover" type="submit">{{ icon('wrench') }}종료 상태 확인 및 복구</button></form>{% endif %}
       </div>
+      {% if lease.own and lease.visibility is defined and lease.status in ['ready', 'recovery_required'] %}
+      <form action="/platform/gpu-sharing" method="post" class="platform-form">
+        <input type="hidden" name="lease_id" value="{{ lease.id }}">
+        {% with visibility=lease.visibility, accounts=lease.shared_accounts %}{% include 'platform/gpu_sharing.html' %}{% endwith %}
+        <div><button class="btn btn-secondary" type="submit">공개 범위 저장</button></div>
+      </form>
+      {% endif %}
       {% if lease.extend_block and gpu_queue.available and lease.can_manage and lease.status == 'ready' %}<p class="hint">{{ lease.extend_block_reason or '현재 사용권을 연장할 수 없습니다.' }}</p>{% endif %}
       {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' and not lease.builtin %}
       <details class="disclosure" id="recover-absent" data-key="recover-absent"><summary>컨테이너가 없는 경우 복구</summary>
@@ -150,8 +157,8 @@
       <label class="field"><span class="label">서비스</span>
         <select class="select" name="id" required>
           <option value="">서비스 선택</option>
-          {% for key, name in builtins.items() %}<option value="builtin:{{ key }}"{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
-          {% for service in member_gpu_services %}<option value="{{ service.id }}"{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
+          {% for key, name in builtins.items() %}<option value="builtin:{{ key }}"{% if key in ["comfyui", "llamacpp", "bitda"] %} data-shareable{% endif %}{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
+          {% for service in member_gpu_services %}<option value="{{ service.id }}"{% if service.id in gpu_queue.web_services %} data-shareable{% endif %}{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
         </select>
       </label>
       <label class="field"><span class="label" data-duration-label>사용 시간</span>
@@ -170,6 +177,7 @@
         <span class="hint">최소 시간 이상이면 희망 시간보다 짧게 배정될 수 있습니다.</span>
       </label>
     </div>
+    {% include 'platform/gpu_sharing.html' %}
     <p class="hint" data-until-hint hidden>다음 예약 전의 남는 시간을 정책 범위까지 사용합니다. 차례가 올 때 남은 예약이 없으면 기본 사용 시간을 적용합니다.</p>
     <div class="stack-sm" data-reservation-fields hidden>
       <div class="form-grid">

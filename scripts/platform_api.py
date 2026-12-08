@@ -12,6 +12,9 @@ from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
 from platform_update import Mailbox, UpdateRefused, gpu_impact, needs_idle_gpu
 
 
+GATEWAY_ACTIONS = {"platform-builtin-gpu-access", "platform-web-route"}
+
+
 class FeatureDisabled(Exception):
     """A request needs a feature the operator has not enabled."""
 
@@ -83,10 +86,13 @@ def admin_audit(store, principal):
 def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, legacy_stopped=None, updater=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
-    principal = authenticate(request["identity"], secret, store.policy)
     action, data = request["action"], request["data"]
-    if not isinstance(data, dict):
+    if not isinstance(action, str) or not isinstance(data, dict):
         raise ValueError("Invalid request")
+    gateway = action in GATEWAY_ACTIONS
+    principal = authenticate(request["identity"], secret, store.policy, gateway=gateway)
+    if gateway and set(data) != {"id"}:
+        raise ValueError("Invalid gateway request")
     if action == "platform-update-status" and data == {}:
         if role(principal, store.policy) != "admin":
             raise PermissionError("운영진 권한이 필요합니다.")
@@ -141,7 +147,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-availability" and set(data) == {"day", "minutes"}:
         return {"ok": True, **GpuQueue(store, available=gpu_enabled).availability(principal, data["day"], data["minutes"])}
     if (action in {"platform-gpu-request", "platform-gpu-preview"} and {"id", "minutes"} <= set(data)
-            <= {"id", "minutes", "name", "scheduled_at", "duration_mode", "minimum_minutes"}
+            <= {"id", "minutes", "name", "scheduled_at", "duration_mode", "minimum_minutes", "visibility", "accounts"}
             and ("scheduled_at" not in data or isinstance(data["scheduled_at"], str))):
         queue = GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ()))
         options = {"scheduled_at": data.get("scheduled_at"), "duration_mode": data.get("duration_mode", "fixed"),
@@ -149,7 +155,13 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         if action == "platform-gpu-preview":
             return {"ok": True, **queue.snapshot(principal, preview={"service_id": data["id"], "minutes": data["minutes"], **options})}
         with updater.reservation_admission() if updater and "scheduled_at" in data else nullcontext():
-            return {"ok": True, "lease_id": queue.request(principal, data["id"], data["minutes"], name=data.get("name"), **options)}
+            return {"ok": True, "lease_id": queue.request(
+                principal, data["id"], data["minutes"], name=data.get("name"),
+                visibility=data.get("visibility", "private"), accounts=data.get("accounts", ""), **options)}
+    if action == "platform-gpu-sharing" and set(data) == {"lease_id", "visibility", "accounts"}:
+        queue = GpuQueue(store, available=gpu_enabled, web_services=getattr(gpu_runtime, "web_services", ()))
+        queue.update_sharing(principal, data["lease_id"], data["visibility"], data["accounts"])
+        return {"ok": True}
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
@@ -509,7 +521,10 @@ class Dispatcher:
         try:
             if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
                 raise ValueError("Invalid request")
-            authenticate(request["identity"], self.secret, self.policy)
+            action = request["action"]
+            if not isinstance(action, str):
+                raise ValueError("Invalid request")
+            authenticate(request["identity"], self.secret, self.policy, gateway=action in GATEWAY_ACTIONS)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
                           discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime,

@@ -112,9 +112,9 @@
         <dl class="service-facts"><div><dt>가동 시간</dt><dd>{{ service.uptime or '확인 불가' }}</dd></div></dl>
         {% endif %}
         {% if lease %}<p class="service-reason strong">{{ '내 사용권으로 실행 중' if lease.own else (lease.holder_name ~ '님이 사용 중' if lease.holder_name else '다른 회원이 사용 중') }}</p>{% endif %}
-        <p class="service-reason" role="status">{{ service.reason or ('GPU 사용권을 신청하면 순서에 맞춰 시작합니다.' if service.state == 'stopped' else '접속은 사용권 소유자만 할 수 있습니다.') }}</p>
+        <p class="service-reason" role="status">{{ service.reason or ('GPU 사용권을 신청하면 순서에 맞춰 시작합니다.' if service.state == 'stopped' else '현재 사용권의 공개 범위에 따라 접속할 수 있습니다.') }}</p>
         <div class="card-actions">
-          {% if service.url and lease and lease.own %}
+          {% if service.url and lease and (lease.can_access|default(lease.own)) %}
             {% if service.state in ['ready', 'busy'] %}<a class="btn btn-primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }}서비스 접속</a>{% else %}<button class="btn btn-primary" disabled>서비스 접속</button>{% endif %}
           {% endif %}
           {% if service.gpu_service is defined %}

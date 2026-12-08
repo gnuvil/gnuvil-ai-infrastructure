@@ -20,6 +20,7 @@ from platform_compose import sandbox_compose
 from platform_image import assess_image
 from platform_member_storage import MemberStorage
 from platform_sandbox import CHECK_TIMEOUT, CONTAINER_ID, RuntimeRefused, SandboxRuntime, WorkloadChanged, private_network
+from platform_lease_access import can_access
 from platform_state import role, timestamp, utcnow, validate_spec
 from service_runtime import hold_drain_services, probe
 
@@ -249,18 +250,18 @@ class GpuDockerRuntime(SandboxRuntime):
         return {"probe_url": f"http://{self._web_address(obj, lease_id)}:{LIFECYCLE_PORT}"}
 
     def web_route(self, principal, service_id):
-        role(principal, self.policy)
         if service_id not in self.web_services:
             raise PermissionError("GPU 웹 서비스가 활성화되지 않았습니다.")
         def active():
             with closing(self.store.connect()) as db:
-                return db.execute("""SELECT l.id FROM leases l JOIN gpu_lease_bindings b ON b.lease_id=l.id
+                return db.execute("""SELECT l.id, l.owner_uid, l.visibility, l.shared_uids
+                    FROM leases l JOIN gpu_lease_bindings b ON b.lease_id=l.id
                     JOIN services s ON s.id=l.service_id AND s.spec=b.spec
-                    WHERE l.service_id=? AND l.status IN ('ready','recovery_required') AND l.owner_uid=? AND l.expires_at>?
+                    WHERE l.service_id=? AND l.status IN ('ready','recovery_required') AND l.expires_at>?
                     AND s.status='approved' AND s.deleted_at IS NULL""",
-                    (service_id, principal.uid, timestamp(utcnow()))).fetchone()
+                    (service_id, timestamp(utcnow()))).fetchone()
         row = active()
-        if not row:
+        if not row or not can_access(row, principal, self.policy):
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
         spec = self._web_binding(service_id, row["id"])
         if not spec or spec["port"] == LIFECYCLE_PORT:
@@ -270,7 +271,7 @@ class GpuDockerRuntime(SandboxRuntime):
             raise PermissionError("GPU 웹 서비스가 실행 중이 아닙니다.")
         address = self._web_address(obj, row["id"])
         current = active()
-        if not current or current["id"] != row["id"]:
+        if not current or current["id"] != row["id"] or not can_access(current, principal, self.policy):
             raise PermissionError("현재 GPU 사용권이 변경되었습니다.")
         return f"{address}:{spec['port']}"
 

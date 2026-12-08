@@ -232,7 +232,7 @@ async def member_catalog(request, service_id=None):
 
 
 async def viewer_queue(request):
-    """The viewer's view of the lease queue, so cards can offer access only to the holder.
+    """The viewer's view of the lease queue, so cards can offer links to permitted viewers.
 
     Display only: the gateway and Controller enforce access. Unknown means no access link.
     """

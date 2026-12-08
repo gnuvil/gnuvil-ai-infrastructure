@@ -440,7 +440,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(29):
+            if version not in range(30):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -788,6 +788,16 @@ class Store:
                                 AND o.object_id=NEW.id AND o.event='starting'));
                     END""")
                 db.execute("PRAGMA user_version=28")
+                version = 28
+            if version == 28:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(leases)")}
+                for column, definition in (
+                    ("visibility", "TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','members','accounts','public'))"),
+                    ("shared_uids", "TEXT NOT NULL DEFAULT '[]'"),
+                ):
+                    if column not in columns:
+                        db.execute(f"ALTER TABLE leases ADD COLUMN {column} {definition}")
+                db.execute("PRAGMA user_version=29")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -1035,7 +1045,8 @@ class Store:
         return revision
 
     def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None,
-                      scheduled_at=None, duration_mode="fixed", minimum_minutes=None):
+                      scheduled_at=None, duration_mode="fixed", minimum_minutes=None,
+                      visibility="private", shared_uids="[]"):
         role(principal, self.policy)
         if not isinstance(gpu_group, str) or not SERVICE_ID.fullmatch(gpu_group) or gpu_group != service_id:
             raise ValueError("서비스의 GPU 그룹이 일치하지 않습니다.")
@@ -1047,8 +1058,10 @@ class Store:
             minutes, minimum = request_duration(db, self.policy, minutes, duration_mode, minimum_minutes, scheduled_at, now)
             scheduled = lease_request_time(db, principal, minutes, scheduled_at, self.policy, now)
             cursor = db.execute("""INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status,
-                                created_at, scheduled_at, duration_mode, minimum_minutes) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)""",
-                                (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(now), scheduled, duration_mode, minimum))
+                                created_at, scheduled_at, duration_mode, minimum_minutes, visibility, shared_uids)
+                                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)""",
+                                (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(now), scheduled,
+                                 duration_mode, minimum, visibility, shared_uids))
             db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
                        (cursor.lastrowid, revision["id"], revision["spec"]))
             return cursor.lastrowid

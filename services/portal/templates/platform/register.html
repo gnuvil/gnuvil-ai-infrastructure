@@ -17,7 +17,7 @@
     {% if review.mode == 'service' %}
     <div><dt>컨테이너 내부 포트</dt><dd>{{ review.port }}</dd></div>
     <div><dt>예정 접속 주소</dt><dd class="break">{% if member_domain %}https://member-{{ review.id }}.{{ member_domain }}{% else %}회원 서비스 도메인 설정 필요{% endif %}</dd></div>
-    <div><dt>접근 범위</dt><dd>Authentik 인증 및 활성 GPU 사용권 소유자</dd></div>
+    <div><dt>접근 범위</dt><dd>활성 GPU 사용권의 공개 범위</dd></div>
     {% endif %}
     <div><dt>승인</dt><dd>관리자 승인 필요</dd></div>
   </dl>

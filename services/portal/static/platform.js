@@ -4,6 +4,23 @@
   window.GnuvilUI.register(page => {
     const root = page.querySelector('.platform');
     if (!root) return undefined;
+    for (const fieldset of root.querySelectorAll('[data-lease-sharing]')) {
+      const form = fieldset.closest('form');
+      const service = form.matches('[data-reservation-form]') ? form.elements.namedItem('id') : null;
+      const visibility = form.elements.namedItem('visibility');
+      const accounts = form.elements.namedItem('accounts');
+      const accountsField = fieldset.querySelector('[data-shared-accounts]');
+      const updateSharing = () => {
+        const shareable = !service || service.selectedOptions[0]?.hasAttribute('data-shareable');
+        fieldset.hidden = !shareable;
+        fieldset.disabled = !shareable;
+        accountsField.hidden = visibility.value !== 'accounts';
+        accounts.required = shareable && visibility.value === 'accounts';
+      };
+      service?.addEventListener('change', updateSharing);
+      visibility.addEventListener('change', updateSharing);
+      updateSharing();
+    }
     const discordConnect = root.querySelector('#discord-connect');
     if (discordConnect) discordConnect.addEventListener('click', async () => {
       const status = root.querySelector('#discord-connect-status');

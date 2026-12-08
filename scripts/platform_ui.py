@@ -174,17 +174,18 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     templates.env.filters["minutes"] = humanize_minutes
     templates.env.filters["mib"] = humanize_mib
 
-    def identity(request):
+    def identity(request, *, gateway=False):
         header_names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
         values = {key: request.headers.getlist(name) for key, name in header_names.items()}
-        if any(len(value) != 1 for value in values.values()):
+        if len(values["token"]) != 1 or any(len(value) > 1 or (not value and not gateway)
+                                               for value in values.values()):
             raise PermissionError("Missing or duplicate identity header")
-        assertion = {key: value[0] for key, value in values.items()}
-        authenticate(assertion, SECRET, POLICY)
+        assertion = {key: value[0] if value else "" for key, value in values.items()}
+        authenticate(assertion, SECRET, POLICY, gateway=gateway)
         return assertion
 
-    async def call(request, action, data):
-        assertion = identity(request)
+    async def call(request, action, data, *, gateway=False):
+        assertion = identity(request, gateway=gateway)
         return await controller_request({"action": action, "identity": assertion, "data": data})
 
     async def page(request, *, message="", review=None, values=None, inspection=None, gpu_logs=None, status=200, section=None):
@@ -473,6 +474,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return HTMLResponse("GPU 서비스 선택을 확인하세요.", status_code=400)
         return await page(request, section="queue")
 
+    @app.post("/platform/gpu-sharing", response_class=HTMLResponse)
     @app.post("/platform/gpu-request", response_class=HTMLResponse)
     @app.post("/platform/gpu-cancel", response_class=HTMLResponse)
     @app.post("/platform/gpu-extend", response_class=HTMLResponse)
@@ -487,13 +489,15 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             fields = await form(request)
             action = request.url.path.rsplit('/', 1)[-1]
             reservation_fields = {"id", "minutes", "mode", "date", "scheduled_at"}
-            if action == "gpu-request" and set(fields) in ({"id", "minutes"}, reservation_fields,
+            sharing_fields = {"visibility", "accounts"}
+            if action == "gpu-request" and set(fields) - sharing_fields in ({"id", "minutes"}, reservation_fields,
                                                             reservation_fields | {"duration_mode"},
                                                             reservation_fields | {"duration_mode", "minimum_minutes"}):
                 value = fields["minutes"]
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
                     raise ValueError("사용 시간을 확인하세요.")
                 data = {"id": fields["id"], "minutes": int(value)}
+                data.update({key: fields[key] for key in sharing_fields if key in fields})
                 mode = fields.get("mode", "queue")
                 if mode == "reservation":
                     if not fields.get("scheduled_at") or not fields["scheduled_at"].startswith(fields["date"] + "T"):
@@ -511,6 +515,10 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                         data["minimum_minutes"] = int(minimum)
                 if name := display_name(request):
                     data["name"] = name[:48]
+            elif action == "gpu-sharing" and set(fields) == {"lease_id"} | sharing_fields:
+                if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
+                    raise ValueError("사용권 번호를 확인하세요.")
+                data = {"lease_id": int(fields["lease_id"]), **{key: fields[key] for key in sharing_fields}}
             elif action == "gpu-recover-absent" and set(fields) == {"lease_id", "confirm"} and fields["confirm"] == "yes":
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")
@@ -545,7 +553,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return HTMLResponse("사용권 요청 결과를 확인할 수 없습니다.", status_code=503)
         if not result.get("ok"):
             return await page(request, section="queue", message=result.get("message", "사용권 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        messages = {"gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
+        messages = {"gpu-sharing": "공개 범위를 변경했습니다.", "gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
                     "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
                     "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다.",
                     "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다.",
@@ -803,7 +811,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     async def builtin_gpu_access(request: Request):
         try:
             service = gateway_service(request)
-            result = await call(request, "platform-builtin-gpu-access", {"id": service})
+            result = await call(request, "platform-builtin-gpu-access", {"id": service}, gateway=True)
         except (PermissionError, OSError, TimeoutError, ValueError):
             return Response(status_code=403)
         return Response(status_code=204 if result.get("ok") else 403, headers={"Cache-Control": "no-store"})
@@ -811,7 +819,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     @app.get("/internal/member-web-route", include_in_schema=False)
     async def member_web_route(request: Request):
         try:
-            result = await call(request, "platform-web-route", {"id": gateway_service(request)})
+            result = await call(request, "platform-web-route", {"id": gateway_service(request)}, gateway=True)
         except (PermissionError, OSError, TimeoutError, ValueError):
             return Response(status_code=403)
         upstream = result.get("upstream")

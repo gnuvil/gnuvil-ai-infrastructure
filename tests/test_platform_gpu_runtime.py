@@ -133,7 +133,7 @@ class GpuRuntimeTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT exit_code FROM gpu_lease_workloads').fetchone()[0], 0)
         self.assertFalse(any(args[0] in {'kill', 'stop', 'rm', 'pull'} for args, _ in self.command.calls))
 
-    def test_gpu_web_routes_only_the_active_owner_and_drains_before_signalling(self):
+    def test_gpu_web_sharing_and_drain_before_signalling(self):
         self.store.cancel(MEMBER, self.lease)
         service_id = "web-gpu"
         spec = validate_spec({**SPEC, "id": service_id, "mode": "service", "gpu": True}, POLICY)
@@ -171,10 +171,18 @@ class GpuRuntimeTests(unittest.TestCase):
             queue.cleanup(ADMIN, self.lease, self.runtime)
         with self.assertRaises(PermissionError):
             self.runtime.web_route(OTHER, service_id)
-        self.assertEqual(self.runtime.web_route(MEMBER, service_id), f"172.20.0.2:{spec['port']}")
-        queue.release(MEMBER, self.lease)
+        address = f"172.20.0.2:{spec['port']}"
+        self.assertEqual(self.runtime.web_route(MEMBER, service_id), address)
+        queue.update_sharing(MEMBER, self.lease, "accounts", OTHER.uid)
+        self.assertEqual(self.runtime.web_route(OTHER, service_id), address)
         with self.assertRaises(PermissionError):
-            self.runtime.web_route(MEMBER, service_id)
+            self.runtime.web_route(None, service_id)
+        queue.update_sharing(MEMBER, self.lease, "public", "")
+        self.assertEqual(self.runtime.web_route(None, service_id), address)
+        queue.release(MEMBER, self.lease)
+        for principal in (MEMBER, OTHER, None):
+            with self.assertRaises(PermissionError):
+                self.runtime.web_route(principal, service_id)
         with patch("platform_gpu_runtime.hold_drain_services", side_effect=[False, True, True]):
             self.scheduler.tick(now + timedelta(seconds=2))
             self.assertEqual(self.row()['status'], 'draining')
