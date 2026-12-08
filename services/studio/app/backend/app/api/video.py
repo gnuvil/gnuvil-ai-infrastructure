@@ -39,6 +39,39 @@ DEFAULT_NEGATIVE = (
 )
 VIDEO_MODEL_HINT = "wan"
 TEXT_ENCODER_HINT = "umt5"
+FAST_GGUF_HINTS = ("wan", "5b")  # Wan 2.2 TI2V 5B GGUF (e.g. Wan2.2-TI2V-5B-Q8_0.gguf)
+
+
+def _is_gguf(name: str) -> bool:
+    return name.lower().endswith(".gguf")
+
+
+def fast_model_choices(
+    gguf_unets: list[str], unets: list[str], gguf_encoders: list[str], encoders: list[str]
+) -> tuple[list[str], list[str]]:
+    """Fast-mode (5B) model and text-encoder candidates, GGUF first.
+
+    On the AI VM (V100 16 GB, 15 GB RAM) the fp16 5B model plus the fp8 encoder pushed ComfyUI into swap
+    while loading; a Q8 model and a Q5 encoder fit on the GPU together, so they are preferred when present.
+    """
+    gguf_models = [n for n in gguf_unets if _is_gguf(n) and all(h in n.lower() for h in FAST_GGUF_HINTS)]
+    gguf_text = [n for n in gguf_encoders if _is_gguf(n) and TEXT_ENCODER_HINT in n.lower()]
+    return gguf_models + list(unets), gguf_text + list(encoders)
+
+
+def pick_fast_models(
+    gguf_unets: list[str],
+    unets: list[str],
+    gguf_encoders: list[str],
+    encoders: list[str],
+    wanted_model: Optional[str] = None,
+    wanted_encoder: Optional[str] = None,
+) -> tuple[str, str]:
+    models, text = fast_model_choices(gguf_unets, unets, gguf_encoders, encoders)
+    return (
+        _pick(models, VIDEO_MODEL_HINT, wanted_model, "영상 모델", "models/diffusion_models"),
+        _pick(text, TEXT_ENCODER_HINT, wanted_encoder, "텍스트 인코더", "models/text_encoders"),
+    )
 
 
 def _snap(value: int, step: int) -> int:
@@ -121,15 +154,21 @@ def _pick_interpolation_model(available: list[str]) -> str:
 async def video_models():
     if not await comfyui_client.is_available():
         raise HTTPException(status_code=503, detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.")
-    unets = [n for n in await comfyui_client.get_unets() if VIDEO_MODEL_HINT in n.lower()]
+    gguf_unets = await comfyui_client.get_gguf_unets()
     encoders = [n for n in await comfyui_client.get_text_encoders() if TEXT_ENCODER_HINT in n.lower()]
+    models, text = fast_model_choices(
+        gguf_unets,
+        [n for n in await comfyui_client.get_unets() if VIDEO_MODEL_HINT in n.lower()],
+        await comfyui_client.get_gguf_text_encoders(),
+        encoders,
+    )
     vaes = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
-    hq = _hq_models(await comfyui_client.get_gguf_unets(), await comfyui_client.get_loras())
+    hq = _hq_models(gguf_unets, await comfyui_client.get_loras())
     return {
-        "models": unets,
-        "text_encoders": encoders,
+        "models": models,
+        "text_encoders": text,
         "vaes": vaes,
-        "available": bool(unets and encoders and any("2.2" in v for v in vaes)),
+        "available": bool(models and text and any("2.2" in v for v in vaes)),
         "hq_available": bool(hq["available"] and encoders and any("2.1" in v for v in vaes)),
         "interpolation_available": bool(await comfyui_client.get_interpolation_models()),
         "limits": {
@@ -202,10 +241,20 @@ async def create_video_job(
         except video_extend.FfmpegMissingError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-    encoder = _pick(await comfyui_client.get_text_encoders(), TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders")
+    if use_hq:  # the 14B graph loads its encoder with the core CLIPLoader
+        encoder = _pick(await comfyui_client.get_text_encoders(), TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders")
+        unet = hq["high"]
+    else:
+        unet, encoder = pick_fast_models(
+            await comfyui_client.get_gguf_unets(),
+            await comfyui_client.get_unets(),
+            await comfyui_client.get_gguf_text_encoders(),
+            await comfyui_client.get_text_encoders(),
+            video_model,
+            text_encoder,
+        )
     vae_names = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
     vae = _pick(vae_names, "2.1" if use_hq else "2.2", video_vae, "영상 VAE", "models/vae")
-    unet = hq["high"] if use_hq else _pick(await comfyui_client.get_unets(), VIDEO_MODEL_HINT, video_model, "영상 모델", "models/diffusion_models")
 
     content: Optional[bytes] = None
     filename = "video_source.png"

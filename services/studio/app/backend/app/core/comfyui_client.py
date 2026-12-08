@@ -102,6 +102,15 @@ class ComfyUIClient:
         except (KeyError, IndexError):
             return []
 
+    async def get_gguf_text_encoders(self) -> list[str]:
+        """GGUF text encoders (ComfyUI-GGUF's CLIP loader also lists safetensors; only .gguf are returned)."""
+        info = await self.get_object_info()
+        try:
+            names = info["CLIPLoaderGGUF"]["input"]["required"]["clip_name"][0]
+        except (KeyError, IndexError):
+            return []
+        return [n for n in names if n.lower().endswith(".gguf")]
+
     async def get_text_encoders(self) -> list[str]:
         info = await self.get_object_info()
         try:

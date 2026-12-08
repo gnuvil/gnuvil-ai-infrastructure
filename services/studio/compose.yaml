@@ -51,6 +51,8 @@ services:
       - ./app/backend/app/services/lifecycle.py:/app/backend/app/services/lifecycle.py:ro
       - ./app/backend/app/services/queue_service.py:/app/backend/app/services/queue_service.py:ro
       - ./app/backend/app/core/comfyui_client.py:/app/backend/app/core/comfyui_client.py:ro
+      - ./app/backend/app/api/video.py:/app/backend/app/api/video.py:ro
+      - ./app/backend/app/services/workflow_service.py:/app/backend/app/services/workflow_service.py:ro
       - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
       - type: bind
         source: /etc/gnuvil-ai/studio-identity-token

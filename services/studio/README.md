@@ -54,6 +54,12 @@
 - 파일은 `/srv/ai-data/models/comfyui/loras/civitai/<이름>-<버전 id>.safetensors`(Studio의 유일한 쓰기 가능 모델 폴더)에 저장되고, ComfyUI에는 `civitai/<파일>`로 보인다. 옆에 출처·트리거 단어·해시·설치자를 적은 `.civitai.json`이 남는다.
 - 많은 제작자가 로그인한 사용자에게만 다운로드를 허용한다. 그런 LoRA까지 받으려면 Civitai 계정 설정에서 API 키를 만들어 root가 `/etc/gnuvil-ai/civitai/token`(root:1000, 0640)에 넣는다. 매 요청마다 읽으므로 재시작은 필요 없다. 키는 Git에 넣지 않는다.
 
+## 영상 모델 (빠른 모드)
+
+텍스트→영상과 빠른 이미지→영상은 Wan 2.2 TI2V 5B를 쓴다. `sudo sh services/studio/fetch-wan-video.sh`가 GGUF 5B(Q8_0, 5.4GB)·umt5 인코더(Q5_K_M, 4.1GB)·Wan 2.2 VAE·RIFE 4.26을 리비전과 SHA-256을 고정해 받는다. `diffusion_models`에 `wan`과 `5b`가 들어간 `.gguf`가, `text_encoders`에 `umt5`가 들어간 `.gguf`가 있으면 Studio는 ComfyUI-GGUF 로더(`UnetLoaderGGUF`, `CLIPLoaderGGUF`)로 이것을 먼저 쓰고, 없으면 safetensors(`UNETLoader`, `CLIPLoader`)를 쓴다. 고화질 14B 경로는 그대로 core `CLIPLoader`용 safetensors 인코더가 필요하다.
+
+2026-12-08 AI VM(V100 16GB, RAM 15GB)에서 fp16 5B(10GB)와 fp8 인코더(6.7GB)로 704×480 49프레임을 만들었을 때 샘플링은 2분이었지만 가중치를 올리는 동안 RAM이 스왑까지 차서 전체 24분이 걸렸고, 그동안 ComfyUI가 응답하지 않아 사용권 점검이 몇 분간 실패했다. GGUF 두 파일은 합쳐 9.5GB라 GPU에 함께 올라간다. `video.py`와 `workflow_service.py`는 이미지를 다시 빌드하지 않고 바꾸도록 `compose.yaml`에서 읽기 전용으로 덮어쓴다.
+
 ## 데이터 경로
 
 | 호스트 | 컨테이너 | 용도 |

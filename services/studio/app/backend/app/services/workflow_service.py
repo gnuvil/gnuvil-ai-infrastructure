@@ -402,6 +402,10 @@ def build_video_workflow(
 
     workflow["4"]["inputs"]["unet_name"] = unet
     workflow["5"]["inputs"]["clip_name"] = text_encoder
+    if unet.lower().endswith(".gguf"):  # ComfyUI-GGUF loaders take the same file names without dtype/device options
+        workflow["4"].update(class_type="UnetLoaderGGUF", inputs={"unet_name": unet})
+    if text_encoder.lower().endswith(".gguf"):
+        workflow["5"].update(class_type="CLIPLoaderGGUF", inputs={"clip_name": text_encoder, "type": "wan"})
     workflow["13"]["inputs"]["vae_name"] = vae
     workflow["6"]["inputs"]["text"] = prompt
     workflow["7"]["inputs"]["text"] = negative_prompt

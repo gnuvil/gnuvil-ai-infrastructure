@@ -1,0 +1,116 @@
+"""Studio's fast (Wan 2.2 TI2V 5B) video path: GGUF model choice, loader nodes and the models endpoint."""
+import asyncio
+import sys
+from pathlib import Path
+import unittest
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    from fastapi import HTTPException
+    from app.api import video
+    from app.services.workflow_service import build_video_workflow
+except ModuleNotFoundError as error:
+    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
+        raise
+    video = None
+
+Q8 = "Wan2.2-TI2V-5B-Q8_0.gguf"
+FP16 = "wan2.2_ti2v_5B_fp16.safetensors"
+TE_GGUF = "umt5-xxl-encoder-Q5_K_M.gguf"
+TE_FP8 = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+QWEN = "qwen-image-Q4_K_S.gguf"
+HQ_HIGH = "Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf"
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class FastModelChoiceTests(unittest.TestCase):
+    def test_gguf_files_are_preferred_when_present(self):
+        unet, encoder = video.pick_fast_models([QWEN, HQ_HIGH, Q8], [FP16], [TE_GGUF], [TE_FP8])
+        self.assertEqual((unet, encoder), (Q8, TE_GGUF))
+
+    def test_safetensors_are_used_without_gguf_files(self):
+        unet, encoder = video.pick_fast_models([QWEN], [FP16], [], [TE_FP8])
+        self.assertEqual((unet, encoder), (FP16, TE_FP8))
+
+    def test_one_gguf_file_can_be_mixed_with_a_safetensors_file(self):
+        self.assertEqual(video.pick_fast_models([Q8], [FP16], [], [TE_FP8]), (Q8, TE_FP8))
+        self.assertEqual(video.pick_fast_models([QWEN], [FP16], [TE_GGUF], [TE_FP8]), (FP16, TE_GGUF))
+
+    def test_14b_experts_and_image_models_are_not_fast_models(self):
+        models, text = video.fast_model_choices([QWEN, HQ_HIGH], [], ["qwen_2.5_vl_7b.gguf"], [])
+        self.assertEqual((models, text), ([], []))
+
+    def test_an_explicit_choice_must_exist(self):
+        self.assertEqual(video.pick_fast_models([Q8], [FP16], [TE_GGUF], [TE_FP8], FP16, TE_FP8), (FP16, TE_FP8))
+        for wanted in ({"wanted_model": "missing.gguf"}, {"wanted_encoder": "missing.gguf"}):
+            with self.assertRaises(HTTPException) as caught:
+                video.pick_fast_models([Q8], [FP16], [TE_GGUF], [TE_FP8], **wanted)
+            self.assertEqual(caught.exception.status_code, 400)
+
+    def test_missing_models_are_reported(self):
+        with self.assertRaises(HTTPException) as caught:
+            video.pick_fast_models([QWEN], [], [], [])
+        self.assertEqual(caught.exception.status_code, 400)
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class FastWorkflowTests(unittest.TestCase):
+    def build(self, unet, encoder, image_name=None):
+        workflow, seed = build_video_workflow(
+            prompt="a lantern", negative_prompt="blurry", unet=unet, text_encoder=encoder,
+            vae="wan2.2_vae.safetensors", width=704, height=480, length=49, steps=20, cfg=5.0,
+            seed=7, fps=24.0, image_name=image_name,
+        )
+        self.assertEqual(seed, 7)
+        return workflow
+
+    def test_gguf_files_use_the_gguf_loaders(self):
+        workflow = self.build(Q8, TE_GGUF)
+        self.assertEqual(workflow["4"]["class_type"], "UnetLoaderGGUF")
+        self.assertEqual(workflow["4"]["inputs"], {"unet_name": Q8})
+        self.assertEqual(workflow["5"]["class_type"], "CLIPLoaderGGUF")
+        self.assertEqual(workflow["5"]["inputs"], {"clip_name": TE_GGUF, "type": "wan"})
+        self.assertNotIn("12", workflow)  # text-to-video has no start image
+        self.assertNotIn("start_image", workflow["14"]["inputs"])
+
+    def test_safetensors_keep_the_core_loaders(self):
+        workflow = self.build(FP16, TE_FP8, image_name="start.png")
+        self.assertEqual(workflow["4"]["class_type"], "UNETLoader")
+        self.assertEqual(workflow["4"]["inputs"]["unet_name"], FP16)
+        self.assertEqual(workflow["5"]["class_type"], "CLIPLoader")
+        self.assertEqual(workflow["5"]["inputs"]["clip_name"], TE_FP8)
+        self.assertEqual(workflow["12"]["inputs"]["image"], "start.png")
+
+    def test_the_loaded_models_feed_the_same_nodes(self):
+        gguf, core = self.build(Q8, TE_GGUF), self.build(FP16, TE_FP8)
+        for node_id, node in core.items():
+            if node_id not in ("4", "5"):
+                self.assertEqual(gguf[node_id]["inputs"], node["inputs"], node_id)
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class VideoModelsEndpointTests(unittest.TestCase):
+    def test_gguf_only_installs_are_available(self):
+        client = video.comfyui_client
+        with patch.multiple(
+            client,
+            is_available=AsyncMock(return_value=True),
+            get_unets=AsyncMock(return_value=["noobai.safetensors"]),
+            get_gguf_unets=AsyncMock(return_value=[QWEN, Q8]),
+            get_text_encoders=AsyncMock(return_value=["qwen_2.5_vl_7b_fp8_scaled.safetensors"]),
+            get_gguf_text_encoders=AsyncMock(return_value=[TE_GGUF]),
+            get_vaes=AsyncMock(return_value=["wan2.2_vae.safetensors"]),
+            get_loras=AsyncMock(return_value=[]),
+            get_interpolation_models=AsyncMock(return_value=["rife_v4.26.safetensors"]),
+        ):
+            result = asyncio.run(video.video_models())
+        self.assertTrue(result["available"])
+        self.assertFalse(result["hq_available"])
+        self.assertEqual((result["models"], result["text_encoders"]), ([Q8], [TE_GGUF]))
+
+
+if __name__ == "__main__":
+    unittest.main()

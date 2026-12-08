@@ -1,0 +1,56 @@
+#!/bin/sh
+# Downloads the Wan 2.2 TI2V 5B video models used by Image AI Studio's fast video mode (text->video and
+# image->video) plus the RIFE frame-interpolation model, pinned to a repository revision and checked by
+# SHA-256, into the read-only ComfyUI model folders.
+#   sudo sh services/studio/fetch-wan-video.sh
+# Resumes partial downloads. ~11 GB in total. Requires services/studio/setup-data.sh first.
+# GGUF weights: the fp16 5B model (10 GB) plus the fp8 encoder (6.7 GB) pushed the AI VM (15 GB RAM) into
+# swap while loading; Q8_0 (5.4 GB) and Q5_K_M (4.1 GB) fit on the V100 together. Studio prefers them.
+# The 14B high-quality path (GGUF experts + Lightning LoRAs) is not fetched.
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo 'Run with sudo' >&2; exit 1; }
+models=/srv/ai-data/models/comfyui
+staging=/srv/ai-data/.model-download/wan-video
+[ -d "$models/diffusion_models" ] || { echo "Run services/studio/setup-data.sh first" >&2; exit 1; }
+[ -d "$models/frame_interpolation" ] || { echo "Run services/studio/setup-data.sh first" >&2; exit 1; }
+install -d -m 0750 -o root -g root "$staging"
+
+# folder  file-name  url  sha256
+# QuantStack/Wan2.2-TI2V-5B-GGUF @ 57437632 (Apache-2.0): Q8_0 5B model for ComfyUI-GGUF's UnetLoaderGGUF.
+# city96/umt5-xxl-encoder-gguf @ b535255b (Apache-2.0): Q5_K_M text encoder for CLIPLoaderGGUF.
+# Comfy-Org/Wan-2.2 @ 5df3a4a3 (Apache-2.0): the Wan 2.2 VAE.
+# Comfy-Org/Frame-Interpolation @ aa7009be (MIT, Practical-RIFE): RIFE 4.26 for 2-4x frame interpolation.
+fetch() {
+    folder=$1 name=$2 url=$3 sum=$4
+    target="$models/$folder/$name"
+    if [ -f "$target" ] && printf '%s  %s\n' "$sum" "$target" | sha256sum -c --status -; then
+        echo "OK (already installed) $folder/$name"; return
+    fi
+    part="$staging/$name.part"
+    echo "Downloading $folder/$name"
+    if command -v aria2c >/dev/null 2>&1; then
+        # 16 parallel connections; resumes a .part left by either downloader
+        aria2c -x 16 -s 16 -k 64M -c --file-allocation=none --console-log-level=warn --summary-interval=30 \
+            -d "$staging" -o "$name.part" "$url"
+    else
+        curl -fL --retry 5 --retry-delay 10 -C - -o "$part" "$url"
+    fi
+    printf '%s  %s\n' "$sum" "$part" | sha256sum -c -
+    install -m 0644 -o root -g root "$part" "$target"
+    rm -f "$part"
+    echo "Installed $folder/$name"
+}
+
+fetch diffusion_models Wan2.2-TI2V-5B-Q8_0.gguf \
+    https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF/resolve/57437632ddd08bdcbd1508c866aa22e126ed51d2/Wan2.2-TI2V-5B-Q8_0.gguf \
+    57bece983817ab2f957546683bb670f13be7d99022d45674840cd999a050ea8f
+fetch text_encoders umt5-xxl-encoder-Q5_K_M.gguf \
+    https://huggingface.co/city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q5_K_M.gguf \
+    eaea358bb438c5d211721a4feecc162000e3636e9cb96f51e216f1f44ebd12ce
+fetch vae wan2.2_vae.safetensors \
+    https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/vae/wan2.2_vae.safetensors \
+    e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156
+fetch frame_interpolation rife_v4.26.safetensors \
+    https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc/frame_interpolation/rife_v4.26.safetensors \
+    151874592c877740e5db11522f4514df569eeafb0a0fcb2696f16e9e8d317c94
+echo "Done. ComfyUI lists new files on its next model scan; restart it (portal or make switch) if they are missing."
