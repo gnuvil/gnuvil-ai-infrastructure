@@ -46,6 +46,11 @@ def _is_gguf(name: str) -> bool:
     return name.lower().endswith(".gguf")
 
 
+def text_encoder_choices(gguf_encoders: list[str], encoders: list[str]) -> list[str]:
+    """umt5 text-encoder candidates for both video paths, GGUF first (smaller in RAM when offloaded)."""
+    return [n for n in gguf_encoders if _is_gguf(n) and TEXT_ENCODER_HINT in n.lower()] + list(encoders)
+
+
 def fast_model_choices(
     gguf_unets: list[str], unets: list[str], gguf_encoders: list[str], encoders: list[str]
 ) -> tuple[list[str], list[str]]:
@@ -55,8 +60,7 @@ def fast_model_choices(
     while loading; a Q8 model and a Q5 encoder fit on the GPU together, so they are preferred when present.
     """
     gguf_models = [n for n in gguf_unets if _is_gguf(n) and all(h in n.lower() for h in FAST_GGUF_HINTS)]
-    gguf_text = [n for n in gguf_encoders if _is_gguf(n) and TEXT_ENCODER_HINT in n.lower()]
-    return gguf_models + list(unets), gguf_text + list(encoders)
+    return gguf_models + list(unets), text_encoder_choices(gguf_encoders, encoders)
 
 
 def pick_fast_models(
@@ -169,7 +173,7 @@ async def video_models():
         "text_encoders": text,
         "vaes": vaes,
         "available": bool(models and text and any("2.2" in v for v in vaes)),
-        "hq_available": bool(hq["available"] and encoders and any("2.1" in v for v in vaes)),
+        "hq_available": bool(hq["available"] and text and any("2.1" in v for v in vaes)),
         "interpolation_available": bool(await comfyui_client.get_interpolation_models()),
         "limits": {
             "max_pixels": MAX_PIXELS,
@@ -241,8 +245,11 @@ async def create_video_job(
         except video_extend.FfmpegMissingError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-    if use_hq:  # the 14B graph loads its encoder with the core CLIPLoader
-        encoder = _pick(await comfyui_client.get_text_encoders(), TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders")
+    if use_hq:
+        encoder = _pick(
+            text_encoder_choices(await comfyui_client.get_gguf_text_encoders(), await comfyui_client.get_text_encoders()),
+            TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders",
+        )
         unet = hq["high"]
     else:
         unet, encoder = pick_fast_models(

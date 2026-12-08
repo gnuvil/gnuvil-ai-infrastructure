@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 try:
     from fastapi import HTTPException
     from app.api import video
-    from app.services.workflow_service import build_video_workflow
+    from app.services.workflow_service import build_video_hq_workflow, build_video_workflow
 except ModuleNotFoundError as error:
     if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
         raise
@@ -92,6 +92,32 @@ class FastWorkflowTests(unittest.TestCase):
 
 
 @unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class HqWorkflowTests(unittest.TestCase):
+    def build(self, encoder):
+        workflow, _ = build_video_hq_workflow(
+            prompt="a girl waves", negative_prompt="blurry", high_model=HQ_HIGH,
+            low_model="Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf", high_lora="wan22_i2v_lightning_high_noise.safetensors",
+            low_lora="wan22_i2v_lightning_low_noise.safetensors", text_encoder=encoder,
+            vae="wan_2.1_vae.safetensors", width=480, height=704, length=81, seed=3, fps=16.0, image_name="start.png",
+        )
+        return workflow
+
+    def test_gguf_encoder_uses_the_gguf_clip_loader(self):
+        workflow = self.build(TE_GGUF)
+        self.assertEqual(workflow["5"]["class_type"], "CLIPLoaderGGUF")
+        self.assertEqual(workflow["5"]["inputs"], {"clip_name": TE_GGUF, "type": "wan"})
+        self.assertEqual(workflow["4"]["inputs"]["unet_name"], HQ_HIGH)
+
+    def test_safetensors_encoder_keeps_the_core_loader(self):
+        workflow = self.build(TE_FP8)
+        self.assertEqual(workflow["5"]["class_type"], "CLIPLoader")
+        self.assertEqual(workflow["5"]["inputs"]["clip_name"], TE_FP8)
+
+    def test_text_encoder_choices_put_gguf_first(self):
+        self.assertEqual(video.text_encoder_choices([TE_GGUF, QWEN], [TE_FP8]), [TE_GGUF, TE_FP8])
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
 class VideoModelsEndpointTests(unittest.TestCase):
     def test_gguf_only_installs_are_available(self):
         client = video.comfyui_client
@@ -110,6 +136,24 @@ class VideoModelsEndpointTests(unittest.TestCase):
         self.assertTrue(result["available"])
         self.assertFalse(result["hq_available"])
         self.assertEqual((result["models"], result["text_encoders"]), ([Q8], [TE_GGUF]))
+
+    def test_hq_is_available_with_only_a_gguf_encoder(self):
+        client = video.comfyui_client
+        with patch.multiple(
+            client,
+            is_available=AsyncMock(return_value=True),
+            get_unets=AsyncMock(return_value=[]),
+            get_gguf_unets=AsyncMock(return_value=[Q8, HQ_HIGH, "Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf"]),
+            get_text_encoders=AsyncMock(return_value=[]),
+            get_gguf_text_encoders=AsyncMock(return_value=[TE_GGUF]),
+            get_vaes=AsyncMock(return_value=["wan2.2_vae.safetensors", "wan_2.1_vae.safetensors"]),
+            get_loras=AsyncMock(return_value=["wan22_i2v_lightning_high_noise.safetensors",
+                                              "wan22_i2v_lightning_low_noise.safetensors"]),
+            get_interpolation_models=AsyncMock(return_value=[]),
+        ):
+            result = asyncio.run(video.video_models())
+        self.assertTrue(result["available"])
+        self.assertTrue(result["hq_available"])
 
 
 if __name__ == "__main__":
