@@ -126,6 +126,41 @@ class HqWorkflowTests(unittest.TestCase):
 
 
 @unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class ColorMatchTests(unittest.TestCase):
+    @staticmethod
+    def png(base):
+        import io
+        from PIL import Image
+        img = Image.new("RGB", (64, 64))
+        img.putdata([tuple(max(0, min(255, b + (x % 32) - 16)) for b in base) for x in range(64 * 64)])
+        out = io.BytesIO()
+        img.save(out, "PNG")
+        return out.getvalue()
+
+    def mean(self, data):
+        import io
+        from PIL import Image, ImageStat
+        with Image.open(io.BytesIO(data)) as img:
+            return ImageStat.Stat(img.convert("RGB")).mean
+
+    def test_drifted_frame_moves_toward_the_reference_palette(self):
+        from app.services import video_extend
+        drifted, reference = self.png((60, 60, 90)), self.png((190, 190, 200))
+        before = self.mean(drifted)
+        after = self.mean(video_extend.match_colors(drifted, reference))
+        target = self.mean(reference)
+        for c in range(3):
+            self.assertLess(abs(after[c] - target[c]), abs(before[c] - target[c]) * 0.3)
+
+    def test_a_frame_that_already_matches_is_left_alone(self):
+        from app.services import video_extend
+        frame = self.png((120, 80, 160))
+        before, after = self.mean(frame), self.mean(video_extend.match_colors(frame, frame))
+        for c in range(3):
+            self.assertAlmostEqual(before[c], after[c], delta=1.0)
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
 class JoinThreadTests(unittest.TestCase):
     def test_every_input_and_the_encoder_have_a_thread_cap(self):
         from app.services import video_extend

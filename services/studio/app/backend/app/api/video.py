@@ -360,11 +360,13 @@ async def create_video_job(
 
         async def post_process(first_clip: Path, _seg=segments, _seed=seed_used):
             clips = [first_clip]
+            # colour anchor for every later segment: the start image, or the first frame of text-to-video
+            reference = content if content is not None else await video_extend.extract_first_frame(first_clip)
             for i in range(1, _seg):
                 await queue_service.publish_stage(
                     generation_id, f"구간 {i + 1}/{_seg} 준비 중 (이전 구간 마지막 프레임 추출)", segment=[i + 1, _seg]
                 )
-                last = await video_extend.extract_last_frame(clips[-1])
+                last = video_extend.match_colors(await video_extend.extract_last_frame(clips[-1]), reference)
                 up = await comfyui_client.upload_image(f"seg{i}_{first_clip.stem}.png", last)
                 if use_hq:
                     seg_workflow, _ = build_video_hq_workflow(

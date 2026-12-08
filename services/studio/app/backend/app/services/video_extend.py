@@ -4,9 +4,12 @@ Each extra segment costs a full generation (~9 min on an RTX 3060), and small id
 accumulate from segment to segment, so the number of segments is capped by the caller.
 """
 import asyncio
+import io
 import shutil
 import tempfile
 from pathlib import Path
+
+from PIL import Image, ImageStat
 
 from app.core.config import OUTPUTS_DIR
 
@@ -37,6 +40,37 @@ async def _run(*args: str) -> None:
     _, err = await proc.communicate()
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg 실패: {err.decode(errors='ignore')[-400:]}")
+
+
+async def extract_first_frame(video: Path) -> bytes:
+    ffmpeg = require_ffmpeg()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "first.png"
+        await _run(ffmpeg, "-v", "error", "-y", *_input(video), "-frames:v", "1", str(out))
+        return out.read_bytes()
+
+
+def match_colors(frame: bytes, reference: bytes, strength: float = 0.8) -> bytes:
+    """Pulls a frame's per-channel mean and contrast toward the reference image (the chain's start image).
+
+    Each chained segment starts from the previous clip's last frame, so colour drift compounds: in a
+    5-segment test silver hair turned dark and the palette got heavier. Matching the next start frame back
+    to the original keeps the palette anchored. Contrast changes are limited to 0.5-2x, and strength < 1
+    leaves room for real lighting changes in the scene.
+    """
+    with Image.open(io.BytesIO(frame)) as f_img, Image.open(io.BytesIO(reference)) as r_img:
+        f_img = f_img.convert("RGB")
+        fs, rs = ImageStat.Stat(f_img), ImageStat.Stat(r_img.convert("RGB"))
+        table: list[int] = []
+        for c in range(3):
+            scale = rs.stddev[c] / fs.stddev[c] if fs.stddev[c] > 1e-3 else 1.0
+            scale = min(2.0, max(0.5, scale))
+            for v in range(256):
+                target = (v - fs.mean[c]) * scale + rs.mean[c]
+                table.append(int(round(min(255.0, max(0.0, v + strength * (target - v))))))
+        out = io.BytesIO()
+        f_img.point(table).save(out, "PNG")
+        return out.getvalue()
 
 
 async def extract_last_frame(video: Path) -> bytes:
