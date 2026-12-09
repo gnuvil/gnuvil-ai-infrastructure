@@ -179,6 +179,9 @@ class VideoUpscaleTests(unittest.TestCase):
         self.assertEqual(wf["13"]["inputs"]["color_correction_method"], "lab")
         self.assertEqual(wf["14"]["inputs"]["fps"], ["2", 2])
         self.assertEqual(wf["15"]["class_type"], "SaveVideo")
+        for node in ("6", "12"):  # VAE tiles small enough for the V100
+            self.assertLessEqual(wf[node]["inputs"]["tile_size"], 256)
+            self.assertLessEqual(wf[node]["inputs"]["temporal_size"], 16)
 
     def test_fps_is_read_from_ffmpeg_output(self):
         err = "Stream #0:0[0x1](und): Video: h264 (High), yuv420p, 480x704, 3979 kb/s, 24 fps, 24 tbr, 12288 tbn"

@@ -368,6 +368,14 @@ def build_upscale_workflow(image_name: str, model_name: str, scale_by: float, ke
     return workflow
 
 
+# The blueprint's 512 px x 64-frame VAE tiles ran out of the V100's 16 GB while decoding 960x1408 frames
+# (the 3B model stays loaded at fp16, 6.5 GB); smaller tiles trade some speed for fitting.
+SEEDVR2_TILE = 256
+SEEDVR2_TILE_OVERLAP = 64
+SEEDVR2_TEMPORAL = 16
+SEEDVR2_TEMPORAL_OVERLAP = 4
+
+
 def build_seedvr2_upscale_workflow(
     video_name: str, unet: str, vae: str, scale: int, color_correction: str, seed: int
 ) -> dict:
@@ -386,8 +394,8 @@ def build_seedvr2_upscale_workflow(
         "4": {"class_type": "SeedVR2Preprocess", "inputs": {"resized_images": ["3", 0]}},
         "5": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
         "6": {"class_type": "VAEEncodeTiled", "inputs": {
-            "pixels": ["4", 0], "vae": ["5", 0], "tile_size": 512, "overlap": 128, "temporal_size": 64,
-            "temporal_overlap": 8}},
+            "pixels": ["4", 0], "vae": ["5", 0], "tile_size": SEEDVR2_TILE, "overlap": SEEDVR2_TILE_OVERLAP,
+            "temporal_size": SEEDVR2_TEMPORAL, "temporal_overlap": SEEDVR2_TEMPORAL_OVERLAP}},
         "7": {"class_type": "SeedVR2TemporalChunk", "inputs": {"latent": ["6", 0], "temporal_overlap": 0, "chunking_mode": "auto"}},
         "8": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
         "9": {"class_type": "SeedVR2Conditioning", "inputs": {"model": ["8", 0], "vae_conditioning": ["7", 0]}},
@@ -396,8 +404,8 @@ def build_seedvr2_upscale_workflow(
             "seed": seed, "steps": 1, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
         "11": {"class_type": "SeedVR2TemporalMerge", "inputs": {"latents": ["10", 0], "temporal_overlap": ["7", 1]}},
         "12": {"class_type": "VAEDecodeTiled", "inputs": {
-            "samples": ["11", 0], "vae": ["5", 0], "tile_size": 512, "overlap": 128, "temporal_size": 64,
-            "temporal_overlap": 8}},
+            "samples": ["11", 0], "vae": ["5", 0], "tile_size": SEEDVR2_TILE, "overlap": SEEDVR2_TILE_OVERLAP,
+            "temporal_size": SEEDVR2_TEMPORAL, "temporal_overlap": SEEDVR2_TEMPORAL_OVERLAP}},
         "13": {"class_type": "SeedVR2PostProcessing", "inputs": {
             "images": ["12", 0], "original_resized_images": ["3", 0], "color_correction_method": color_correction}},
         "14": {"class_type": "CreateVideo", "inputs": {"images": ["13", 0], "fps": ["2", 2]}},
