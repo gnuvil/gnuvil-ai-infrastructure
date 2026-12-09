@@ -140,6 +140,16 @@ function mergeCharacterTags(chars: Character[], prompt: string): string {
   return out.join(', ')
 }
 
+/** Recommended settings per checkpoint family (NoobAI-XL is v-prediction, Illustrious-XL is eps). */
+function modelPreset(name: string) {
+  const n = name.toLowerCase().replace(/[-_ .]/g, '')
+  if (n.includes('noobai') && n.includes('vpred'))
+    return { sampling: 'v_prediction', steps: 28, cfg: 5.0, sampler: 'euler', width: 832, height: 1216 }
+  if (n.includes('illustrious'))
+    return { sampling: 'eps', steps: 28, cfg: 6.0, sampler: 'euler_ancestral', width: 832, height: 1216 }
+  return null
+}
+
 function App() {
   const [dashboardMode, setDashboardMode] = useState(false)
   const [galleryMode, setGalleryMode] = useState(false)
@@ -248,6 +258,18 @@ function App() {
   // ComfyUI is a switchable service on the server: load the model lists once on open and again each
   // time the GPU poll below sees ComfyUI come up. (No blind retry loop: it flooded the backend while off.)
   const comfyOnline = gpu !== null
+
+  /** Switching models loads that model family's recommended settings (prediction type, size, sampler…). */
+  function applyModelPreset(name: string) {
+    const preset = modelPreset(name)
+    if (!preset) return
+    setSampling(preset.sampling)
+    setSteps(preset.steps)
+    setCfg(preset.cfg)
+    setSampler(preset.sampler)
+    setWidth(preset.width)
+    setHeight(preset.height)
+  }
   useEffect(() => {
     if (!comfyOnline && checkpoints.length > 0) return
 
@@ -256,7 +278,14 @@ function App() {
         .then((list) => {
           setCheckpoints(list)
           setCheckpointError(null)
-          if (list.length > 0) setCheckpoint((prev) => prev || list[0])
+          if (list.length > 0)
+            setCheckpoint((prev) => {
+              if (prev) return prev
+              // NoobAI stays the default even though "Illustrious…" sorts first
+              const pick = list.find((n) => /noobai.*vpred/i.test(n)) ?? list[0]
+              applyModelPreset(pick)
+              return pick
+            })
         })
         .catch((e) => setCheckpointError(e.message))
       getLoras().then(setAvailableLoras).catch(() => setAvailableLoras([]))
@@ -1133,7 +1162,10 @@ function App() {
           <select
             className="field"
             value={checkpoint}
-            onChange={(e) => setCheckpoint(e.target.value)}
+            onChange={(e) => {
+              setCheckpoint(e.target.value)
+              applyModelPreset(e.target.value)
+            }}
           >
             {checkpoints.length === 0 && <option value="">모델 없음</option>}
             {checkpoints.map((c) => (
