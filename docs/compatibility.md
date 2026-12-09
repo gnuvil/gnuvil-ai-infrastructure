@@ -47,3 +47,7 @@ llama.cpp 라우터는 같은 고정 커밋에 저장소의 `router-safety.py`�
 Web UI 직접 빌드(`ui2`)는 대상 VM에서 SIGILL(132)로 실패했다. 고정 소스의 Vite 8.3.6은 Rolldown 1.2.18을 사용하며, BMI2/AVX2 미지원 CPU에서 알려진 SIGILL과 일치한다(정확한 실패 명령어는 디스어셈블리로 확인하지 않았다). `ui3`는 공식 `b13004` 릴리스의 정적 UI 아카이브를 SHA-256 `9220957100e08cf232b522584c19c02dd552574ed1cad8c6cff1b0526cb4822b`로 검증하여 임베드한다. 릴리스 커밋 `a105b19`와 `0a06981` 사이에는 `src/models/qwen4exp.cpp`만 변경되었다. Node/npm을 VM에서 실행하지 않으며 새 이미지의 실제 빌드 및 UI 동작은 아직 확인하지 않았다.
 
 Qwen4 Lazy Loading, 동적 Expert Cache 및 128K 프리셋은 후보 설정이다. 최신 이미지 CUDA 빌드, 실제 VRAM/RAM 사용량, 기존 모델과 Qwen4 추론, 인증 브라우저 UI, MTP·Vision, GPU 서비스 전환은 미검증이다. 이전 이미지와 설정을 보존한다.
+
+## llama.cpp upstream 라우터 (2026-12-09)
+
+`gnuvil-ai/llamacpp:b13098-cu129-upstream1`은 사전 릴리스 `b13098`의 전체 커밋 `7b9a6d7ec0d29416186e768d3e8c3800f7f06821`을 사용한다. 같은 릴리스의 UI 아카이브를 GitHub 자산 메타데이터의 SHA-256으로 검증했다. CUDA 12.9.1 이미지 다이제스트, `sm_70`, AVX/F16C 활성화와 AVX2·AVX-512·FMA·BMI2 비활성화를 유지한다. 라우터 C++ 패치를 제거해 모델 대기·축출·언로드·종료는 upstream 동작을 따른다. Compose의 `--models-max 1`, 읽기 전용 모델 마운트, 서비스 프록시의 모델 다운로드·삭제 차단, 포털의 drain 절차를 유지한다. 새 이미지의 VM 빌드, 모델 전환과 추론 시 VRAM 사용량은 운영 검증이 필요하다. [upstream 릴리스](https://github.com/ggml-org/llama.cpp/releases/tag/b13098)
