@@ -71,6 +71,25 @@ def apply_loras_and_vae(workflow: dict, loras: list[LoRAConfig], vae: str | None
     return workflow
 
 
+def apply_cfg_rescale(workflow: dict, multiplier: float) -> dict:
+    """Inserts a RescaleCFG node in front of the KSampler (node "3") when `multiplier` > 0.
+
+    Wraps whatever MODEL ref node "3" currently uses, so it must run after
+    apply_loras_and_vae and before apply_hires_fix / apply_face_detailer, which copy
+    node "3"'s model ref and so also get the rescaled model.
+    """
+    if multiplier <= 0:
+        return workflow
+
+    node_id = str(max(int(k) for k in workflow.keys()) + 1)
+    workflow[node_id] = {
+        "class_type": "RescaleCFG",
+        "inputs": {"model": workflow["3"]["inputs"]["model"], "multiplier": multiplier},
+    }
+    workflow["3"]["inputs"]["model"] = [node_id, 0]
+    return workflow
+
+
 def apply_hires_fix(workflow: dict, enabled: bool, scale: float, denoise: float) -> dict:
     """Appends a second, higher-resolution KSampler pass fed by a latent upscale of the
     first pass's result (classic "hires fix"). No extra model file is required.
@@ -245,6 +264,7 @@ def build_txt2img_workflow(req: GenerateRequest) -> tuple[dict, int]:
     workflow["3"]["inputs"]["sampler_name"] = req.sampler
 
     apply_loras_and_vae(workflow, req.loras, req.vae)
+    apply_cfg_rescale(workflow, req.cfg_rescale)
     apply_hires_fix(workflow, req.hires_fix, req.hires_scale, req.hires_denoise)
     apply_face_detailer(workflow, req.face_detailer, req.face_detailer_model, req.face_detailer_denoise)
 
