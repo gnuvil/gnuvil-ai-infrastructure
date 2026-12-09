@@ -9,7 +9,7 @@ from app.core.comfyui_client import comfyui_client, ComfyUIUnavailableError
 from app.models.schemas import ControlNetGenerateParams, GenerateResponse, LoRAConfig
 from app.services import db, queue_service
 from app.services.generation_service import run_workflow_and_save
-from app.services.workflow_service import build_controlnet_workflow, build_pose_preprocess_node, load_workflow
+from app.services.workflow_service import build_controlnet_workflow, build_depth_preprocess_node, build_pose_preprocess_node, load_workflow
 from app.services.request_logging import log_generation_request
 
 router = APIRouter()
@@ -79,6 +79,30 @@ async def preprocess_openpose(file: UploadFile):
     workflow["1"]["inputs"]["image"] = upload_result["name"]
     workflow["2"] = build_pose_preprocess_node(["1", 0])
     workflow["3"]["inputs"]["filename_prefix"] = "local_image_ai_pose"
+
+    try:
+        image_path = await run_workflow_and_save(workflow)
+    except (ComfyUIUnavailableError, TimeoutError) as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    return {"image_path": f"/outputs/{image_path.name}"}
+
+
+@router.post("/preprocess/depth")
+async def preprocess_depth(file: UploadFile):
+    if not await comfyui_client.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.",
+        )
+
+    content = await file.read()
+    upload_result = await comfyui_client.upload_image(file.filename or "upload.png", content)
+
+    workflow = load_workflow("canny_preprocess")
+    workflow["1"]["inputs"]["image"] = upload_result["name"]
+    workflow["2"] = build_depth_preprocess_node(["1", 0])
+    workflow["3"]["inputs"]["filename_prefix"] = "local_image_ai_depth"
 
     try:
         image_path = await run_workflow_and_save(workflow)

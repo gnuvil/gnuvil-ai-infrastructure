@@ -585,6 +585,20 @@ def build_pose_preprocess_node(image_ref: list) -> dict:
     }
 
 
+DEPTH_CKPT = "depth_anything_v2_vitl.pth"
+
+
+def build_depth_preprocess_node(image_ref: list) -> dict:
+    """Depth Anything V2 (comfyui_controlnet_aux) depth map: near is bright, far is dark.
+
+    The checkpoint (~1.3 GB) is downloaded into state/comfyui/controlnet_aux on first use, like DWPose's.
+    """
+    return {
+        "class_type": "DepthAnythingV2Preprocessor",
+        "inputs": {"image": image_ref, "ckpt_name": DEPTH_CKPT, "resolution": 1024},
+    }
+
+
 def build_controlnet_workflow(
     params: ControlNetGenerateParams, comfyui_control_image_name: str
 ) -> tuple[dict, int]:
@@ -614,6 +628,8 @@ def build_controlnet_workflow(
         del workflow["15"]
     elif params.preprocessor == "openpose":
         workflow["15"] = build_pose_preprocess_node(["14", 0])
+    elif params.preprocessor == "depth":
+        workflow["15"] = build_depth_preprocess_node(["14", 0])
 
     apply_loras_and_vae(workflow, params.loras, params.vae)
     apply_hires_fix(workflow, params.hires_fix, params.hires_scale, params.hires_denoise)

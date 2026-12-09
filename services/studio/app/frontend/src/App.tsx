@@ -27,6 +27,7 @@ import {
   inpaint,
   preprocessCanny,
   preprocessOpenpose,
+  preprocessDepth,
   qwenEdit,
   qwenGenerate,
   watchProgress,
@@ -201,7 +202,7 @@ function App() {
   const [controlnetEnabled, setControlnetEnabled] = useState(false)
   const [availableControlnets, setAvailableControlnets] = useState<string[]>([])
   const [controlnetModel, setControlnetModel] = useState('')
-  const [controlnetPreprocessor, setControlnetPreprocessor] = useState<'none' | 'canny' | 'openpose'>('canny')
+  const [controlnetPreprocessor, setControlnetPreprocessor] = useState<'none' | 'canny' | 'openpose' | 'depth'>('canny')
   const [controlnetImage, setControlnetImage] = useState<{ file: File; previewUrl: string } | null>(null)
   const [cannyLow, setCannyLow] = useState(0.4)
   const [cannyHigh, setCannyHigh] = useState(0.8)
@@ -602,7 +603,9 @@ function App() {
       setCannyPreviewUrl(
         controlnetPreprocessor === 'openpose'
           ? await preprocessOpenpose(controlnetImage.file)
-          : await preprocessCanny(controlnetImage.file, cannyLow, cannyHigh),
+          : controlnetPreprocessor === 'depth'
+            ? await preprocessDepth(controlnetImage.file)
+            : await preprocessCanny(controlnetImage.file, cannyLow, cannyHigh),
       )
     } catch {
       setCannyPreviewUrl(null)
@@ -1641,7 +1644,7 @@ function App() {
                     value={controlnetModel}
                     onChange={(e) => {
                       setControlnetModel(e.target.value)
-                      setControlnetPreprocessor(/pose/i.test(e.target.value) ? 'openpose' : 'canny')
+                      setControlnetPreprocessor(/pose/i.test(e.target.value) ? 'openpose' : /depth/i.test(e.target.value) ? 'depth' : 'canny')
                       setCannyPreviewUrl(null)
                     }}
                   >
@@ -1659,14 +1662,26 @@ function App() {
                     className="field field-sm"
                     value={controlnetPreprocessor}
                     onChange={(e) => {
-                      setControlnetPreprocessor(e.target.value as 'none' | 'canny' | 'openpose')
+                      setControlnetPreprocessor(e.target.value as 'none' | 'canny' | 'openpose' | 'depth')
                       setCannyPreviewUrl(null)
                     }}
                   >
                     <option value="canny">canny (엣지 추출)</option>
                     <option value="openpose">openpose (포즈만 추출, 전신 이미지 권장)</option>
+                    <option value="depth">depth (깊이맵: 몸의 부피·앞뒤 거리까지 따라감)</option>
                     <option value="none">none (업로드 이미지 그대로)</option>
                   </select>
+
+                  {controlnetPreprocessor === 'depth' && (
+                    <button
+                      className="w-full text-xs bg-neutral-900 border border-neutral-700 rounded-md px-2 py-1 text-neutral-300 disabled:opacity-40"
+                      onClick={handleCannyPreview}
+                      disabled={!controlnetImage || cannyPreviewLoading}
+                      title="첫 사용 때 깊이 추정 모델(약 1.3GB)을 받느라 조금 오래 걸립니다"
+                    >
+                      {cannyPreviewLoading ? '깊이맵 만드는 중...' : '깊이맵 미리보기'}
+                    </button>
+                  )}
 
                   {controlnetPreprocessor === 'openpose' && (
                     <button

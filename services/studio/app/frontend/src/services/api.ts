@@ -165,6 +165,14 @@ export async function preprocessOpenpose(file: File): Promise<string> {
   return data.image_path
 }
 
+export async function preprocessDepth(file: File): Promise<string> {
+  const form = new FormData()
+  form.set('file', file)
+  const res = await fetch('/api/preprocess/depth', { method: 'POST', body: form })
+  const data = await handleJson<{ image_path: string }>(res)
+  return data.image_path
+}
+
 export async function controlnetGenerate(
   params: ControlNetGenerateParams,
   file: File,

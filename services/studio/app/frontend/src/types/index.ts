@@ -66,7 +66,7 @@ export interface ControlNetGenerateParams extends HiresFixParams {
   loras: LoRAConfig[]
   vae?: string
   controlnet_model: string
-  preprocessor: 'none' | 'canny' | 'openpose'
+  preprocessor: 'none' | 'canny' | 'openpose' | 'depth'
   canny_low_threshold: number
   canny_high_threshold: number
   strength: number

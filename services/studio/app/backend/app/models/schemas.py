@@ -95,7 +95,7 @@ class ControlNetGenerateParams(BaseModel):
     hires_scale: float = Field(default=1.5, ge=1.0, le=2.0)
     hires_denoise: float = Field(default=0.5, ge=0.0, le=1.0)
     controlnet_model: str
-    preprocessor: str = Field(default="canny", pattern="^(none|canny|openpose)$")
+    preprocessor: str = Field(default="canny", pattern="^(none|canny|openpose|depth)$")
     canny_low_threshold: float = Field(default=0.4, ge=0.01, le=0.99)
     canny_high_threshold: float = Field(default=0.8, ge=0.01, le=0.99)
     strength: float = Field(default=0.85, ge=0.0, le=10.0)
