@@ -7,8 +7,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN git init /opt/llama.cpp && git -C /opt/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git \
     && git -C /opt/llama.cpp fetch --depth 1 origin 0a069810e605f3d5486bfea489164dba46647614 \
     && git -C /opt/llama.cpp checkout --detach FETCH_HEAD
-COPY router-safety.py /tmp/router-safety.py
-RUN python3 /tmp/router-safety.py && rm /tmp/router-safety.py
 # b13004 (a105b19) differs from 0a06981 only in src/models/qwen4exp.cpp.
 # Its official UI avoids executing Vite/Rolldown native binaries on Ivy Bridge.
 COPY ui-b13004.sha256 /tmp/ui-b13004.sha256
