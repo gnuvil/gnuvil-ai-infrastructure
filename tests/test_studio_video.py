@@ -121,6 +121,32 @@ class HqWorkflowTests(unittest.TestCase):
         for args in (("auto", True, True), ("fast", True, True), ("high", False, True), ("high", True, False)):
             self.assertFalse(video.wants_hq(*args), args)
 
+    def test_end_image_switches_to_first_last_frame(self):
+        workflow, _ = build_video_hq_workflow(
+            prompt="a girl waves", negative_prompt="blurry", high_model=HQ_HIGH,
+            low_model="Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf", high_lora="wan22_i2v_lightning_high_noise.safetensors",
+            low_lora="wan22_i2v_lightning_low_noise.safetensors", text_encoder=TE_GGUF,
+            vae="wan_2.1_vae.safetensors", width=480, height=704, length=49, seed=3, fps=16.0,
+            image_name="start.png", end_image_name="end.png",
+        )
+        self.assertEqual(workflow["14"]["class_type"], "WanFirstLastFrameToVideo")
+        self.assertEqual(workflow["14"]["inputs"]["start_image"], ["12", 0])
+        self.assertEqual(workflow["14"]["inputs"]["end_image"], ["20", 0])
+        self.assertEqual(workflow["20"], {"class_type": "LoadImage", "inputs": {"image": "end.png"}})
+        plain = self.build(TE_GGUF)
+        self.assertEqual(plain["14"]["class_type"], "WanImageToVideo")
+        self.assertNotIn("20", plain)
+
+    def test_end_image_needs_a_start_image_and_the_14b_models(self):
+        client = video.comfyui_client
+        cases = (({}, [], []), ({"source_generation_id": 1}, [Q8], []))  # no start image / no 14B models
+        for extra, gguf_unets, loras in cases:
+            with patch.multiple(client, is_available=AsyncMock(return_value=True),
+                                get_gguf_unets=AsyncMock(return_value=gguf_unets), get_loras=AsyncMock(return_value=loras)):
+                with self.assertRaises(HTTPException) as caught:
+                    asyncio.run(video.create_video_job("walk", end_generation_id=5, **extra))
+            self.assertEqual(caught.exception.status_code, 400, extra)
+
     def test_text_encoder_choices_put_gguf_first(self):
         self.assertEqual(video.text_encoder_choices([TE_GGUF, QWEN], [TE_FP8]), [TE_GGUF, TE_FP8])
 

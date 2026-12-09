@@ -220,6 +220,8 @@ function App() {
   const [loraInfos, setLoraInfos] = useState<Record<string, LoraInfo | 'loading' | 'error'>>({})
   const [clock, setClock] = useState(() => Date.now())
   const [videoSource, setVideoSource] = useState<{ generationId: number; imageUrl: string } | null>(null)
+  // optional last frame: the clip ends on this image (first-last-frame, 14B only)
+  const [videoEnd, setVideoEnd] = useState<{ generationId?: number; file?: File; imageUrl: string } | null>(null)
   const [videoLength, setVideoLength] = useState(49)
   const [videoQuality, setVideoQuality] = useState<'fast' | 'high'>('fast')
   const [hqAvailable, setHqAvailable] = useState(false)
@@ -331,7 +333,11 @@ function App() {
   }, [anyRunning])
 
   // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
-  const videoHq = videoQuality === 'high' && hqAvailable
+  const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable
+
+  useEffect(() => {
+    if (!videoSource) setVideoEnd(null)
+  }, [videoSource])
 
   useEffect(() => {
     if (!videoSource) return
@@ -433,6 +439,7 @@ function App() {
 
   function startVideo(generationId: number, imageUrl: string) {
     clearSource()
+    setVideoEnd(null)
     setVideoSource({ generationId, imageUrl })
   }
 
@@ -723,9 +730,11 @@ function App() {
           length: videoLength,
           steps: videoSteps,
           quality: videoHq ? 'high' : 'fast',
-          segments: videoSegments,
+          segments: videoEnd ? 1 : videoSegments,
           interpolate: videoInterp,
           seed: seedValue,
+          endGenerationId: videoEnd?.generationId,
+          endFile: videoEnd?.file,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
@@ -993,6 +1002,11 @@ function App() {
               <button className="chip !text-[11px] !px-2 !py-0.5" title="영상으로 만들기" onClick={() => startVideo(id, x.imageUrl!)}>
                 🎬
               </button>
+              {videoSource && hqAvailable && videoSource.generationId !== id && (
+                <button className="chip !text-[11px] !px-2 !py-0.5" title="영상의 끝 이미지로" onClick={() => setVideoEnd({ generationId: id, imageUrl: x.imageUrl! })}>
+                  🏁
+                </button>
+              )}
               <button className="chip !text-[11px] !px-2 !py-0.5" title="캐릭터로 저장" onClick={() => saveAsCharacter(id)}>
                 👤
               </button>
@@ -2072,6 +2086,11 @@ function App() {
                         >
                           🎬 영상으로 만들기
                         </button>
+                        {videoSource && hqAvailable && m.generationId && videoSource.generationId !== m.generationId && (
+                          <button className="chip" onClick={() => setVideoEnd({ generationId: m.generationId!, imageUrl: m.imageUrl! })}>
+                            🏁 영상의 끝 이미지로
+                          </button>
+                        )}
                         <button
                           className="chip"
                           onClick={() => m.generationId && saveAsCharacter(m.generationId)}
@@ -2104,9 +2123,35 @@ function App() {
             <div className="flex items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
               <img src={videoSource.imageUrl} alt="video source" className="w-10 h-10 object-cover rounded" />
               <span className="text-xs text-neutral-400">🎬 이 이미지를 영상으로 (원하는 움직임을 입력)</span>
+              {videoEnd ? (
+                <span className="flex items-center gap-1 text-xs text-neutral-400" title="이 장면에서 끝나도록 만듭니다 (고화질 14B)">
+                  🏁 <img src={videoEnd.imageUrl} alt="video end" className="w-10 h-10 object-cover rounded" />
+                  <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoEnd(null)}>✕</button>
+                </span>
+              ) : (
+                hqAvailable && (
+                  <label
+                    className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
+                    title="끝 이미지를 정하면 그 장면에서 끝나도록 이어 만듭니다 (고화질 14B, 약 15분). 기록의 🏁 버튼으로도 고를 수 있어요"
+                  >
+                    🏁 끝 이미지
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f) setVideoEnd({ file: f, imageUrl: URL.createObjectURL(f) })
+                        e.target.value = ''
+                      }}
+                    />
+                  </label>
+                )
+              )}
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
-                value={videoQuality}
+                value={videoEnd ? 'high' : videoQuality}
+                disabled={videoEnd !== null}
                 onChange={(e) => setVideoQuality(e.target.value as 'fast' | 'high')}
                 title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 15분이 걸리고 서버 메모리를 많이 씁니다"
               >
@@ -2142,6 +2187,7 @@ function App() {
                   <option value={2}>부드럽게 2배</option>
                 </select>
               )}
+              {!videoEnd && (
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoSegments}
@@ -2157,6 +2203,7 @@ function App() {
                   )
                 })}
               </select>
+              )}
               {!videoHq && (
                 <label className="text-xs text-neutral-500">
                   스텝{' '}

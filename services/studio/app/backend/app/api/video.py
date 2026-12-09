@@ -75,6 +75,29 @@ def parse_ffmpeg_fps(stderr: str) -> Optional[float]:
     return float(match.group(1)) if match else None
 
 
+async def _read_input_image(file: Optional[UploadFile], generation_id: Optional[int], role: str) -> tuple[bytes, str]:
+    """Bytes and a file name of an uploaded image or of an image generation (not a video), checked by Pillow."""
+    if file is not None:
+        content = await file.read()
+        name = Path(file.filename or f"{role}.png").name
+    else:
+        row = db.get_generation(generation_id)
+        if row is None or not row["image_path"]:
+            raise HTTPException(status_code=404, detail=f"{role} 이미지 생성 기록을 찾을 수 없습니다.")
+        if row["media_type"] == "video":
+            raise HTTPException(status_code=400, detail=f"영상은 {role} 이미지로 쓸 수 없습니다. 이미지를 선택하세요.")
+        path = OUTPUTS_DIR / Path(row["image_path"]).name
+        if not path.exists():
+            raise HTTPException(status_code=404, detail=f"{role} 이미지 파일을 찾을 수 없습니다.")
+        content, name = path.read_bytes(), path.name
+    try:
+        with Image.open(io.BytesIO(content)) as im:
+            im.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail=f"{role} 이미지를 읽을 수 없습니다.")
+    return content, name
+
+
 def max_segments(use_hq: bool) -> int:
     """How many clips may be chained, each starting from the previous clip's last frame."""
     return MAX_SEGMENTS if use_hq else FAST_MAX_SEGMENTS
@@ -238,8 +261,13 @@ async def create_video_job(
     parent_image_id: Optional[int] = None,
     source_generation_id: Optional[int] = None,
     file: Optional[UploadFile] = None,
+    end_file: Optional[UploadFile] = None,
+    end_generation_id: Optional[int] = None,
 ) -> GenerateResponse:
-    """Image-to-video when a file or source_generation_id is given, text-to-video otherwise."""
+    """Image-to-video when a file or source_generation_id is given, text-to-video otherwise.
+
+    An end image (end_file or end_generation_id) pins the last frame too: first-last-frame on the 14B models.
+    """
     if not await comfyui_client.is_available():
         raise HTTPException(
             status_code=503,
@@ -264,7 +292,14 @@ async def create_video_job(
             detail="고화질 모델(Wan 2.2 I2V 14B GGUF 고노이즈/저노이즈 + Lightning LoRA)이 없습니다. "
             "models/diffusion_models와 models/loras에 파일을 넣고 ComfyUI를 재시작하세요.",
         )
-    use_hq = wants_hq(quality, has_image, hq["available"])
+    has_end = end_file is not None or end_generation_id is not None
+    if has_end and not has_image:
+        raise HTTPException(status_code=400, detail="끝 이미지를 쓰려면 시작 이미지도 필요합니다.")
+    if has_end and not hq["available"]:
+        raise HTTPException(status_code=400, detail="끝 프레임 지정은 고화질(14B) 모델이 있어야 합니다.")
+    if has_end and segments != 1:
+        raise HTTPException(status_code=400, detail="끝 이미지를 지정하면 구간은 1개만 만들 수 있습니다.")
+    use_hq = wants_hq(quality, has_image, hq["available"]) or has_end  # first-last-frame exists only for 14B
     if interpolate not in (1, 2, 3, 4):
         raise HTTPException(status_code=400, detail="보간 배수는 1(끄기), 2, 3, 4 중 하나여야 합니다.")
     interp_model = None
@@ -329,6 +364,11 @@ async def create_video_job(
         upload_result = await comfyui_client.upload_image(filename, content)
         image_name = upload_result["name"]
 
+    end_image_name = None
+    if has_end:
+        end_content, end_filename = await _read_input_image(end_file, end_generation_id, "끝")
+        end_image_name = (await comfyui_client.upload_image(f"end_{end_filename}", end_content))["name"]
+
     w, h = fit_size(width, height, source_size)
     frames = normalize_length(length, HQ_MAX_FRAMES if use_hq else MAX_FRAMES)
 
@@ -350,6 +390,7 @@ async def create_video_job(
             seed=seed,
             fps=fps,
             image_name=image_name,
+            end_image_name=end_image_name,
         )
     else:
         fps = fps or 24.0
@@ -490,6 +531,8 @@ async def video_generate(
     parent_image_id: Optional[int] = Form(None),
     source_generation_id: Optional[int] = Form(None),
     file: Optional[UploadFile] = None,
+    end_file: Optional[UploadFile] = None,
+    end_generation_id: Optional[int] = Form(None),
 ):
     """Image-to-video when a file or source_generation_id is given, text-to-video otherwise."""
     log_generation_request(
@@ -513,11 +556,14 @@ async def video_generate(
             "parent_image_id": parent_image_id,
             "source_generation_id": source_generation_id,
             "uploaded_file": file.filename if file else None,
+            "end_generation_id": end_generation_id,
+            "end_file": end_file.filename if end_file else None,
         },
     )
     return await create_video_job(
         prompt, negative_prompt, seed, steps, cfg, width, height, length, fps, quality, segments, interpolate,
-        video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file,
+        video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file, end_file,
+        end_generation_id,
     )
 
 

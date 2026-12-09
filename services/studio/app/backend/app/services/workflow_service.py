@@ -479,9 +479,11 @@ def build_video_hq_workflow(
     seed: int | None,
     fps: float,
     image_name: str,
+    end_image_name: str | None = None,
 ) -> tuple[dict, int]:
     """Wan 2.2 I2V A14B (GGUF) with the 4-step Lightning LoRAs: high-noise expert for the first half of
-    the steps, low-noise expert for the rest. Image-to-video only."""
+    the steps, low-noise expert for the rest. Image-to-video only; with `end_image_name` the clip is pinned
+    to that last frame too (ComfyUI's WanFirstLastFrameToVideo, which takes the same inputs plus end_image)."""
     workflow = copy.deepcopy(load_workflow("wan14b_i2v"))
     seed = seed if seed is not None else random.randint(0, 2**32 - 1)
 
@@ -497,6 +499,10 @@ def build_video_hq_workflow(
     workflow["7"]["inputs"]["text"] = negative_prompt
     workflow["12"]["inputs"]["image"] = image_name
     workflow["14"]["inputs"].update({"width": width, "height": height, "length": length})
+    if end_image_name:
+        workflow["20"] = {"class_type": "LoadImage", "inputs": {"image": end_image_name}}
+        workflow["14"]["class_type"] = "WanFirstLastFrameToVideo"
+        workflow["14"]["inputs"]["end_image"] = ["20", 0]
     workflow["3"]["inputs"]["noise_seed"] = seed
     workflow["15"]["inputs"]["noise_seed"] = seed
     workflow["11"]["inputs"]["fps"] = fps

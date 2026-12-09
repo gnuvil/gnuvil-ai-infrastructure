@@ -352,6 +352,9 @@ export interface VideoParams {
   quality?: 'auto' | 'fast' | 'high'
   segments?: number
   interpolate?: number
+  /** last frame (first-last-frame on the 14B models): an image generation or an uploaded file */
+  endGenerationId?: number
+  endFile?: File
 }
 
 export interface VideoModelsInfo {
@@ -423,6 +426,8 @@ export async function videoGenerate(params: VideoParams): Promise<GenerateRespon
   if (params.seed !== undefined) form.set('seed', String(params.seed))
   if (params.file) form.set('file', params.file)
   else if (params.sourceGenerationId !== undefined) form.set('source_generation_id', String(params.sourceGenerationId))
+  if (params.endFile) form.set('end_file', params.endFile)
+  else if (params.endGenerationId !== undefined) form.set('end_generation_id', String(params.endGenerationId))
   const res = await fetch('/api/video_generate', { method: 'POST', body: form })
   return handleJson<GenerateResponse>(res)
 }
