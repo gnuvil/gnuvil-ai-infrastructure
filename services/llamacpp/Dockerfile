@@ -5,20 +5,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates cmake curl git build-essential python3 \
     && rm -rf /var/lib/apt/lists/*
 RUN git init /opt/llama.cpp && git -C /opt/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git \
-    && git -C /opt/llama.cpp fetch --depth 1 origin 0a069810e605f3d5486bfea489164dba46647614 \
+    && git -C /opt/llama.cpp fetch --depth 1 origin 7b9a6d7ec0d29416186e768d3e8c3800f7f06821 \
     && git -C /opt/llama.cpp checkout --detach FETCH_HEAD
-# b13004 (a105b19) differs from 0a06981 only in src/models/qwen4exp.cpp.
-# Its official UI avoids executing Vite/Rolldown native binaries on Ivy Bridge.
-COPY ui-b13004.sha256 /tmp/ui-b13004.sha256
+# The official UI from the same commit avoids running Vite/Rolldown on Ivy Bridge.
+COPY ui-b13098.sha256 /tmp/ui-b13098.sha256
 RUN curl --fail --silent --show-error --location --retry 3 \
-      https://github.com/ggml-org/llama.cpp/releases/download/b13004/llama-b13004-ui.tar.gz \
-      --output /tmp/llama-b13004-ui.tar.gz \
-    && cd /tmp && sha256sum --check ui-b13004.sha256 \
+      https://github.com/ggml-org/llama.cpp/releases/download/b13098/llama-b13098-ui.tar.gz \
+      --output /tmp/llama-b13098-ui.tar.gz \
+    && cd /tmp && sha256sum --check ui-b13098.sha256 \
     && mkdir -p /opt/llama.cpp/ui/apps/chat/dist \
-    && tar -xzf llama-b13004-ui.tar.gz --strip-components=1 \
+    && tar -xzf llama-b13098-ui.tar.gz --strip-components=1 \
        -C /opt/llama.cpp/ui/apps/chat/dist \
     && test -s /opt/llama.cpp/ui/apps/chat/dist/index.html \
-    && rm /tmp/llama-b13004-ui.tar.gz /tmp/ui-b13004.sha256
+    && rm /tmp/llama-b13098-ui.tar.gz /tmp/ui-b13098.sha256
 ARG LLAMACPP_BUILD_JOBS=4
 RUN mkdir -p /tmp/cuda-link \
     && test -f /usr/local/cuda/lib64/stubs/libcuda.so \
