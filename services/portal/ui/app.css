@@ -288,6 +288,10 @@
     /* The label sits in the left gutter so mixed text and elements keep their own flow. */
     .table-stack td::before { content: attr(data-label); position: absolute; left: .75rem; top: .4rem; width: 6.25rem; color: var(--muted); font-size: .75rem; font-weight: 650; }
   }
+  /* Queue rows are set by badges and buttons; center cells so one-line text reads level. */
+  @media (width > 700px) {
+    .table.queue-table td { vertical-align: middle; }
+  }
 
   /* Lists */
   .list > * { padding: .95rem 0; border-top: 1px solid var(--border); }
