@@ -29,6 +29,7 @@ BATCHABLE_CLASSES = {
     "LatentUpscale", "RescaleCFG",
 }
 MAX_BATCH = max(1, int(os.environ.get("STUDIO_MAX_BATCH", "4")))
+BATCH_GATHER_SECONDS = 0.5
 PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate", "ImageUpscaleWithModel")
 # what the user sees while a ComfyUI node runs; unknown nodes keep the previous label
 STAGE_LABELS = {
@@ -474,6 +475,9 @@ async def _worker_loop():
             continue
 
         _current_generation_id = job.generation_id
+        if MAX_BATCH > 1 and _job_queue.empty() and batch_key(job) is not None:
+            # "N장" arrives as N requests a few ms apart; give the rest a moment to land so they join this run
+            await asyncio.sleep(BATCH_GATHER_SECONDS)
         siblings = take_batch_siblings(job, _job_queue._queue)
         if siblings:
             job.batch_jobs = [job, *siblings]
