@@ -2,7 +2,7 @@
 services:
   llamacpp:
     platform: linux/amd64
-    image: gnuvil-ai/llamacpp:0a06981-cu129-ui3
+    image: gnuvil-ai/llamacpp:b13098-cu129-upstream1
     build:
       context: .
       args:
@@ -19,7 +19,7 @@ services:
     command: ["--models-dir", "/models", "--models-preset", "/etc/llamacpp/models.ini", "--models-max", "1", "--models-memory-margin", "0", "--cors-origins", "${LLAMACPP_CORS_ORIGINS:-http://127.0.0.1:8081,http://localhost:8081,http://192.168.50.14:8081,https://llamacpp.gnuvil.org}", "--ui"]
     ports:
       - "127.0.0.1:8081:8080"
-      - "192.168.50.14:8081:8080"
+      - "127.0.0.2:8081:8080"
     volumes:
       - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
       - ./lifecycle.py:/opt/gnuvil-llamacpp/lifecycle.py:ro
