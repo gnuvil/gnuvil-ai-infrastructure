@@ -247,7 +247,24 @@ def apply_face_detailer(workflow: dict, enabled: bool, bbox_model: str | None, d
     return workflow
 
 
-def build_txt2img_workflow(req: GenerateRequest) -> tuple[dict, int]:
+CUTOUT_NODE = "GnuvilToonOutCutout"
+
+
+def apply_transparent_background(workflow: dict, cutout_model: str | None) -> dict:
+    """Cuts the character out of the final image (ComfyUI's gnuvil_toonout node, ToonOut on the GPU)
+    so SaveImage (node "9") writes an RGBA PNG. Must run after every step that changes the image."""
+    if not cutout_model:
+        return workflow
+    cutout_id = str(max(int(k) for k in workflow.keys()) + 1)
+    workflow[cutout_id] = {
+        "class_type": CUTOUT_NODE,
+        "inputs": {"image": workflow["9"]["inputs"]["images"], "model_name": cutout_model},
+    }
+    workflow["9"]["inputs"]["images"] = [cutout_id, 0]
+    return workflow
+
+
+def build_txt2img_workflow(req: GenerateRequest, cutout_model: str | None = None) -> tuple[dict, int]:
     workflow = copy.deepcopy(load_workflow("txt2img"))
     seed = req.seed if req.seed is not None else random.randint(0, 2**32 - 1)
 
@@ -267,6 +284,8 @@ def build_txt2img_workflow(req: GenerateRequest) -> tuple[dict, int]:
     apply_cfg_rescale(workflow, req.cfg_rescale)
     apply_hires_fix(workflow, req.hires_fix, req.hires_scale, req.hires_denoise)
     apply_face_detailer(workflow, req.face_detailer, req.face_detailer_model, req.face_detailer_denoise)
+    if req.transparent_background:
+        apply_transparent_background(workflow, cutout_model)
 
     return workflow, seed
 
@@ -346,6 +365,70 @@ def apply_interpolation(workflow: dict, multiplier: int, model_name: str | None)
     return workflow
 
 
+def build_upscale_workflow(image_name: str, model_name: str, scale_by: float, keep_checkpoint: str | None = None) -> dict:
+    """Enlarges an image in ComfyUI's input folder with an ESRGAN-style model, then resizes the
+    model's fixed output (usually 4x) to the requested factor with Lanczos.
+
+    `keep_checkpoint` adds an unconnected checkpoint loader. It never runs, but ComfyUI marks every node
+    of a prompt as in use, so its RAM-pressure cache keeps that image model (and it stays in VRAM)
+    instead of dropping it while the upscale runs. The upscale model itself is dropped by the next
+    prompt that does not contain it."""
+    workflow = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "2": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": model_name}},
+        "3": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["2", 0], "image": ["1", 0]}},
+    }
+    last = "3"
+    if abs(scale_by - 1.0) > 1e-6:
+        workflow["4"] = {"class_type": "ImageScaleBy", "inputs": {"image": ["3", 0], "upscale_method": "lanczos", "scale_by": scale_by}}
+        last = "4"
+    workflow["9"] = {"class_type": "SaveImage", "inputs": {"images": [last, 0], "filename_prefix": "local_image_ai_upscale"}}
+    if keep_checkpoint:
+        workflow["90"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": keep_checkpoint}}
+    return workflow
+
+
+# The blueprint's 512 px x 64-frame VAE tiles ran out of the V100's 16 GB while decoding 960x1408 frames
+# (the 3B model stays loaded at fp16, 6.5 GB), so decoding uses small tiles. Encoding fit at the blueprint's
+# size, and small encode tiles had made it take ~4.4 of 6.6 minutes, so encoding keeps the large ones.
+SEEDVR2_ENCODE_TILES = {"tile_size": 512, "overlap": 128, "temporal_size": 64, "temporal_overlap": 8}
+SEEDVR2_DECODE_TILES = {"tile_size": 256, "overlap": 64, "temporal_size": 16, "temporal_overlap": 4}
+
+
+def build_seedvr2_upscale_workflow(
+    video_name: str, unet: str, vae: str, scale: int, color_correction: str, seed: int
+) -> dict:
+    """SeedVR2 video upscale/restoration of a file in ComfyUI's input folder (ComfyUI's built-in nodes).
+
+    Mirrors ComfyUI's "Upscale Video (SeedVR2 3B Int8)" blueprint: lanczos resize, one sampling step per
+    temporal chunk (chunk size chosen automatically to fit free VRAM), colour matched back to the resized
+    input. The source frame rate is taken from the video itself.
+    """
+    return {
+        "1": {"class_type": "LoadVideo", "inputs": {"file": video_name}},
+        "2": {"class_type": "GetVideoComponents", "inputs": {"video": ["1", 0]}},
+        "3": {"class_type": "ResizeImageMaskNode", "inputs": {
+            "input": ["2", 0], "resize_type": "scale by multiplier", "resize_type.multiplier": scale,
+            "scale_method": "lanczos"}},
+        "4": {"class_type": "SeedVR2Preprocess", "inputs": {"resized_images": ["3", 0]}},
+        "5": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
+        "6": {"class_type": "VAEEncodeTiled", "inputs": {"pixels": ["4", 0], "vae": ["5", 0], **SEEDVR2_ENCODE_TILES}},
+        "7": {"class_type": "SeedVR2TemporalChunk", "inputs": {"latent": ["6", 0], "temporal_overlap": 0, "chunking_mode": "auto"}},
+        "8": {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
+        "9": {"class_type": "SeedVR2Conditioning", "inputs": {"model": ["8", 0], "vae_conditioning": ["7", 0]}},
+        "10": {"class_type": "KSampler", "inputs": {
+            "model": ["8", 0], "positive": ["9", 0], "negative": ["9", 1], "latent_image": ["7", 0],
+            "seed": seed, "steps": 1, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+        "11": {"class_type": "SeedVR2TemporalMerge", "inputs": {"latents": ["10", 0], "temporal_overlap": ["7", 1]}},
+        "12": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["11", 0], "vae": ["5", 0], **SEEDVR2_DECODE_TILES}},
+        "13": {"class_type": "SeedVR2PostProcessing", "inputs": {
+            "images": ["12", 0], "original_resized_images": ["3", 0], "color_correction_method": color_correction}},
+        "14": {"class_type": "CreateVideo", "inputs": {"images": ["13", 0], "fps": ["2", 2]}},
+        "15": {"class_type": "SaveVideo", "inputs": {
+            "video": ["14", 0], "filename_prefix": "video/local_image_ai_upscaled", "format": "auto", "codec": "auto"}},
+    }
+
+
 def build_interpolation_workflow(video_name: str, model_name: str, multiplier: int, fps: float) -> dict:
     """Interpolates an existing video file that sits in ComfyUI's input folder."""
     return {
@@ -380,6 +463,10 @@ def build_video_workflow(
 
     workflow["4"]["inputs"]["unet_name"] = unet
     workflow["5"]["inputs"]["clip_name"] = text_encoder
+    if unet.lower().endswith(".gguf"):  # ComfyUI-GGUF loaders take the same file names without dtype/device options
+        workflow["4"].update(class_type="UnetLoaderGGUF", inputs={"unet_name": unet})
+    if text_encoder.lower().endswith(".gguf"):
+        workflow["5"].update(class_type="CLIPLoaderGGUF", inputs={"clip_name": text_encoder, "type": "wan"})
     workflow["13"]["inputs"]["vae_name"] = vae
     workflow["6"]["inputs"]["text"] = prompt
     workflow["7"]["inputs"]["text"] = negative_prompt
@@ -412,9 +499,11 @@ def build_video_hq_workflow(
     seed: int | None,
     fps: float,
     image_name: str,
+    end_image_name: str | None = None,
 ) -> tuple[dict, int]:
     """Wan 2.2 I2V A14B (GGUF) with the 4-step Lightning LoRAs: high-noise expert for the first half of
-    the steps, low-noise expert for the rest. Image-to-video only."""
+    the steps, low-noise expert for the rest. Image-to-video only; with `end_image_name` the clip is pinned
+    to that last frame too (ComfyUI's WanFirstLastFrameToVideo, which takes the same inputs plus end_image)."""
     workflow = copy.deepcopy(load_workflow("wan14b_i2v"))
     seed = seed if seed is not None else random.randint(0, 2**32 - 1)
 
@@ -423,11 +512,17 @@ def build_video_hq_workflow(
     workflow["17"]["inputs"]["lora_name"] = high_lora
     workflow["18"]["inputs"]["lora_name"] = low_lora
     workflow["5"]["inputs"]["clip_name"] = text_encoder
+    if text_encoder.lower().endswith(".gguf"):
+        workflow["5"].update(class_type="CLIPLoaderGGUF", inputs={"clip_name": text_encoder, "type": "wan"})
     workflow["13"]["inputs"]["vae_name"] = vae
     workflow["6"]["inputs"]["text"] = prompt
     workflow["7"]["inputs"]["text"] = negative_prompt
     workflow["12"]["inputs"]["image"] = image_name
     workflow["14"]["inputs"].update({"width": width, "height": height, "length": length})
+    if end_image_name:
+        workflow["20"] = {"class_type": "LoadImage", "inputs": {"image": end_image_name}}
+        workflow["14"]["class_type"] = "WanFirstLastFrameToVideo"
+        workflow["14"]["inputs"]["end_image"] = ["20", 0]
     workflow["3"]["inputs"]["noise_seed"] = seed
     workflow["15"]["inputs"]["noise_seed"] = seed
     workflow["11"]["inputs"]["fps"] = fps
@@ -510,6 +605,20 @@ def build_pose_preprocess_node(image_ref: list) -> dict:
     }
 
 
+DEPTH_CKPT = "depth_anything_v2_vitl.pth"
+
+
+def build_depth_preprocess_node(image_ref: list) -> dict:
+    """Depth Anything V2 (comfyui_controlnet_aux) depth map: near is bright, far is dark.
+
+    The checkpoint (~1.3 GB) is downloaded into state/comfyui/controlnet_aux on first use, like DWPose's.
+    """
+    return {
+        "class_type": "DepthAnythingV2Preprocessor",
+        "inputs": {"image": image_ref, "ckpt_name": DEPTH_CKPT, "resolution": 1024},
+    }
+
+
 def build_controlnet_workflow(
     params: ControlNetGenerateParams, comfyui_control_image_name: str
 ) -> tuple[dict, int]:
@@ -539,6 +648,8 @@ def build_controlnet_workflow(
         del workflow["15"]
     elif params.preprocessor == "openpose":
         workflow["15"] = build_pose_preprocess_node(["14", 0])
+    elif params.preprocessor == "depth":
+        workflow["15"] = build_depth_preprocess_node(["14", 0])
 
     apply_loras_and_vae(workflow, params.loras, params.vae)
     apply_hires_fix(workflow, params.hires_fix, params.hires_scale, params.hires_denoise)

@@ -1,10 +1,28 @@
+import os
+
 from fastapi import APIRouter, HTTPException
 
 from app.core.comfyui_client import comfyui_client
 from app.models.schemas import GenerateRequest, GenerateResponse
-from app.services.workflow_service import build_txt2img_workflow
+from app.services.workflow_service import CUTOUT_NODE, build_txt2img_workflow
 from app.services import db, queue_service
 from app.services.request_logging import log_generation_request
+
+CUTOUT_MODEL = os.environ.get("STUDIO_CUTOUT_MODEL", "birefnet_finetuned_toonout.pth")
+NO_CUTOUT = ("투명 배경을 쓸 수 없습니다: ComfyUI에 ToonOut 노드나 모델이 없습니다. "
+             "운영자가 services/studio/fetch-toonout.sh를 실행하고 ComfyUI를 재시작해야 합니다.")
+
+
+async def cutout_model() -> str | None:
+    """The ToonOut weights ComfyUI's gnuvil_toonout node can load, or None if the node or file is missing."""
+    node = (await comfyui_client.get_object_info()).get(CUTOUT_NODE)
+    try:
+        choices = node["input"]["required"]["model_name"][0]
+    except (TypeError, KeyError, IndexError):
+        return None
+    if CUTOUT_MODEL in choices:
+        return CUTOUT_MODEL
+    return choices[0] if choices else None
 
 router = APIRouter()
 
@@ -77,7 +95,13 @@ async def generate(req: GenerateRequest):
         if missing:
             raise HTTPException(status_code=400, detail=f"LoRA를 찾을 수 없습니다: {missing}")
 
-    workflow, seed = build_txt2img_workflow(req)
+    cutout = None
+    if req.transparent_background:
+        cutout = await cutout_model()
+        if cutout is None:
+            raise HTTPException(status_code=503, detail=NO_CUTOUT)
+
+    workflow, seed = build_txt2img_workflow(req, cutout)
 
     generation_id = db.create_generation(
         prompt=req.prompt,

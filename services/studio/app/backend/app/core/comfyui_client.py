@@ -73,6 +73,20 @@ class ComfyUIClient:
         except (KeyError, IndexError):
             return []
 
+    async def get_upscale_models(self) -> list[str]:
+        """Files in ComfyUI's models/upscale_models (ESRGAN-style image upscalers)."""
+        info = await self.get_object_info()
+        try:
+            spec = info["UpscaleModelLoader"]["input"]["required"]["model_name"]
+        except (KeyError, TypeError):
+            return []
+        # older ComfyUI lists combo options directly, newer ones as ["COMBO", {"options": [...]}]
+        if spec and isinstance(spec[0], list):
+            return list(spec[0])
+        if len(spec) > 1 and isinstance(spec[1], dict):
+            return list(spec[1].get("options", []))
+        return []
+
     async def get_interpolation_models(self) -> list[str]:
         info = await self.get_object_info()
         try:
@@ -87,6 +101,15 @@ class ComfyUIClient:
             return info["UnetLoaderGGUF"]["input"]["required"]["unet_name"][0]
         except (KeyError, IndexError):
             return []
+
+    async def get_gguf_text_encoders(self) -> list[str]:
+        """GGUF text encoders (ComfyUI-GGUF's CLIP loader also lists safetensors; only .gguf are returned)."""
+        info = await self.get_object_info()
+        try:
+            names = info["CLIPLoaderGGUF"]["input"]["required"]["clip_name"][0]
+        except (KeyError, IndexError):
+            return []
+        return [n for n in names if n.lower().endswith(".gguf")]
 
     async def get_text_encoders(self) -> list[str]:
         info = await self.get_object_info()
@@ -127,9 +150,13 @@ class ComfyUIClient:
         payload = {"prompt": workflow, "client_id": client_id}
         actor = lifecycle.CURRENT_ACTOR.get()
         headers = {}
-        if actor and len(COMFY_IDENTITY_TOKEN) >= 32:
-            headers = {"X-Identity-Token": COMFY_IDENTITY_TOKEN, "X-Authentik-Uid": actor["uid"],
-                       "X-Authentik-Name": actor["name"], "X-Authentik-Username": actor["username"]}
+        if len(COMFY_IDENTITY_TOKEN) >= 32:
+            # The token tells ComfyUI the job comes from Studio (it refuses prompts from anywhere else),
+            # so it goes with every job, including ones with no signed-in person.
+            headers["X-Identity-Token"] = COMFY_IDENTITY_TOKEN
+            if actor:
+                headers.update({"X-Authentik-Uid": actor["uid"], "X-Authentik-Name": actor["name"],
+                                "X-Authentik-Username": actor["username"]})
         async with aiohttp.ClientSession() as session:
             try:
                 async with session.post(f"{self.base_url}/prompt", json=payload, headers=headers) as resp:
@@ -183,6 +210,26 @@ class ComfyUIClient:
                 await session.post(f"{self.base_url}/interrupt", json={"prompt_id": prompt_id}, timeout=aiohttp.ClientTimeout(total=5))
         except (aiohttp.ClientError, asyncio.TimeoutError):
             pass
+
+    async def stop_all(self) -> None:
+        """Clears ComfyUI's waiting queue and interrupts whatever is running, including jobs sent
+        to ComfyUI directly rather than through Studio. Operator-only (GPU unload with stop_jobs)."""
+        try:
+            async with aiohttp.ClientSession() as session:
+                await session.post(f"{self.base_url}/queue", json={"clear": True}, timeout=aiohttp.ClientTimeout(total=5))
+                await session.post(f"{self.base_url}/interrupt", json={}, timeout=aiohttp.ClientTimeout(total=5))
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            pass
+
+    async def get_queue_counts(self) -> dict | None:
+        """How many prompts ComfyUI is running and holding (every sender), or None when unreachable."""
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(f"{self.base_url}/queue", timeout=aiohttp.ClientTimeout(total=3)) as resp:
+                    q = await resp.json()
+            return {"running": len(q.get("queue_running", [])), "pending": len(q.get("queue_pending", []))}
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return None
 
     async def prompt_active(self, prompt_id: str) -> bool:
         """True while the prompt is running or waiting in ComfyUI (True when unsure)."""

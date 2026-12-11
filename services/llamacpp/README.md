@@ -18,9 +18,25 @@ llama.cpp 사전 릴리스 `b13098`의 커밋 `7b9a6d7ec0d29416186e768d3e8c3800f
 
 ## 내장 웹 UI
 
-서버와 같은 `b13098` 릴리스에서 제공하는 UI 아카이브를 [고정 SHA-256](ui-b13098.sha256)으로 검증한 후 `ui/apps/chat/dist`에 추출한다. Ivy Bridge의 Rolldown 네이티브 바인딩에서 보고된 SIGILL을 피하기 위해 CMake로 정적 에셋을 임베드한다. 공식 UI의 선택적 Hugging Face 연동 기능은 자체 빌드와 다를 수 있다. UI는 `/`에서 제공된다. 새 upstream CORS 정책에 맞춰 LAN, SSH 터널 및 정식 서비스 origin을 명시한다. 추가 origin이 필요하면 `LLAMACPP_CORS_ORIGINS`에 정확한 목록을 지정한다. 모델 상태 SSE는 추론 작업으로 계산하지 않으며, 클라이언트 연결이 끊기면 조용한 구독도 정리한다. 대화 기록은 브라우저에 남는다.
+서버와 같은 `b13098` 릴리스에서 제공하는 UI 아카이브를 [고정 SHA-256](ui-b13098.sha256)으로 검증한 후 `ui/apps/chat/dist`에 추출한다. Ivy Bridge의 Rolldown 네이티브 바인딩에서 보고된 SIGILL을 피하기 위해 CMake로 정적 에셋을 임베드한다. 공식 UI의 선택적 Hugging Face 연동 기능은 자체 빌드와 다를 수 있다. UI는 `/`에서 제공된다. 새 upstream CORS 정책에 맞춰 LAN, SSH 터널 및 정식 서비스 origin을 명시한다. 추가 origin이 필요하면 `LLAMACPP_CORS_ORIGINS`에 정확한 목록을 지정한다. 모델 상태 SSE는 추론 작업으로 계산하지 않으며, 클라이언트 연결이 끊기면 조용한 구독도 정리한다. 대화 목록은 브라우저에 남는다. 기본 Compose 설정에서는 서버에도 생성 요청과 응답을 저장한다([대화 기록](#대화-기록) 참조).
 
 UI와 API는 동일한 접근 권한을 사용한다.
+
+## 대화 기록
+
+중계 프로세스(`lifecycle.py`)를 지나는 생성 요청(채팅, completion, infill, responses, messages)의 질문과 답변을 `/srv/ai-data/logs/llm/YYYY-MM-DD.jsonl`(KST 날짜)에 한 줄씩 저장한다. 시각, Authentik 사용자(신뢰된 프록시를 거친 경우), 접속 IP, 모델, 요청 본문, 답변, 토큰 사용량을 남기며 요청 헤더(API 키, identity 토큰)와 첨부 파일의 바이트는 저장하지 않는다. 임베딩과 reranking은 저장하지 않는다.
+
+- **사용자에게 알린다.** 웹 UI에는 안내를 띄우지 않으므로 운영자가 저장 사실을 멤버와 새 사용자에게 공지한다. 저장한 API 응답에는 `X-Gnuvil-Chat-Logging: on` 헤더가 붙는다.
+- **보관:** `LLM_CHAT_LOG_DAYS`(기본 30일)가 지난 파일은 서비스가 켜져 있는 동안 6시간마다 삭제한다.
+- **열람 권한:** 디렉터리는 `65534:65534 0700`이다. 다만 sudo 권한이 있는 계정은 모두 읽을 수 있으므로, 공용 계정을 쓰면 그 계정 사용자 전부가 볼 수 있다.
+- **범위 밖:** `docker run`으로 직접 띄운 컨테이너처럼 이 중계를 거치지 않는 요청은 저장되지 않는다.
+- **끄기:** `compose.yaml`의 `LLM_CHAT_LOG_DIR`을 제거하고 컨테이너를 다시 만든다.
+
+적용 전에 AI VM에서 운영자 권한으로 로그 디렉터리를 만든다. 없으면 컨테이너가 시작되지 않는다.
+
+```sh
+sudo install -d -m 0700 -o 65534 -g 65534 /srv/ai-data/logs/llm
+```
 
 ## 운영자 검증 절차
 

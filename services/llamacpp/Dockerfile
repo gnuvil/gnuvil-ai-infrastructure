@@ -36,6 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-aiohttp
     && rm -rf /var/lib/apt/lists/*
 ENV LD_LIBRARY_PATH=/opt/llama.cpp/build/bin
 COPY lifecycle.py /opt/gnuvil-llamacpp/lifecycle.py
+COPY chatlog.py /opt/gnuvil-llamacpp/chatlog.py
 USER 65534:65534
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/python3", "/opt/gnuvil-llamacpp/lifecycle.py"]

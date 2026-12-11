@@ -20,7 +20,31 @@ VIDEO_WAIT_TIMEOUT_SECONDS = 1800
 VIDEO_SUFFIXES = (".mp4", ".webm", ".mkv")
 
 SAMPLER_CLASSES = ("KSampler", "KSamplerAdvanced")
-PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate",)
+# Consecutive txt2img requests from one person with identical settings (e.g. "4장") share one ComfyUI run as a
+# real batch (EmptyLatentImage batch_size) instead of four runs. Only plain graphs qualify: no face detailer,
+# transparent cut-out, ControlNet or image inputs, whose nodes do not all handle batches the same way.
+BATCHABLE_CLASSES = {
+    "CheckpointLoaderSimple", "ModelSamplingDiscrete", "CLIPTextEncode", "CLIPSetLastLayer", "EmptyLatentImage",
+    "KSampler", "VAEDecode", "SaveImage", "LoraLoader", "LoraLoaderModelOnly", "VAELoader", "LatentUpscaleBy",
+    "LatentUpscale", "RescaleCFG",
+}
+MAX_BATCH = max(1, int(os.environ.get("STUDIO_MAX_BATCH", "4")))
+BATCH_GATHER_SECONDS = 0.5
+
+# ComfyUI keeps the last checkpoint in RAM, and on this 15 GB VM it reads a whole SDXL checkpoint (~7 GB) into
+# RAM before using it. Switching NoobAI <-> Illustrious with the old one still cached went past 13 GB, the VM
+# swapped and ComfyUI stopped answering (2026-12-10 and 2026-12-11, leases 58 and 70). So when a job needs
+# different model files from the last job, ComfyUI is told to drop everything first, and the job waits until
+# that RAM is back before the new model is read.
+MODEL_LOADER_INPUTS = {
+    "CheckpointLoaderSimple": "ckpt_name",
+    "UNETLoader": "unet_name",
+    "UnetLoaderGGUF": "unet_name",
+}
+SWITCH_MIN_FREE_RAM = float(os.environ.get("STUDIO_SWITCH_MIN_FREE_RAM_GB", "9")) * 1024**3
+SWITCH_RAM_WAIT_SECONDS = 30.0
+_loaded_models: set[str] = set()  # model files the last job loaded, as far as Studio knows
+PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate", "ImageUpscaleWithModel")
 # what the user sees while a ComfyUI node runs; unknown nodes keep the previous label
 STAGE_LABELS = {
     "CheckpointLoaderSimple": "모델 불러오는 중",
@@ -35,6 +59,9 @@ STAGE_LABELS = {
     "ModelSamplingSD3": "모델 설정 중",
     "EmptyLatentImage": "생성 준비 중",
     "LoadImage": "입력 이미지 준비 중",
+    "UpscaleModelLoader": "업스케일 모델 불러오는 중",
+    "ImageUpscaleWithModel": "업스케일 중",
+    "ImageScaleBy": "크기 맞추는 중",
     "LoadImageMask": "마스크 준비 중",
     "VAEEncode": "입력 이미지 인코딩 중",
     "VAEEncodeForInpaint": "마스크 영역 준비 중",
@@ -102,6 +129,8 @@ class GenerationJob:
         self.free_before = free_before  # release ComfyUI's cached models first (video needs the whole GPU)
         # async callable(Path) -> Path, run after the workflow (e.g. paste a crop back into the original)
         self.post_process = post_process
+        self.batch_jobs: "list[GenerationJob]" = []  # this job first, then the queued jobs merged into its run
+        self.batch_outputs: "list[tuple[object, int, int]]" = []
 
 
 _job_queue: "asyncio.Queue[GenerationJob]" = asyncio.Queue()
@@ -139,6 +168,33 @@ def get_activity() -> dict:
         user["oldest_submitted_at"] = min(user["oldest_submitted_at"], submitted)
     return {"active_users": list(users.values()), "unknown_running": unknown["running"],
             "unknown_queued": unknown["queued"]}
+
+
+def job_owner(generation_id: int) -> dict | None:
+    """The signed-in person who sent a queued or running job, or None when unknown."""
+    return _actors.get(generation_id, (None, 0))[0]
+
+
+def get_queue_detail() -> list[dict]:
+    """Running and waiting jobs in the order they will run, with the sender when known."""
+    current = _current_generation_id
+    # The running job stays in the queue order until it finishes, so dedupe.
+    ids = list(dict.fromkeys(([current] if current is not None else []) + _queue_order))
+    jobs = []
+    for position, generation_id in enumerate(ids):
+        actor, submitted = _actors.get(generation_id, (None, 0))
+        row = db.get_generation(generation_id)
+        jobs.append({
+            "id": generation_id,
+            "state": "running" if generation_id == current else "queued",
+            "position": position,  # 0 = being made now; n = n jobs ahead
+            "prompt": ((row["prompt"] if row is not None else "") or "")[:160],
+            "model": (row["model"] if row is not None else "") or "",
+            "media_type": (row["media_type"] if row is not None else "image") or "image",
+            "submitted_at": submitted or None,
+            "owner": {"uid": actor["uid"], "name": actor["name"]} if actor else None,
+        })
+    return jobs
 
 
 async def enqueue(generation_id: int, workflow: dict, post_process=None, **job_options):
@@ -203,6 +259,79 @@ async def request_cancel(generation_id: int) -> bool:
                 await _publish(waiting_id, {"type": "queue", "ahead": _queue_order.index(waiting_id)})
         return True
     return False
+
+
+def batch_key(job: "GenerationJob") -> "str | None":
+    """Jobs with the same key can run as one batch: same person, same plain txt2img graph apart from seeds."""
+    if job.post_process is not None or job.segment or job.free_before:
+        return None
+    classes = {n.get("class_type") for n in job.workflow.values()}
+    if not classes <= BATCHABLE_CLASSES or "EmptyLatentImage" not in classes or "SaveImage" not in classes:
+        return None
+    normalized = {}
+    for nid, node in job.workflow.items():
+        inputs = dict(node.get("inputs", {}))
+        if node.get("class_type") == "EmptyLatentImage" and inputs.get("batch_size", 1) != 1:
+            return None
+        for name in ("seed", "noise_seed"):
+            if name in inputs:
+                inputs[name] = 0
+        normalized[nid] = {"class_type": node.get("class_type"), "inputs": inputs}
+    actor = _actors.get(job.generation_id, (None, 0))[0]
+    return json.dumps([normalized, actor], sort_keys=True, default=str)
+
+
+def take_batch_siblings(job: "GenerationJob", pending) -> "list[GenerationJob]":
+    """Removes and returns the jobs right behind `job` in `pending` that can join its batch (up to MAX_BATCH)."""
+    key = batch_key(job)
+    siblings: list[GenerationJob] = []
+    if key is None:
+        return siblings
+    while pending and len(siblings) + 1 < MAX_BATCH:
+        nxt = pending[0]
+        if nxt.generation_id in _cancel_requested or batch_key(nxt) != key:
+            break
+        siblings.append(pending.popleft())
+    if siblings:
+        for node in job.workflow.values():
+            if node.get("class_type") == "EmptyLatentImage":
+                node["inputs"]["batch_size"] = len(siblings) + 1
+    return siblings
+
+
+def workflow_models(workflow: dict) -> "set[str]":
+    """The checkpoint/diffusion-model files a workflow loads."""
+    models = set()
+    for node in workflow.values():
+        name_input = MODEL_LOADER_INPUTS.get(node.get("class_type"))
+        if name_input and isinstance(node.get("inputs", {}).get(name_input), str):
+            models.add(node["inputs"][name_input])
+    return models
+
+
+def switches_model(workflow: dict) -> bool:
+    """True when the workflow needs a model file the last job did not load (e.g. NoobAI -> Illustrious)."""
+    models = workflow_models(workflow)
+    return bool(models) and bool(_loaded_models) and not models <= _loaded_models
+
+
+async def _free_comfyui_memory(wait_for_ram: bool) -> None:
+    """Unloads ComfyUI's models and clears its cache. ComfyUI does this on its own worker thread a moment
+    later, so with wait_for_ram the call returns only once the VM has room for the next checkpoint."""
+    await comfyui_client.free_memory()
+    _loaded_models.clear()
+    if not wait_for_ram:
+        return
+    waited = 0.0
+    while waited < SWITCH_RAM_WAIT_SECONDS:
+        await asyncio.sleep(1.0)
+        waited += 1.0
+        stats = await comfyui_client.get_system_stats() or {}
+        ram_free = (stats.get("system") or {}).get("ram_free")
+        if isinstance(ram_free, (int, float)) and ram_free >= SWITCH_MIN_FREE_RAM:
+            return
+    logger.warning("model switch: RAM still below %.1f GB after %ss; loading anyway",
+                   SWITCH_MIN_FREE_RAM / 1024**3, SWITCH_RAM_WAIT_SECONDS)
 
 
 async def _run_job_with_progress(job: GenerationJob) -> "tuple[object, int, int]":
@@ -312,6 +441,24 @@ async def _run_job_with_progress(job: GenerationJob) -> "tuple[object, int, int]
     history = await comfyui_client.get_history(prompt_id)
     entry = history.get(prompt_id, {})
     outputs = entry.get("outputs", {})
+    if job.batch_jobs:  # every image of a merged batch, in batch order
+        saved = []
+        for node_output in outputs.values():
+            for image_info in node_output.get("images") or []:
+                if image_info.get("type") != "output":
+                    continue
+                image_bytes = await comfyui_client.get_image_bytes(
+                    image_info["filename"], image_info["subfolder"], image_info["type"]
+                )
+                OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+                out_path = OUTPUTS_DIR / image_info["filename"]
+                out_path.write_bytes(image_bytes)
+                output_files.record_saved(image_info, out_path)
+                saved.append((out_path, *get_image_size(out_path)))
+        if saved:
+            job.batch_outputs = saved
+            return saved[0]
+        raise ComfyUIUnavailableError("ComfyUI did not return an image")
     # ComfyUI also lists previews of *input* files (e.g. LoadVideo); the result is the saved "output" one
     candidates = [o["images"][0] for o in outputs.values() if o.get("images")]
     candidates.sort(key=lambda i: 0 if i.get("type") == "output" else 1)
@@ -377,6 +524,18 @@ async def _worker_loop():
             continue
 
         _current_generation_id = job.generation_id
+        if MAX_BATCH > 1 and _job_queue.empty() and batch_key(job) is not None:
+            # "N장" arrives as N requests a few ms apart; give the rest a moment to land so they join this run
+            await asyncio.sleep(BATCH_GATHER_SECONDS)
+        siblings = take_batch_siblings(job, _job_queue._queue)
+        if siblings:
+            job.batch_jobs = [job, *siblings]
+            logger.info("generation %s runs as a batch of %s with %s", job.generation_id, len(job.batch_jobs),
+                        [s.generation_id for s in siblings])
+            for sibling in siblings:
+                db.update_generation_status(sibling.generation_id, "running")
+                await _publish(sibling.generation_id, {"type": "status", "status": "running"})
+                await _publish(sibling.generation_id, {"type": "stage", "stage": f"묶음 생성 중 ({len(job.batch_jobs)}장 한 번에)", "elapsed": 0})
         actor_token = lifecycle.CURRENT_ACTOR.set(_actors.get(job.generation_id, (None, 0))[0])
         output_files.current_generation.set(job.generation_id)
         _job_started[job.generation_id] = time.monotonic()
@@ -391,34 +550,55 @@ async def _worker_loop():
             if not await comfyui_client.is_available():
                 raise ComfyUIUnavailableError(COMFYUI_OFF_MESSAGE)
             async with gpu_lock:
-                if job.free_before:
-                    await comfyui_client.free_memory()
+                if switches_model(job.workflow):
+                    logger.info("generation %s switches model %s -> %s: freeing ComfyUI memory first",
+                                job.generation_id, sorted(_loaded_models), sorted(workflow_models(job.workflow)))
+                    for member in job.batch_jobs or [job]:
+                        await publish_stage(member.generation_id, "이전 모델 내리는 중")
+                    await _free_comfyui_memory(wait_for_ram=True)
+                elif job.free_before:
+                    await _free_comfyui_memory(wait_for_ram=False)
+                _loaded_models.update(workflow_models(job.workflow))
                 image_path, width, height = await _run_job_with_progress(job)
                 if job.post_process is not None:
                     image_path = await job.post_process(image_path)
                     if image_path.suffix.lower() not in VIDEO_SUFFIXES:
                         width, height = get_image_size(image_path)
-            db.update_generation_status(job.generation_id, "completed", image_path=f"/outputs/{image_path.name}")
-            db.update_generation_dimensions(job.generation_id, width, height)
-            await _publish(
-                job.generation_id,
-                {"type": "completed", "image_path": f"/outputs/{image_path.name}"},
-            )
+            results = job.batch_outputs if job.batch_jobs else [(image_path, width, height)]
+            for member, result in zip(job.batch_jobs or [job], results + [None] * len(job.batch_jobs)):
+                gid = member.generation_id
+                if result is None:
+                    db.update_generation_status(gid, "failed")
+                    await _publish(gid, {"type": "failed", "error": "묶음 생성에서 이 장의 결과가 나오지 않았습니다."})
+                    continue
+                if gid != job.generation_id and gid in _cancel_requested:
+                    db.update_generation_status(gid, "cancelled")
+                    await _publish(gid, {"type": "cancelled"})
+                    continue
+                path, w, h = result
+                db.update_generation_status(gid, "completed", image_path=f"/outputs/{path.name}")
+                db.update_generation_dimensions(gid, w, h)
+                await _publish(gid, {"type": "completed", "image_path": f"/outputs/{path.name}"})
         except InterruptedError:
-            db.update_generation_status(job.generation_id, "cancelled")
-            await _publish(job.generation_id, {"type": "cancelled"})
+            for member in job.batch_jobs or [job]:
+                db.update_generation_status(member.generation_id, "cancelled")
+                await _publish(member.generation_id, {"type": "cancelled"})
         except Exception as e:
             logger.exception("Generation %s failed", job.generation_id)
-            db.update_generation_status(job.generation_id, "failed")
-            await _publish(job.generation_id, {"type": "failed", "error": str(e)})
+            for member in job.batch_jobs or [job]:
+                db.update_generation_status(member.generation_id, "failed")
+                await _publish(member.generation_id, {"type": "failed", "error": str(e)})
         finally:
             lifecycle.CURRENT_ACTOR.reset(actor_token)
             _actors.pop(job.generation_id, None)
             _current_prompt_ids.pop(job.generation_id, None)
             _cancel_requested.discard(job.generation_id)
             _job_started.pop(job.generation_id, None)
-            if job.generation_id in _queue_order:
-                _queue_order.remove(job.generation_id)
+            for member in job.batch_jobs or [job]:
+                _cancel_requested.discard(member.generation_id)
+                _actors.pop(member.generation_id, None)
+                if member.generation_id in _queue_order:
+                    _queue_order.remove(member.generation_id)
             _current_generation_id = None
             if _job_queue.empty():
                 _schedule_idle_free()

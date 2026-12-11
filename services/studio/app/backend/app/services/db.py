@@ -82,6 +82,18 @@ def list_generation_files(generation_id: int) -> list[sqlite3.Row]:
     return rows
 
 
+def recent_image_models(limit: int = 30) -> list[str]:
+    """Models of the latest finished image generations, newest first (upscales and interpolations left out)."""
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT model FROM generations WHERE status = 'completed' AND media_type = 'image' "
+        "AND sampler NOT IN ('upscale', 'interpolation') ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return [row["model"] for row in rows]
+
+
 def list_generations_page(offset: int, limit: int, media: str | None) -> tuple[list[sqlite3.Row], int]:
     """Finished generations that have a result file, newest first, with the total count for paging."""
     where = "status = 'completed' AND image_path IS NOT NULL"

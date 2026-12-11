@@ -15,6 +15,7 @@ from app.services.request_logging import log_generation_request
 from app.services.workflow_service import (
     apply_interpolation,
     build_interpolation_workflow,
+    build_seedvr2_upscale_workflow,
     build_video_hq_workflow,
     build_video_workflow,
 )
@@ -28,6 +29,7 @@ MAX_FRAMES = 49
 HQ_MAX_FRAMES = 81  # 14B path (5s at 16fps); the real limit is confirmed by measurement, see HQ_LIMITS_NOTE
 HQ_FPS = 16.0
 MAX_SEGMENTS = 3  # each extra segment costs a full ~9 min generation and adds drift risk
+FAST_MAX_SEGMENTS = 5  # 5B segments are ~2-3 min each; the character drifts a little more with every one
 SEGMENT_TIMEOUT_SECONDS = 1800
 HQ_STAGE_NAMES = {"3": "샘플링 1/2 (고노이즈 모델)", "15": "샘플링 2/2 (저노이즈 모델)"}
 MIN_FRAMES = 9
@@ -39,6 +41,98 @@ DEFAULT_NEGATIVE = (
 )
 VIDEO_MODEL_HINT = "wan"
 TEXT_ENCODER_HINT = "umt5"
+FAST_GGUF_HINTS = ("wan", "5b")  # Wan 2.2 TI2V 5B GGUF (e.g. Wan2.2-TI2V-5B-Q8_0.gguf)
+
+
+def _is_gguf(name: str) -> bool:
+    return name.lower().endswith(".gguf")
+
+
+def wants_hq(quality: str, has_image: bool, hq_ready: bool) -> bool:
+    """The 14B path only when asked for by name: on the AI VM (15 GB RAM) one clip took ~14 min and filled
+    swap, so "auto" (the old default, still sent by API callers) now means the fast 5B path."""
+    return has_image and hq_ready and quality == "high"
+
+
+SEEDVR2_HINT = "seedvr2"
+UPSCALE_MAX_SIDE = 1664  # 960x1408 (2x of 480x704) was run on the V100; larger outputs are refused
+UPSCALE_COLOR_METHODS = ("lab", "wavelet", "adain", "none")
+
+
+def pick_seedvr2(unets: list[str], vaes: list[str]) -> tuple[Optional[str], Optional[str]]:
+    """SeedVR2 model (3B preferred: it fits the V100 next to its activations) and its VAE, or None."""
+    models = [n for n in unets if SEEDVR2_HINT in n.lower()]
+    models.sort(key=lambda n: (0 if "3b" in n.lower() else 1, n))
+    vae = next((n for n in vaes if SEEDVR2_HINT in n.lower() or "ema_vae" in n.lower()), None)
+    return (models[0] if models else None), vae
+
+
+def parse_ffmpeg_fps(stderr: str) -> Optional[float]:
+    """The frame rate from `ffmpeg -i` output (the Studio image has ffmpeg but no ffprobe)."""
+    import re
+
+    match = re.search(r"(\d+(?:\.\d+)?) fps", stderr)
+    return float(match.group(1)) if match else None
+
+
+async def _read_input_image(file: Optional[UploadFile], generation_id: Optional[int], role: str) -> tuple[bytes, str]:
+    """Bytes and a file name of an uploaded image or of an image generation (not a video), checked by Pillow."""
+    if file is not None:
+        content = await file.read()
+        name = Path(file.filename or f"{role}.png").name
+    else:
+        row = db.get_generation(generation_id)
+        if row is None or not row["image_path"]:
+            raise HTTPException(status_code=404, detail=f"{role} 이미지 생성 기록을 찾을 수 없습니다.")
+        if row["media_type"] == "video":
+            raise HTTPException(status_code=400, detail=f"영상은 {role} 이미지로 쓸 수 없습니다. 이미지를 선택하세요.")
+        path = OUTPUTS_DIR / Path(row["image_path"]).name
+        if not path.exists():
+            raise HTTPException(status_code=404, detail=f"{role} 이미지 파일을 찾을 수 없습니다.")
+        content, name = path.read_bytes(), path.name
+    try:
+        with Image.open(io.BytesIO(content)) as im:
+            im.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail=f"{role} 이미지를 읽을 수 없습니다.")
+    return content, name
+
+
+def max_segments(use_hq: bool) -> int:
+    """How many clips may be chained, each starting from the previous clip's last frame."""
+    return MAX_SEGMENTS if use_hq else FAST_MAX_SEGMENTS
+
+
+def text_encoder_choices(gguf_encoders: list[str], encoders: list[str]) -> list[str]:
+    """umt5 text-encoder candidates for both video paths, GGUF first (smaller in RAM when offloaded)."""
+    return [n for n in gguf_encoders if _is_gguf(n) and TEXT_ENCODER_HINT in n.lower()] + list(encoders)
+
+
+def fast_model_choices(
+    gguf_unets: list[str], unets: list[str], gguf_encoders: list[str], encoders: list[str]
+) -> tuple[list[str], list[str]]:
+    """Fast-mode (5B) model and text-encoder candidates, GGUF first.
+
+    On the AI VM (V100 16 GB, 15 GB RAM) the fp16 5B model plus the fp8 encoder pushed ComfyUI into swap
+    while loading; a Q8 model and a Q5 encoder fit on the GPU together, so they are preferred when present.
+    """
+    gguf_models = [n for n in gguf_unets if _is_gguf(n) and all(h in n.lower() for h in FAST_GGUF_HINTS)]
+    return gguf_models + list(unets), text_encoder_choices(gguf_encoders, encoders)
+
+
+def pick_fast_models(
+    gguf_unets: list[str],
+    unets: list[str],
+    gguf_encoders: list[str],
+    encoders: list[str],
+    wanted_model: Optional[str] = None,
+    wanted_encoder: Optional[str] = None,
+) -> tuple[str, str]:
+    models, text = fast_model_choices(gguf_unets, unets, gguf_encoders, encoders)
+    return (
+        _pick(models, VIDEO_MODEL_HINT, wanted_model, "영상 모델", "models/diffusion_models"),
+        _pick(text, TEXT_ENCODER_HINT, wanted_encoder, "텍스트 인코더", "models/text_encoders"),
+    )
 
 
 def _snap(value: int, step: int) -> int:
@@ -121,17 +215,24 @@ def _pick_interpolation_model(available: list[str]) -> str:
 async def video_models():
     if not await comfyui_client.is_available():
         raise HTTPException(status_code=503, detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.")
-    unets = [n for n in await comfyui_client.get_unets() if VIDEO_MODEL_HINT in n.lower()]
+    gguf_unets = await comfyui_client.get_gguf_unets()
     encoders = [n for n in await comfyui_client.get_text_encoders() if TEXT_ENCODER_HINT in n.lower()]
+    models, text = fast_model_choices(
+        gguf_unets,
+        [n for n in await comfyui_client.get_unets() if VIDEO_MODEL_HINT in n.lower()],
+        await comfyui_client.get_gguf_text_encoders(),
+        encoders,
+    )
     vaes = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
-    hq = _hq_models(await comfyui_client.get_gguf_unets(), await comfyui_client.get_loras())
+    hq = _hq_models(gguf_unets, await comfyui_client.get_loras())
     return {
-        "models": unets,
-        "text_encoders": encoders,
+        "models": models,
+        "text_encoders": text,
         "vaes": vaes,
-        "available": bool(unets and encoders and any("2.2" in v for v in vaes)),
-        "hq_available": bool(hq["available"] and encoders and any("2.1" in v for v in vaes)),
+        "available": bool(models and text and any("2.2" in v for v in vaes)),
+        "hq_available": bool(hq["available"] and text and any("2.1" in v for v in vaes)),
         "interpolation_available": bool(await comfyui_client.get_interpolation_models()),
+        "upscale_available": all(pick_seedvr2(await comfyui_client.get_unets(), await comfyui_client.get_vaes())),
         "limits": {
             "max_pixels": MAX_PIXELS,
             "max_frames": MAX_FRAMES,
@@ -160,8 +261,13 @@ async def create_video_job(
     parent_image_id: Optional[int] = None,
     source_generation_id: Optional[int] = None,
     file: Optional[UploadFile] = None,
+    end_file: Optional[UploadFile] = None,
+    end_generation_id: Optional[int] = None,
 ) -> GenerateResponse:
-    """Image-to-video when a file or source_generation_id is given, text-to-video otherwise."""
+    """Image-to-video when a file or source_generation_id is given, text-to-video otherwise.
+
+    An end image (end_file or end_generation_id) pins the last frame too: first-last-frame on the 14B models.
+    """
     if not await comfyui_client.is_available():
         raise HTTPException(
             status_code=503,
@@ -186,26 +292,45 @@ async def create_video_job(
             detail="고화질 모델(Wan 2.2 I2V 14B GGUF 고노이즈/저노이즈 + Lightning LoRA)이 없습니다. "
             "models/diffusion_models와 models/loras에 파일을 넣고 ComfyUI를 재시작하세요.",
         )
-    use_hq = has_image and hq["available"] and quality in ("auto", "high")
+    has_end = end_file is not None or end_generation_id is not None
+    if has_end and not has_image:
+        raise HTTPException(status_code=400, detail="끝 이미지를 쓰려면 시작 이미지도 필요합니다.")
+    if has_end and not hq["available"]:
+        raise HTTPException(status_code=400, detail="끝 프레임 지정은 고화질(14B) 모델이 있어야 합니다.")
+    if has_end and segments != 1:
+        raise HTTPException(status_code=400, detail="끝 이미지를 지정하면 구간은 1개만 만들 수 있습니다.")
+    use_hq = wants_hq(quality, has_image, hq["available"]) or has_end  # first-last-frame exists only for 14B
     if interpolate not in (1, 2, 3, 4):
         raise HTTPException(status_code=400, detail="보간 배수는 1(끄기), 2, 3, 4 중 하나여야 합니다.")
     interp_model = None
     if interpolate > 1:
         interp_model = _pick_interpolation_model(await comfyui_client.get_interpolation_models())
-    if not 1 <= segments <= MAX_SEGMENTS:
-        raise HTTPException(status_code=400, detail=f"구간 수는 1~{MAX_SEGMENTS} 사이여야 합니다.")
+    limit = max_segments(use_hq)
+    if not 1 <= segments <= limit:
+        raise HTTPException(status_code=400, detail=f"구간 수는 1~{limit} 사이여야 합니다.")
     if segments > 1:
-        if not use_hq:
-            raise HTTPException(status_code=400, detail="여러 구간 이어 붙이기는 고화질(14B) 이미지→영상에서만 지원합니다.")
         try:
             video_extend.require_ffmpeg()
         except video_extend.FfmpegMissingError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-    encoder = _pick(await comfyui_client.get_text_encoders(), TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders")
+    if use_hq:
+        encoder = _pick(
+            text_encoder_choices(await comfyui_client.get_gguf_text_encoders(), await comfyui_client.get_text_encoders()),
+            TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders",
+        )
+        unet = hq["high"]
+    else:
+        unet, encoder = pick_fast_models(
+            await comfyui_client.get_gguf_unets(),
+            await comfyui_client.get_unets(),
+            await comfyui_client.get_gguf_text_encoders(),
+            await comfyui_client.get_text_encoders(),
+            video_model,
+            text_encoder,
+        )
     vae_names = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
     vae = _pick(vae_names, "2.1" if use_hq else "2.2", video_vae, "영상 VAE", "models/vae")
-    unet = hq["high"] if use_hq else _pick(await comfyui_client.get_unets(), VIDEO_MODEL_HINT, video_model, "영상 모델", "models/diffusion_models")
 
     content: Optional[bytes] = None
     filename = "video_source.png"
@@ -239,6 +364,11 @@ async def create_video_job(
         upload_result = await comfyui_client.upload_image(filename, content)
         image_name = upload_result["name"]
 
+    end_image_name = None
+    if has_end:
+        end_content, end_filename = await _read_input_image(end_file, end_generation_id, "끝")
+        end_image_name = (await comfyui_client.upload_image(f"end_{end_filename}", end_content))["name"]
+
     w, h = fit_size(width, height, source_size)
     frames = normalize_length(length, HQ_MAX_FRAMES if use_hq else MAX_FRAMES)
 
@@ -260,6 +390,7 @@ async def create_video_job(
             seed=seed,
             fps=fps,
             image_name=image_name,
+            end_image_name=end_image_name,
         )
     else:
         fps = fps or 24.0
@@ -288,41 +419,60 @@ async def create_video_job(
     if segments > 1:
         total_frames = frames * segments - (segments - 1)
 
-        seg_length = normalize_length(length, HQ_MAX_FRAMES)  # frames asked of the model (before interpolation)
+        seg_length = normalize_length(length, HQ_MAX_FRAMES if use_hq else MAX_FRAMES)  # before interpolation
         seg_fps = fps / interpolate if interpolate > 1 else fps
 
         async def post_process(first_clip: Path, _seg=segments, _seed=seed_used):
             clips = [first_clip]
+            # colour anchor for every later segment: the start image, or the first frame of text-to-video
+            reference = content if content is not None else await video_extend.extract_first_frame(first_clip)
             for i in range(1, _seg):
                 await queue_service.publish_stage(
                     generation_id, f"구간 {i + 1}/{_seg} 준비 중 (이전 구간 마지막 프레임 추출)", segment=[i + 1, _seg]
                 )
-                last = await video_extend.extract_last_frame(clips[-1])
+                last = video_extend.match_colors(await video_extend.extract_last_frame(clips[-1]), reference)
                 up = await comfyui_client.upload_image(f"seg{i}_{first_clip.stem}.png", last)
-                seg_workflow, _ = build_video_hq_workflow(
-                    prompt=prompt,
-                    negative_prompt=negative_prompt,
-                    high_model=hq["high"],
-                    low_model=hq["low"],
-                    high_lora=hq["high_lora"],
-                    low_lora=hq["low_lora"],
-                    text_encoder=encoder,
-                    vae=vae,
-                    width=w,
-                    height=h,
-                    length=seg_length,
-                    seed=(_seed + i) % (2**32),
-                    fps=seg_fps,
-                    image_name=up["name"],
-                )
+                if use_hq:
+                    seg_workflow, _ = build_video_hq_workflow(
+                        prompt=prompt,
+                        negative_prompt=negative_prompt,
+                        high_model=hq["high"],
+                        low_model=hq["low"],
+                        high_lora=hq["high_lora"],
+                        low_lora=hq["low_lora"],
+                        text_encoder=encoder,
+                        vae=vae,
+                        width=w,
+                        height=h,
+                        length=seg_length,
+                        seed=(_seed + i) % (2**32),
+                        fps=seg_fps,
+                        image_name=up["name"],
+                    )
+                else:  # 5B image-to-video from the previous clip's last frame
+                    seg_workflow, _ = build_video_workflow(
+                        prompt=prompt,
+                        negative_prompt=negative_prompt,
+                        unet=unet,
+                        text_encoder=encoder,
+                        vae=vae,
+                        width=w,
+                        height=h,
+                        length=seg_length,
+                        steps=steps,
+                        cfg=cfg,
+                        seed=(_seed + i) % (2**32),
+                        fps=seg_fps,
+                        image_name=up["name"],
+                    )
                 seg_workflow = apply_interpolation(seg_workflow, interpolate, interp_model)
                 seg_job = queue_service.GenerationJob(
                     generation_id,
                     seg_workflow,
                     timeout=queue_service.VIDEO_WAIT_TIMEOUT_SECONDS,
                     dimensions=(w, h),
-                    progress_nodes=("15", "3"),
-                    stage_names=HQ_STAGE_NAMES,
+                    progress_nodes=("15", "3") if use_hq else ("3",),
+                    stage_names=HQ_STAGE_NAMES if use_hq else {"3": "샘플링"},
                     segment=(i + 1, _seg),
                 )
                 seg_path, _, _ = await queue_service.run_job(seg_job)
@@ -381,6 +531,8 @@ async def video_generate(
     parent_image_id: Optional[int] = Form(None),
     source_generation_id: Optional[int] = Form(None),
     file: Optional[UploadFile] = None,
+    end_file: Optional[UploadFile] = None,
+    end_generation_id: Optional[int] = Form(None),
 ):
     """Image-to-video when a file or source_generation_id is given, text-to-video otherwise."""
     log_generation_request(
@@ -404,11 +556,14 @@ async def video_generate(
             "parent_image_id": parent_image_id,
             "source_generation_id": source_generation_id,
             "uploaded_file": file.filename if file else None,
+            "end_generation_id": end_generation_id,
+            "end_file": end_file.filename if end_file else None,
         },
     )
     return await create_video_job(
         prompt, negative_prompt, seed, steps, cfg, width, height, length, fps, quality, segments, interpolate,
-        video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file,
+        video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file, end_file,
+        end_generation_id,
     )
 
 
@@ -470,8 +625,15 @@ async def _video_fps(path: Path) -> float:
     import shutil
 
     ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
-        return 16.0
+    if not ffprobe:  # the Studio image ships ffmpeg only; without this every clip was treated as 16 fps
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return 16.0
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-hide_banner", "-i", str(path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        _, err = await proc.communicate()
+        return parse_ffmpeg_fps(err.decode(errors="ignore")) or 16.0
     proc = await asyncio.create_subprocess_exec(
         ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate", "-of", "default=nw=1:nk=1", str(path),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -482,3 +644,62 @@ async def _video_fps(path: Path) -> float:
         return float(num) / float(den)
     except (ValueError, ZeroDivisionError):
         return 16.0
+
+
+class UpscaleVideoRequest(BaseModel):
+    generation_id: int
+    scale: int = 2
+    color_correction: str = "lab"
+
+
+@router.post("/video_upscale", response_model=GenerateResponse)
+async def video_upscale(req: UpscaleVideoRequest):
+    """Upscale and restore an already generated video with SeedVR2 (a new gallery entry; the source stays)."""
+    if not await comfyui_client.is_available():
+        raise HTTPException(status_code=503, detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.")
+    if req.scale != 2:
+        raise HTTPException(status_code=400, detail="업스케일 배수는 2만 지원합니다.")
+    if req.color_correction not in UPSCALE_COLOR_METHODS:
+        raise HTTPException(status_code=400, detail=f"색 보정 방식은 {', '.join(UPSCALE_COLOR_METHODS)} 중 하나여야 합니다.")
+    row = db.get_generation(req.generation_id)
+    if row is None or not row["image_path"] or row["media_type"] != "video":
+        raise HTTPException(status_code=404, detail="업스케일할 영상 기록을 찾을 수 없습니다.")
+    width, height = (row["width"] or 0) * req.scale, (row["height"] or 0) * req.scale
+    if max(width, height) > UPSCALE_MAX_SIDE:
+        raise HTTPException(status_code=400, detail=f"결과가 너무 큽니다 ({width}x{height}). 긴 변 {UPSCALE_MAX_SIDE}px까지만 업스케일합니다.")
+    src = output_files.find_result(row["image_path"])
+    if src is None:
+        raise HTTPException(status_code=404, detail="영상 파일을 찾을 수 없습니다.")
+    unet, vae = pick_seedvr2(await comfyui_client.get_unets(), await comfyui_client.get_vaes())
+    if not (unet and vae):
+        raise HTTPException(status_code=400, detail="SeedVR2 모델이 없습니다. services/studio/fetch-seedvr2.sh로 받으세요.")
+
+    upload = await comfyui_client.upload_image(f"upscale_{src.name}", src.read_bytes())
+    seed = row["seed"] if row["seed"] is not None else 0
+    workflow = build_seedvr2_upscale_workflow(upload["name"], unet, vae, req.scale, req.color_correction, seed)
+    generation_id = db.create_generation(
+        prompt=f"[업스케일 x{req.scale}] {row['prompt']}",
+        negative_prompt=row["negative_prompt"],
+        model=unet,
+        loras=[],
+        seed=seed,
+        steps=1,
+        cfg=1.0,
+        width=width,
+        height=height,
+        sampler="seedvr2",
+        parent_image_id=req.generation_id,
+        status="queued",
+        media_type="video",
+        frames=row["frames"] or 0,
+    )
+    await queue_service.enqueue(
+        generation_id,
+        workflow,
+        timeout=queue_service.VIDEO_WAIT_TIMEOUT_SECONDS,
+        dimensions=(width, height),
+        free_before=True,
+        progress_nodes=("10",),
+        stage_names={"10": "업스케일 (SeedVR2)"},
+    )
+    return GenerateResponse(generation_id=generation_id, prompt_id="", status="queued")

@@ -94,6 +94,7 @@ async def search_tags(q: str = "", limit: int = 8):
 @router.get("/lora_info")
 async def lora_info(name: str):
     """Training-set tag statistics stored in a LoRA file (candidates for trigger words, not guaranteed triggers)."""
-    if not name or "/" in name or "\\" in name or ".." in name:
+    # one level of subfolder is fine (Civitai LoRAs are civitai/<file>); tags_service keeps it inside the LoRA folders
+    if not name or name.startswith("/") or "\\" in name or ".." in name:
         raise HTTPException(status_code=400, detail="잘못된 LoRA 이름입니다.")
     return tags_service.lora_info(name)

@@ -48,6 +48,8 @@ export interface GenerateParams extends HiresFixParams {
   sampling: string
   loras: LoRAConfig[]
   vae?: string
+  /** Cut the subject out after generation and return a PNG with a transparent background. */
+  transparent_background?: boolean
 }
 
 export interface ControlNetGenerateParams extends HiresFixParams {
@@ -64,7 +66,7 @@ export interface ControlNetGenerateParams extends HiresFixParams {
   loras: LoRAConfig[]
   vae?: string
   controlnet_model: string
-  preprocessor: 'none' | 'canny' | 'openpose'
+  preprocessor: 'none' | 'canny' | 'openpose' | 'depth'
   canny_low_threshold: number
   canny_high_threshold: number
   strength: number

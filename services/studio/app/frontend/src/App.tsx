@@ -3,6 +3,9 @@ import {
   videoGenerate,
   getVideoModels,
   videoInterpolate,
+  videoUpscale,
+  getUpscaleModels,
+  upscaleImage,
   getLoraInfo,
   listCharacters,
   characterFromGeneration,
@@ -24,6 +27,7 @@ import {
   inpaint,
   preprocessCanny,
   preprocessOpenpose,
+  preprocessDepth,
   qwenEdit,
   qwenGenerate,
   watchProgress,
@@ -35,6 +39,10 @@ import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
 import Gallery from './components/Gallery'
+import PromptHistory, { type ReusedPrompt } from './components/PromptHistory'
+import GpuUnloadButton from './components/GpuUnloadButton'
+import QueueButton from './components/QueueButton'
+import CivitaiPanel from './components/CivitaiPanel'
 
 const SAMPLERS = ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_sde', 'ddim', 'lcm']
 
@@ -65,6 +73,8 @@ interface ChatMessage {
   startedAt?: number
   segment?: [number, number] | null
   ahead?: number
+  /** Batch id: AI cards that share it are drawn together in one bubble. */
+  group?: string
 }
 
 type SourceImage =
@@ -130,6 +140,16 @@ function mergeCharacterTags(chars: Character[], prompt: string): string {
   return out.join(', ')
 }
 
+/** Recommended settings per checkpoint family (NoobAI-XL is v-prediction, Illustrious-XL is eps). */
+function modelPreset(name: string) {
+  const n = name.toLowerCase().replace(/[-_ .]/g, '')
+  if (n.includes('noobai') && n.includes('vpred'))
+    return { sampling: 'v_prediction', steps: 28, cfg: 5.0, sampler: 'euler', width: 832, height: 1216 }
+  if (n.includes('illustrious'))
+    return { sampling: 'eps', steps: 28, cfg: 6.0, sampler: 'euler_ancestral', width: 832, height: 1216 }
+  return null
+}
+
 function App() {
   const [dashboardMode, setDashboardMode] = useState(false)
   const [galleryMode, setGalleryMode] = useState(false)
@@ -159,6 +179,7 @@ function App() {
   const [hiresFix, setHiresFix] = useState(false)
   const [hiresScale, setHiresScale] = useState(1.5)
   const [hiresDenoise, setHiresDenoise] = useState(0.5)
+  const [transparentBg, setTransparentBg] = useState(false)
 
   const [faceDetailer, setFaceDetailer] = useState(false)
   const [availableBbox, setAvailableBbox] = useState<string[]>([])
@@ -191,7 +212,7 @@ function App() {
   const [controlnetEnabled, setControlnetEnabled] = useState(false)
   const [availableControlnets, setAvailableControlnets] = useState<string[]>([])
   const [controlnetModel, setControlnetModel] = useState('')
-  const [controlnetPreprocessor, setControlnetPreprocessor] = useState<'none' | 'canny' | 'openpose'>('canny')
+  const [controlnetPreprocessor, setControlnetPreprocessor] = useState<'none' | 'canny' | 'openpose' | 'depth'>('canny')
   const [controlnetImage, setControlnetImage] = useState<{ file: File; previewUrl: string } | null>(null)
   const [cannyLow, setCannyLow] = useState(0.4)
   const [cannyHigh, setCannyHigh] = useState(0.8)
@@ -210,12 +231,16 @@ function App() {
   const [loraInfos, setLoraInfos] = useState<Record<string, LoraInfo | 'loading' | 'error'>>({})
   const [clock, setClock] = useState(() => Date.now())
   const [videoSource, setVideoSource] = useState<{ generationId: number; imageUrl: string } | null>(null)
+  // optional last frame: the clip ends on this image (first-last-frame, 14B only)
+  const [videoEnd, setVideoEnd] = useState<{ generationId?: number; file?: File; imageUrl: string } | null>(null)
   const [videoLength, setVideoLength] = useState(49)
-  const [videoQuality, setVideoQuality] = useState<'auto' | 'fast' | 'high'>('auto')
+  const [videoQuality, setVideoQuality] = useState<'fast' | 'high'>('fast')
   const [hqAvailable, setHqAvailable] = useState(false)
   const [videoSegments, setVideoSegments] = useState(1)
   const [videoInterp, setVideoInterp] = useState(1)
   const [interpAvailable, setInterpAvailable] = useState(false)
+  const [videoUpscaleAvailable, setVideoUpscaleAvailable] = useState(false)
+  const [upscaleAvailable, setUpscaleAvailable] = useState(false)
   const [videoSteps, setVideoSteps] = useState(20)
   const [contextCrop, setContextCrop] = useState<'auto' | 'always' | 'off'>('auto')
   const [harmonize, setHarmonize] = useState(false)
@@ -224,12 +249,27 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [promptHistoryOpen, setPromptHistoryOpen] = useState(false)
+  const [civitaiOpen, setCivitaiOpen] = useState(false)
+  const [batchCount, setBatchCount] = useState(1)
   const [history, setHistory] = useState<GenerationRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
 
   // ComfyUI is a switchable service on the server: load the model lists once on open and again each
   // time the GPU poll below sees ComfyUI come up. (No blind retry loop: it flooded the backend while off.)
   const comfyOnline = gpu !== null
+
+  /** Switching models loads that model family's recommended settings (prediction type, size, sampler…). */
+  function applyModelPreset(name: string) {
+    const preset = modelPreset(name)
+    if (!preset) return
+    setSampling(preset.sampling)
+    setSteps(preset.steps)
+    setCfg(preset.cfg)
+    setSampler(preset.sampler)
+    setWidth(preset.width)
+    setHeight(preset.height)
+  }
   useEffect(() => {
     if (!comfyOnline && checkpoints.length > 0) return
 
@@ -238,7 +278,14 @@ function App() {
         .then((list) => {
           setCheckpoints(list)
           setCheckpointError(null)
-          if (list.length > 0) setCheckpoint((prev) => prev || list[0])
+          if (list.length > 0)
+            setCheckpoint((prev) => {
+              if (prev) return prev
+              // NoobAI stays the default even though "Illustrious…" sorts first
+              const pick = list.find((n) => /noobai.*vpred/i.test(n)) ?? list[0]
+              applyModelPreset(pick)
+              return pick
+            })
         })
         .catch((e) => setCheckpointError(e.message))
       getLoras().then(setAvailableLoras).catch(() => setAvailableLoras([]))
@@ -315,7 +362,12 @@ function App() {
     return () => clearInterval(t)
   }, [anyRunning])
 
-  const videoHq = videoQuality === 'high' || (videoQuality === 'auto' && hqAvailable)
+  // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
+  const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable
+
+  useEffect(() => {
+    if (!videoSource) setVideoEnd(null)
+  }, [videoSource])
 
   useEffect(() => {
     if (!videoSource) return
@@ -323,13 +375,14 @@ function App() {
       .then((m) => {
         setHqAvailable(m.hq_available)
         setInterpAvailable(!!m.interpolation_available)
+        setVideoUpscaleAvailable(!!m.upscale_available)
       })
       .catch(() => setHqAvailable(false))
   }, [videoSource])
 
   useEffect(() => {
     setVideoLength(videoHq ? 81 : 49)
-    if (!videoHq) setVideoSegments(1)
+    setVideoSegments(1) // fast allows up to 5 segments, high quality up to 3
   }, [videoHq])
 
   async function smoothVideo(generationId: number) {
@@ -341,38 +394,82 @@ function App() {
     ])
     try {
       const res = await videoInterpolate(generationId, 2)
-      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, generationId: res.generation_id } : m)))
-      const stop = watchProgress(res.generation_id, (msg) => {
-        const patch = (fn: (m: ChatMessage) => ChatMessage) => setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? fn(m) : m)))
-        if (msg.type === 'status') patch((m) => ({ ...m, status: 'running' }))
-        else if (msg.type === 'queue') patch((m) => ({ ...m, ahead: msg.ahead }))
-        else if (msg.type === 'stage') patch((m) => ({ ...m, status: 'running', stage: msg.stage, startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt }))
-        else if (msg.type === 'progress')
-          patch((m) => ({
-            ...m,
-            status: 'running',
-            progress: { value: msg.value, max: msg.max },
-            stage: msg.stage ?? m.stage,
-            startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt,
-          }))
-        else if (msg.type === 'completed') {
-          patch((m) => ({ ...m, status: 'done', imageUrl: msg.image_path }))
-          stop()
-        } else if (msg.type === 'failed' || msg.type === 'error') {
-          patch((m) => ({ ...m, status: 'error', text: msg.type === 'failed' ? msg.error : msg.message }))
-          stop()
-        } else if (msg.type === 'cancelled') {
-          patch((m) => ({ ...m, status: 'cancelled' }))
-          stop()
-        }
-      })
+      followJob(aiMsgId, res.generation_id)
     } catch (e) {
       setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
     }
   }
 
+  async function upscaleVideo(generationId: number) {
+    const aiMsgId = newId()
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: 'user', text: '🔍 이 영상을 2배로 업스케일' },
+      { id: aiMsgId, role: 'ai', status: 'queued', note: '🔍 SeedVR2 2배 업스케일: 디테일을 살려 크게 만듭니다. 원본 영상은 그대로 둡니다 (몇 분 걸림).' },
+    ])
+    try {
+      const res = await videoUpscale(generationId, 2)
+      followJob(aiMsgId, res.generation_id)
+    } catch (e) {
+      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
+    }
+  }
+
+  /** Follows a queued job on an existing AI card until it finishes (follow-up jobs: smoothing, upscaling). */
+  function followJob(aiMsgId: string, generationId: number) {
+    setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, generationId } : m)))
+    const stop = watchProgress(generationId, (msg) => {
+      const patch = (fn: (m: ChatMessage) => ChatMessage) => setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? fn(m) : m)))
+      if (msg.type === 'status') patch((m) => ({ ...m, status: 'running' }))
+      else if (msg.type === 'queue') patch((m) => ({ ...m, ahead: msg.ahead }))
+      else if (msg.type === 'stage') patch((m) => ({ ...m, status: 'running', stage: msg.stage, startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt }))
+      else if (msg.type === 'progress')
+        patch((m) => ({
+          ...m,
+          status: 'running',
+          progress: { value: msg.value, max: msg.max },
+          stage: msg.stage ?? m.stage,
+          startedAt: msg.elapsed !== undefined ? Date.now() - msg.elapsed * 1000 : m.startedAt,
+        }))
+      else if (msg.type === 'completed') {
+        patch((m) => ({ ...m, status: 'done', imageUrl: msg.image_path }))
+        stop()
+      } else if (msg.type === 'failed' || msg.type === 'error') {
+        patch((m) => ({ ...m, status: 'error', text: msg.type === 'failed' ? msg.error : msg.message }))
+        stop()
+      } else if (msg.type === 'cancelled') {
+        patch((m) => ({ ...m, status: 'cancelled' }))
+        stop()
+      }
+    })
+  }
+
+  /** Enlarges an image (a result or an attached picture) as a new job; the original stays as it is. */
+  async function runUpscale(scale: number, source: { file: File } | { sourceGenerationId: number }, previewUrl?: string) {
+    const aiMsgId = newId()
+    setMessages((prev) => [
+      ...prev,
+      { id: newId(), role: 'user', text: `🔍 이 이미지를 ${scale}배로 업스케일`, sourceImageUrl: previewUrl },
+      { id: aiMsgId, role: 'ai', status: 'queued', note: `🔍 ${scale}배 업스케일: 원본은 그대로 두고 큰 이미지를 새로 만듭니다.` },
+    ])
+    try {
+      const res = await upscaleImage(scale, source)
+      followJob(aiMsgId, res.generation_id)
+    } catch (e) {
+      setMessages((prev) => prev.map((m) => (m.id === aiMsgId ? { ...m, status: 'error', text: (e as Error).message } : m)))
+    }
+  }
+
+  function upscaleSource(scale: number) {
+    if (!sourceImage) return
+    const source = sourceImage.kind === 'upload' ? { file: sourceImage.file } : { sourceGenerationId: sourceImage.generationId }
+    void runUpscale(scale, source, sourceImageUrl() ?? undefined)
+    clearSource()
+  }
+
   function startVideo(generationId: number, imageUrl: string) {
     clearSource()
+    setVideoEnd(null)
     setVideoSource({ generationId, imageUrl })
   }
 
@@ -413,6 +510,15 @@ function App() {
     setSelectedLoras((prev) => [...prev, { name, weight: 0.8 }])
   }
 
+  /** A LoRA picked in the Civitai panel: select it and put its first trigger word into the prompt. */
+  function applyCivitaiLora(name: string, triggerWords: string[]) {
+    void getLoras().then(setAvailableLoras).catch(() => {})
+    addLora(name)
+    const trigger = triggerWords[0]?.trim()
+    if (trigger) setPrompt((p) => (p.toLowerCase().includes(trigger.toLowerCase()) ? p : p.trim() ? `${p.trim().replace(/,$/, '')}, ${trigger}` : trigger))
+    setCivitaiOpen(false)
+  }
+
   function refreshCharacters() {
     listCharacters()
       .then((list) => {
@@ -429,9 +535,25 @@ function App() {
   useEffect(() => {
     // the smooth button on existing videos needs to know about the model before a video source is chosen
     getVideoModels()
-      .then((m) => setInterpAvailable(!!m.interpolation_available))
-      .catch(() => setInterpAvailable(false))
+      .then((m) => {
+        setInterpAvailable(!!m.interpolation_available)
+        setVideoUpscaleAvailable(!!m.upscale_available)
+      })
+      .catch(() => {
+        setInterpAvailable(false)
+        setVideoUpscaleAvailable(false)
+      })
   }, [])
+
+  useEffect(() => {
+    if (!comfyOnline) {
+      setUpscaleAvailable(false)
+      return
+    }
+    getUpscaleModels()
+      .then((m) => setUpscaleAvailable(m.models.length > 0))
+      .catch(() => setUpscaleAvailable(false))
+  }, [comfyOnline])
 
   async function saveAsCharacter(generationId: number) {
     const name = window.prompt('이 이미지의 캐릭터 이름을 입력하세요 (이름을 쓰면 이후 요청에 태그와 LoRA가 자동 적용됩니다)')
@@ -510,7 +632,9 @@ function App() {
       setCannyPreviewUrl(
         controlnetPreprocessor === 'openpose'
           ? await preprocessOpenpose(controlnetImage.file)
-          : await preprocessCanny(controlnetImage.file, cannyLow, cannyHigh),
+          : controlnetPreprocessor === 'depth'
+            ? await preprocessDepth(controlnetImage.file)
+            : await preprocessCanny(controlnetImage.file, cannyLow, cannyHigh),
       )
     } catch {
       setCannyPreviewUrl(null)
@@ -519,8 +643,22 @@ function App() {
     }
   }
 
-  async function handleGenerate() {
+  // Batch: every image is its own queued job, so they run one after another like any other request.
+  const batchAllowed = !videoSource && !qwenEnabled
+  const MAX_BATCH = 8
+
+  function handleGenerate() {
     if (!prompt.trim() || (!checkpoint && !qwenEnabled)) return
+    const count = batchAllowed ? Math.max(1, Math.min(MAX_BATCH, batchCount)) : 1
+    const baseSeed = seed ? Number(seed) : undefined
+    const group = count > 1 ? newId() : undefined
+    for (let i = 0; i < count; i++) {
+      // A fixed seed would repeat the same picture, so each image takes the next seed.
+      void generateOne(baseSeed === undefined ? undefined : baseSeed + i, i === 0, group)
+    }
+  }
+
+  async function generateOne(seedValue: number | undefined, first: boolean, group?: string) {
 
     let activeSource: SourceImage | null = sourceImage
     let promptText = prompt
@@ -591,10 +729,13 @@ function App() {
     const effLoras = [...selectedLoras, ...charLoraList.filter((l) => !selectedLoras.some((s) => s.name === l.name))]
     const activeMask = maskBlob
     const aiMsgId = newId()
-    setMessages((prev) => [...prev, userMsg, { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height) }])
-    setPrompt('')
-    clearSource()
-    setVideoSource(null)
+    const aiMsg: ChatMessage = { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height), group }
+    setMessages((prev) => [...prev, ...(first ? [userMsg] : []), aiMsg])
+    if (first) {
+      setPrompt('')
+      clearSource()
+      setVideoSource(null)
+    }
 
     const fullPrompt = promptPrefix.trim() ? `${promptPrefix.trim()} ${promptText}` : promptText
 
@@ -620,16 +761,18 @@ function App() {
           sourceGenerationId: videoPlan.sourceGenId,
           length: videoLength,
           steps: videoSteps,
-          quality: videoQuality,
-          segments: videoSegments,
+          quality: videoHq ? 'high' : 'fast',
+          segments: videoEnd ? 1 : videoSegments,
           interpolate: videoInterp,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
+          endGenerationId: videoEnd?.generationId,
+          endFile: videoEnd?.file,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
         const genSource = activeSource?.kind === 'generation' ? activeSource : null
         const res = await qwenEdit(
-          { prompt: fullPrompt, seed: seed ? Number(seed) : undefined, steps, cfg, loras: qwenSelectedLoras },
+          { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras },
           attachment ? { file: attachment.file } : { sourceGenerationId: genSource!.generationId },
         )
         generationId = res.generation_id
@@ -637,7 +780,7 @@ function App() {
         const res = await qwenGenerate({
           prompt: fullPrompt,
           negative_prompt: effNegative,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
           steps,
           cfg,
           width,
@@ -651,7 +794,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -680,7 +823,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -710,7 +853,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -741,7 +884,7 @@ function App() {
             prompt: fullPrompt,
             negative_prompt: effNegative,
             checkpoint,
-            seed: seed ? Number(seed) : undefined,
+            seed: seedValue,
             steps,
             cfg,
             sampler,
@@ -766,7 +909,7 @@ function App() {
           prompt_prefix: promptPrefix.trim(),
           negative_prompt: effNegative,
           checkpoint,
-          seed: seed ? Number(seed) : undefined,
+          seed: seedValue,
           steps,
           cfg,
           sampler,
@@ -778,6 +921,7 @@ function App() {
           hires_fix: hiresOn,
           hires_scale: hiresScale,
           hires_denoise: hiresDenoise,
+          transparent_background: transparentBg,
             ...face,
         })
         generationId = res.generation_id
@@ -844,6 +988,137 @@ function App() {
     }
   }
 
+  function usePastPrompt({ prompt: text }: ReusedPrompt) {
+    setPrompt(text)
+    setPromptHistoryOpen(false)
+  }
+
+  function usePastSettings({ record, prompt: text }: ReusedPrompt) {
+    setPrompt(text)
+    setNegativePrompt(record.negative_prompt ?? '')
+    if (checkpoints.includes(record.model)) setCheckpoint(record.model)
+    setSeed(String(record.seed))
+    setSteps(record.steps)
+    setCfg(record.cfg)
+    setSampler(record.sampler)
+    setWidth(record.width)
+    setHeight(record.height)
+    try {
+      const saved = JSON.parse(record.loras ?? '[]') as LoRAConfig[]
+      setSelectedLoras(saved.filter((l) => availableLoras.includes(l.name)))
+    } catch {
+      setSelectedLoras([])
+    }
+    setPromptHistoryOpen(false)
+  }
+
+  /** One tile of a batch bubble: progress while it is made, then the image with small actions. */
+  function renderBatchTile(x: ChatMessage) {
+    if (x.status === 'done' && x.imageUrl) {
+      const id = x.generationId
+      return (
+        <div className="space-y-1.5">
+          <a href={x.imageUrl} target="_blank" rel="noreferrer">
+            <img src={x.imageUrl} alt="generated" className="reveal bg-checker rounded-xl w-full shadow-lg shadow-black/40 ring-1 ring-white/5" />
+          </a>
+          {id && (
+            <div className="flex flex-wrap gap-1">
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="이 이미지로 계속 편집" onClick={() => continueEditing(id, x.imageUrl!)}>
+                🔁 편집
+              </button>
+              {upscaleAvailable && (
+                <button className="chip !text-[11px] !px-2 !py-0.5" title="2배 업스케일" onClick={() => void runUpscale(2, { sourceGenerationId: id }, x.imageUrl)}>
+                  🔍 2배
+                </button>
+              )}
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="영상으로 만들기" onClick={() => startVideo(id, x.imageUrl!)}>
+                🎬
+              </button>
+              {videoSource && hqAvailable && videoSource.generationId !== id && (
+                <button className="chip !text-[11px] !px-2 !py-0.5" title="영상의 끝 이미지로" onClick={() => setVideoEnd({ generationId: id, imageUrl: x.imageUrl! })}>
+                  🏁
+                </button>
+              )}
+              <button className="chip !text-[11px] !px-2 !py-0.5" title="캐릭터로 저장" onClick={() => saveAsCharacter(id)}>
+                👤
+              </button>
+            </div>
+          )}
+        </div>
+      )
+    }
+    if (x.status === 'queued' || x.status === 'running') {
+      const pct = genPercent(x)
+      const label =
+        x.stage === '취소하는 중...'
+          ? x.stage
+          : x.status === 'queued'
+          ? x.ahead && x.ahead > 0
+            ? `대기 ${x.ahead + 1}번째`
+            : '대기 중'
+          : x.stage ?? '준비 중'
+      return (
+        <div className="space-y-1.5">
+          <div
+            className="gen-canvas"
+            style={{ aspectRatio: String(x.aspect ?? 1), ['--noise' as string]: String(Math.max(0.15, 0.8 - pct / 140)) } as CSSProperties}
+          >
+            <span className="shine" />
+            <div className="absolute inset-0 grid place-items-center text-center px-2">
+              <div>
+                <p className="text-2xl font-semibold tabular-nums text-white/90 drop-shadow">{x.status === 'running' && pct > 0 ? `${pct}%` : '✦'}</p>
+                <p className="mt-1 text-[11px] text-white/75 breathe">{label}</p>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="progress-track flex-1">
+              <div className="progress-fill" style={{ width: `${x.status === 'running' ? Math.max(4, pct) : 2}%` }} />
+            </div>
+            <button className="text-[11px] text-red-400 hover:text-red-300 shrink-0" title="이 장만 취소" onClick={() => handleCancel(x.generationId)}>
+              ✕
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return (
+      <div className="rounded-xl border border-neutral-800 bg-neutral-900/50 grid place-items-center text-center p-3 text-xs" style={{ aspectRatio: String(x.aspect ?? 1) }}>
+        {x.status === 'cancelled' ? <span className="text-neutral-500">취소됨</span> : <span className="text-red-400 break-words">오류{x.text ? `: ${x.text}` : ''}</span>}
+      </div>
+    )
+  }
+
+  /** A batch: one bubble with a summary line and the images in a grid. */
+  function renderBatch(group: string, items: ChatMessage[]) {
+    const done = items.filter((x) => x.status === 'done').length
+    const active = items.filter((x) => x.status === 'queued' || x.status === 'running')
+    return (
+      <div key={group} className="flex justify-start anim-in">
+        <div className="max-w-xl w-full card rounded-2xl rounded-bl-md px-4 py-3 text-sm space-y-3">
+          {items[0].note && <p className="text-xs text-neutral-400 whitespace-pre-line">{items[0].note}</p>}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-neutral-400 tabular-nums">
+              배치 {items.length}장 · 완료 {done}/{items.length}
+            </p>
+            {active.length > 0 && (
+              <button className="text-xs text-red-400 hover:text-red-300" onClick={() => active.forEach((x) => void handleCancel(x.generationId))}>
+                ✕ 남은 {active.length}장 취소
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {items.map((x) => (
+              <div key={x.id} className="min-w-0">
+                {renderBatchTile(x)}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   async function handleCancel(generationId?: number) {
     if (!generationId) return
     setMessages((prev) => prev.map((m) => (m.generationId === generationId ? { ...m, stage: '취소하는 중...' } : m)))
@@ -887,7 +1162,10 @@ function App() {
           <select
             className="field"
             value={checkpoint}
-            onChange={(e) => setCheckpoint(e.target.value)}
+            onChange={(e) => {
+              setCheckpoint(e.target.value)
+              applyModelPreset(e.target.value)
+            }}
           >
             {checkpoints.length === 0 && <option value="">모델 없음</option>}
             {checkpoints.map((c) => (
@@ -933,6 +1211,9 @@ function App() {
                 </option>
               ))}
           </select>
+          <button className="chip w-full justify-center" onClick={() => setCivitaiOpen(true)} disabled={!comfyOnline}>
+            🔎 Civitai에서 LoRA 검색
+          </button>
           {selectedLoras.length > 0 && (
             <div className="space-y-1.5 pt-1">
               {selectedLoras.map((l) => (
@@ -1214,6 +1495,17 @@ function App() {
               </div>
             )}
           </div>
+          <div className="space-y-1 col-span-2">
+            <label className="flex items-center gap-2 text-xs text-neutral-400">
+              <input type="checkbox" checked={transparentBg} onChange={(e) => setTransparentBg(e.target.checked)} />
+              투명 배경 (캐릭터만 남기기 · 일반 생성에만)
+            </label>
+            {transparentBg && (
+              <p className="text-[11px] text-neutral-500 pl-6">
+                프롬프트에 simple background를 넣으면 더 깔끔하게 잘립니다. 유리·연기 같은 반투명은 비치지 않습니다.
+              </p>
+            )}
+          </div>
         </div>
         </section>
 
@@ -1384,7 +1676,7 @@ function App() {
                     value={controlnetModel}
                     onChange={(e) => {
                       setControlnetModel(e.target.value)
-                      setControlnetPreprocessor(/pose/i.test(e.target.value) ? 'openpose' : 'canny')
+                      setControlnetPreprocessor(/pose/i.test(e.target.value) ? 'openpose' : /depth/i.test(e.target.value) ? 'depth' : 'canny')
                       setCannyPreviewUrl(null)
                     }}
                   >
@@ -1402,14 +1694,26 @@ function App() {
                     className="field field-sm"
                     value={controlnetPreprocessor}
                     onChange={(e) => {
-                      setControlnetPreprocessor(e.target.value as 'none' | 'canny' | 'openpose')
+                      setControlnetPreprocessor(e.target.value as 'none' | 'canny' | 'openpose' | 'depth')
                       setCannyPreviewUrl(null)
                     }}
                   >
                     <option value="canny">canny (엣지 추출)</option>
                     <option value="openpose">openpose (포즈만 추출, 전신 이미지 권장)</option>
+                    <option value="depth">depth (깊이맵: 몸의 부피·앞뒤 거리까지 따라감)</option>
                     <option value="none">none (업로드 이미지 그대로)</option>
                   </select>
+
+                  {controlnetPreprocessor === 'depth' && (
+                    <button
+                      className="w-full text-xs bg-neutral-900 border border-neutral-700 rounded-md px-2 py-1 text-neutral-300 disabled:opacity-40"
+                      onClick={handleCannyPreview}
+                      disabled={!controlnetImage || cannyPreviewLoading}
+                      title="첫 사용 때 깊이 추정 모델(약 1.3GB)을 받느라 조금 오래 걸립니다"
+                    >
+                      {cannyPreviewLoading ? '깊이맵 만드는 중...' : '깊이맵 미리보기'}
+                    </button>
+                  )}
 
                   {controlnetPreprocessor === 'openpose' && (
                     <button
@@ -1684,12 +1988,16 @@ function App() {
                 </span>
               </div>
             )}
-            <button className="ml-auto chip" onClick={() => setGalleryMode(true)}>
+            <div className="ml-auto flex items-center gap-2 flex-wrap">
+            <GpuUnloadButton online={comfyOnline} onDone={() => void getGpuStatus().then(setGpu).catch(() => setGpu(null))} />
+            <QueueButton online={comfyOnline} />
+            <button className="chip" onClick={() => setGalleryMode(true)}>
               🖼 갤러리
             </button>
             <button className="chip" onClick={() => setDashboardMode(true)}>
               API 요청 대시보드
             </button>
+            </div>
           </div>
         </header>
 
@@ -1728,8 +2036,11 @@ function App() {
             </div>
             )
           })()}
-          {messages.map((m) =>
-            m.role === 'user' ? (
+          {messages.map((m, idx) =>
+            m.role === 'ai' && m.group ? (
+              // the whole batch is drawn at its first card; the other cards of the batch draw nothing
+              messages.findIndex((x) => x.group === m.group) === idx ? renderBatch(m.group, messages.filter((x) => x.group === m.group)) : null
+            ) : m.role === 'user' ? (
               <div key={m.id} className="flex justify-end anim-in">
                 <div className="max-w-xl rounded-2xl rounded-br-md px-4 py-2.5 text-sm space-y-2 text-white shadow-lg shadow-violet-900/30" style={{ backgroundImage: 'linear-gradient(135deg, #6d28d9, #a21caf)' }}>
                   {m.sourceImageUrl && (
@@ -1792,16 +2103,23 @@ function App() {
                   {m.status === 'done' && m.imageUrl && isVideoUrl(m.imageUrl) && (
                     <>
                       <video src={m.imageUrl} controls loop muted autoPlay playsInline className="reveal rounded-xl max-w-full max-h-[70vh] shadow-2xl shadow-black/40 ring-1 ring-white/5" />
-                      {m.generationId && interpAvailable && (
-                        <button className="chip" onClick={() => smoothVideo(m.generationId!)}>
-                          🎞 부드럽게 (프레임 2배, 약 10초)
-                        </button>
-                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {m.generationId && interpAvailable && (
+                          <button className="chip" onClick={() => smoothVideo(m.generationId!)}>
+                            🎞 부드럽게 (프레임 2배, 약 10초)
+                          </button>
+                        )}
+                        {m.generationId && videoUpscaleAvailable && (
+                          <button className="chip" onClick={() => upscaleVideo(m.generationId!)}>
+                            🔍 2배 업스케일 (SeedVR2, 몇 분)
+                          </button>
+                        )}
+                      </div>
                     </>
                   )}
                   {m.status === 'done' && m.imageUrl && !isVideoUrl(m.imageUrl) && (
                     <>
-                      <a href={m.imageUrl} target="_blank" rel="noreferrer"><img src={m.imageUrl} alt="generated" className="reveal rounded-xl max-w-full shadow-2xl shadow-black/40 ring-1 ring-white/5" /></a>
+                      <a href={m.imageUrl} target="_blank" rel="noreferrer"><img src={m.imageUrl} alt="generated" className="reveal bg-checker rounded-xl max-w-full shadow-2xl shadow-black/40 ring-1 ring-white/5" /></a>
                       <div className="flex flex-wrap gap-2">
                         <button
                           className="chip"
@@ -1815,12 +2133,27 @@ function App() {
                         >
                           🎬 영상으로 만들기
                         </button>
+                        {videoSource && hqAvailable && m.generationId && videoSource.generationId !== m.generationId && (
+                          <button className="chip" onClick={() => setVideoEnd({ generationId: m.generationId!, imageUrl: m.imageUrl! })}>
+                            🏁 영상의 끝 이미지로
+                          </button>
+                        )}
                         <button
                           className="chip"
                           onClick={() => m.generationId && saveAsCharacter(m.generationId)}
                         >
                           👤 캐릭터로 저장
                         </button>
+                        {upscaleAvailable && m.generationId && (
+                          <>
+                            <button className="chip" onClick={() => void runUpscale(2, { sourceGenerationId: m.generationId! }, m.imageUrl)}>
+                              🔍 2배 업스케일
+                            </button>
+                            <button className="chip" onClick={() => void runUpscale(4, { sourceGenerationId: m.generationId! }, m.imageUrl)}>
+                              4배
+                            </button>
+                          </>
+                        )}
                       </div>
                     </>
                   )}
@@ -1837,15 +2170,40 @@ function App() {
             <div className="flex items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
               <img src={videoSource.imageUrl} alt="video source" className="w-10 h-10 object-cover rounded" />
               <span className="text-xs text-neutral-400">🎬 이 이미지를 영상으로 (원하는 움직임을 입력)</span>
+              {videoEnd ? (
+                <span className="flex items-center gap-1 text-xs text-neutral-400" title="이 장면에서 끝나도록 만듭니다 (고화질 14B)">
+                  🏁 <img src={videoEnd.imageUrl} alt="video end" className="w-10 h-10 object-cover rounded" />
+                  <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoEnd(null)}>✕</button>
+                </span>
+              ) : (
+                hqAvailable && (
+                  <label
+                    className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
+                    title="끝 이미지를 정하면 그 장면에서 끝나도록 이어 만듭니다 (고화질 14B, 약 15분). 기록의 🏁 버튼으로도 고를 수 있어요"
+                  >
+                    🏁 끝 이미지
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f) setVideoEnd({ file: f, imageUrl: URL.createObjectURL(f) })
+                        e.target.value = ''
+                      }}
+                    />
+                  </label>
+                )
+              )}
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
-                value={videoQuality}
-                onChange={(e) => setVideoQuality(e.target.value as 'auto' | 'fast' | 'high')}
-                title="고화질: Wan 2.2 14B(GGUF) + 4스텝 가속. 빠름: 5B"
+                value={videoEnd ? 'high' : videoQuality}
+                disabled={videoEnd !== null}
+                onChange={(e) => setVideoQuality(e.target.value as 'fast' | 'high')}
+                title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 15분이 걸리고 서버 메모리를 많이 씁니다"
               >
-                <option value="auto">품질 자동</option>
-                <option value="fast">빠름 (5B)</option>
-                <option value="high" disabled={!hqAvailable}>고화질 (14B)</option>
+                <option value="fast">빠름 (5B, 약 2~3분)</option>
+                <option value="high" disabled={!hqAvailable}>고화질 (14B, 약 15분)</option>
               </select>
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
@@ -1876,17 +2234,22 @@ function App() {
                   <option value={2}>부드럽게 2배</option>
                 </select>
               )}
-              {videoHq && (
-                <select
-                  className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
-                  value={videoSegments}
-                  onChange={(e) => setVideoSegments(Number(e.target.value))}
-                  title="이어 붙이기: 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 약 9분, 인물이 조금씩 변할 수 있습니다"
-                >
-                  <option value={1}>1구간</option>
-                  <option value={2}>2구간 (약 10초)</option>
-                  <option value={3}>3구간 (약 15초)</option>
-                </select>
+              {!videoEnd && (
+              <select
+                className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
+                value={videoSegments}
+                onChange={(e) => setVideoSegments(Number(e.target.value))}
+                title={`이어 붙이기: 앞 구간의 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 ${videoHq ? '약 9~15분' : '약 2~3분'}, 인물이 조금씩 변할 수 있습니다`}
+              >
+                {Array.from({ length: videoHq ? 3 : 5 }, (_, i) => i + 1).map((n) => {
+                  const seconds = Math.round(((videoLength - 1) / (videoHq ? 16 : 24)) * n)
+                  return (
+                    <option key={n} value={n}>
+                      {n === 1 ? '1구간' : `${n}구간 (약 ${seconds}초)`}
+                    </option>
+                  )
+                })}
+              </select>
               )}
               {!videoHq && (
                 <label className="text-xs text-neutral-500">
@@ -1918,6 +2281,16 @@ function App() {
               >
                 🖌 마스크로 편집
               </button>
+              {upscaleAvailable && !maskBlob && (
+                <>
+                  <button className="text-xs text-violet-400 hover:text-violet-300" onClick={() => upscaleSource(2)} title="프롬프트 없이 이 이미지만 키웁니다">
+                    🔍 2배 업스케일
+                  </button>
+                  <button className="text-xs text-violet-400 hover:text-violet-300" onClick={() => upscaleSource(4)}>
+                    4배
+                  </button>
+                </>
+              )}
               {maskBlob && (
                 <button className="text-xs text-neutral-500 hover:text-neutral-300" onClick={() => setMaskBlob(null)}>
                   마스크 해제
@@ -1948,6 +2321,14 @@ function App() {
             >
               📎
             </button>
+            <button
+              className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"
+              onClick={() => setPromptHistoryOpen(true)}
+              title="이전 프롬프트 불러오기"
+              aria-label="프롬프트 기록"
+            >
+              🕘
+            </button>
             <TagSuggestField
               dropUp
               className="w-full bg-transparent border-0 px-2 py-2 text-sm focus:!shadow-none placeholder:text-neutral-500"
@@ -1956,17 +2337,54 @@ function App() {
               onChange={setPrompt}
               onEnter={handleGenerate}
             />
+            {batchAllowed && (
+              <div className="shrink-0 flex items-center rounded-xl border border-neutral-700 text-xs" title="한 번에 만들 장수 (한 장씩 차례로 만들어집니다)">
+                <button
+                  className="w-7 h-9 text-neutral-400 hover:text-neutral-100 disabled:opacity-30"
+                  onClick={() => setBatchCount((n) => Math.max(1, n - 1))}
+                  disabled={batchCount <= 1}
+                  aria-label="장수 줄이기"
+                >
+                  −
+                </button>
+                <span className="w-9 text-center tabular-nums" aria-live="polite">{batchCount}장</span>
+                <button
+                  className="w-7 h-9 text-neutral-400 hover:text-neutral-100 disabled:opacity-30"
+                  onClick={() => setBatchCount((n) => Math.min(MAX_BATCH, n + 1))}
+                  disabled={batchCount >= MAX_BATCH}
+                  aria-label="장수 늘리기"
+                >
+                  +
+                </button>
+              </div>
+            )}
             <button
               className="btn-primary shrink-0 rounded-xl px-5 py-2.5 text-sm"
               onClick={handleGenerate}
               disabled={!prompt.trim() || !checkpoint}
             >
-              생성
+              {batchAllowed && batchCount > 1 ? `생성 ×${batchCount}` : '생성'}
             </button>
           </div></div>
           </div>
         </div>
       </main>
+      {civitaiOpen && (
+        <CivitaiPanel
+          onClose={() => setCivitaiOpen(false)}
+          onInstalled={() => getLoras().then(setAvailableLoras).catch(() => {})}
+          onApply={applyCivitaiLora}
+        />
+      )}
+      {promptHistoryOpen && (
+        <PromptHistory
+          prefixes={[promptPrefix, DEFAULT_PROMPT_PREFIX, `${DEFAULT_PROMPT_PREFIX} safe,`]}
+          checkpoints={checkpoints}
+          onClose={() => setPromptHistoryOpen(false)}
+          onUsePrompt={usePastPrompt}
+          onUseSettings={usePastSettings}
+        />
+      )}
     </div>
   )
 }
