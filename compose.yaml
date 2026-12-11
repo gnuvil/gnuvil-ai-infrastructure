@@ -3,6 +3,7 @@ name: gnuvil-ai
 include:
   - ./services/gpu-smoke/compose.yaml
   - ./services/portal/compose.yaml
+  - ./services/live2d/compose.yaml
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/comfyui/compose.yaml
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/llamacpp/compose.yaml
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/studio/compose.yaml

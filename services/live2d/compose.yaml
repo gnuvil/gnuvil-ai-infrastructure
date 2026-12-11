@@ -1,0 +1,27 @@
+---
+services:
+  live2d:
+    platform: linux/amd64
+    image: gnuvil-ai/live2d:0e39ff8
+    build:
+      context: .
+      args:
+        LIVE2D_COMMIT: 0e39ff8dfb6cbd2b573742d3edd8df8ecb5da83f
+    profiles: [live2d]
+    pull_policy: never
+    restart: "no"
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    ports: ["127.0.0.1:8196:8080"]
+    tmpfs: ["/tmp:size=16m,noexec,nosuid,nodev"]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
