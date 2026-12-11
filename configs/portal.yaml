@@ -38,3 +38,11 @@ services:
     icon: box
     url: https://bitda.gnuvil.org
     gpu_service: bitda
+  live2d:
+    name: Live2D Studio
+    description: 캐릭터 시트로 만든 Live2D 모델을 브라우저에서 움직여 봅니다 · GPU를 쓰지 않습니다
+    category: 캐릭터
+    icon: user
+    url: https://live2d.gnuvil.org
+    cpu_service:
+      service: live2d

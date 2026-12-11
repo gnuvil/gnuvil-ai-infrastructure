@@ -51,3 +51,7 @@ Qwen4 Lazy Loading, 동적 Expert Cache 및 128K 프리셋은 후보 설정이�
 ## llama.cpp upstream 라우터 (2026-12-09)
 
 `gnuvil-ai/llamacpp:b13098-cu129-upstream1`은 사전 릴리스 `b13098`의 전체 커밋 `7b9a6d7ec0d29416186e768d3e8c3800f7f06821`을 사용한다. 같은 릴리스의 UI 아카이브를 GitHub 자산 메타데이터의 SHA-256으로 검증했다. CUDA 12.9.1 이미지 다이제스트, `sm_70`, AVX/F16C 활성화와 AVX2·AVX-512·FMA·BMI2 비활성화를 유지한다. 라우터 C++ 패치를 제거해 모델 대기·축출·언로드·종료는 upstream 동작을 따른다. Compose의 `--models-max 1`, 읽기 전용 모델 마운트, 서비스 프록시의 모델 다운로드·삭제 차단, 포털의 drain 절차를 유지한다. 새 이미지의 VM 빌드, 모델 전환과 추론 시 VRAM 사용량은 운영 검증이 필요하다. [upstream 릴리스](https://github.com/ggml-org/llama.cpp/releases/tag/b13098)
+
+## Live2D Studio 기준선 (2026-12-11)
+
+빌드 단계 이미지 `node:24-bookworm-slim`의 manifest 다이제스트 `115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8`(linux/amd64 설정의 `NODE_VERSION=24.24.0`)를 Docker Hub 레지스트리 API로 확인해 고정했다. 실행 이미지는 portal-proxy와 같은 nginx stable-alpine `8eb04fe3…`이다. 앱 소스는 포크 커밋 `0e39ff8dfb6cbd2b573742d3edd8df8ecb5da83f`이고 npm 의존성은 그 커밋의 `package-lock.json`으로 고정된다. 같은 커밋을 Windows의 Node 24.22.3에서 `npm run build`로 빌드하고 결과물을 정적 서버로 띄워 동작을 확인했다. 대상 VM에서의 이미지 빌드·실행과 Ivy Bridge에서 빌드 도구(esbuild, Rollup, Lightning CSS 네이티브 바이너리)가 도는지는 운영자 검증이 필요하다. 런타임은 정적 파일만 제공하므로 CPU 확장 의존성이 없다.
