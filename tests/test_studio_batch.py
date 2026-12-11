@@ -65,5 +65,28 @@ class BatchMergeTests(unittest.TestCase):
         self.assertIsNone(qs.batch_key(processed))
 
 
+@unittest.skipIf(qs is None, "requires Studio's dependencies")
+class ModelSwitchTests(unittest.TestCase):
+    def tearDown(self):
+        qs._loaded_models.clear()
+
+    def test_switching_checkpoint_is_detected(self):
+        noob = copy.deepcopy(TXT2IMG)
+        illu = copy.deepcopy(TXT2IMG)
+        illu["4"]["inputs"]["ckpt_name"] = "Illustrious-XL-v2.0.safetensors"
+        self.assertEqual(qs.workflow_models(noob), {"NoobAI-XL-Vpred-v1.0.safetensors"})
+        self.assertFalse(qs.switches_model(noob))  # nothing known loaded yet
+        qs._loaded_models.update(qs.workflow_models(illu))
+        self.assertTrue(qs.switches_model(noob))
+        self.assertFalse(qs.switches_model(illu))
+
+    def test_video_models_and_model_free_graphs(self):
+        qs._loaded_models.add("NoobAI-XL-Vpred-v1.0.safetensors")
+        video = {"4": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "wan2.2_ti2v_5B-Q8_0.gguf"}}}
+        self.assertTrue(qs.switches_model(video))
+        upscale_only = {"2": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x.pth"}}}
+        self.assertFalse(qs.switches_model(upscale_only))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,20 @@ BATCHABLE_CLASSES = {
 }
 MAX_BATCH = max(1, int(os.environ.get("STUDIO_MAX_BATCH", "4")))
 BATCH_GATHER_SECONDS = 0.5
+
+# ComfyUI keeps the last checkpoint in RAM, and on this 15 GB VM it reads a whole SDXL checkpoint (~7 GB) into
+# RAM before using it. Switching NoobAI <-> Illustrious with the old one still cached went past 13 GB, the VM
+# swapped and ComfyUI stopped answering (2026-12-10 and 2026-12-11, leases 58 and 70). So when a job needs
+# different model files from the last job, ComfyUI is told to drop everything first, and the job waits until
+# that RAM is back before the new model is read.
+MODEL_LOADER_INPUTS = {
+    "CheckpointLoaderSimple": "ckpt_name",
+    "UNETLoader": "unet_name",
+    "UnetLoaderGGUF": "unet_name",
+}
+SWITCH_MIN_FREE_RAM = float(os.environ.get("STUDIO_SWITCH_MIN_FREE_RAM_GB", "9")) * 1024**3
+SWITCH_RAM_WAIT_SECONDS = 30.0
+_loaded_models: set[str] = set()  # model files the last job loaded, as far as Studio knows
 PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate", "ImageUpscaleWithModel")
 # what the user sees while a ComfyUI node runs; unknown nodes keep the previous label
 STAGE_LABELS = {
@@ -285,6 +299,41 @@ def take_batch_siblings(job: "GenerationJob", pending) -> "list[GenerationJob]":
     return siblings
 
 
+def workflow_models(workflow: dict) -> "set[str]":
+    """The checkpoint/diffusion-model files a workflow loads."""
+    models = set()
+    for node in workflow.values():
+        name_input = MODEL_LOADER_INPUTS.get(node.get("class_type"))
+        if name_input and isinstance(node.get("inputs", {}).get(name_input), str):
+            models.add(node["inputs"][name_input])
+    return models
+
+
+def switches_model(workflow: dict) -> bool:
+    """True when the workflow needs a model file the last job did not load (e.g. NoobAI -> Illustrious)."""
+    models = workflow_models(workflow)
+    return bool(models) and bool(_loaded_models) and not models <= _loaded_models
+
+
+async def _free_comfyui_memory(wait_for_ram: bool) -> None:
+    """Unloads ComfyUI's models and clears its cache. ComfyUI does this on its own worker thread a moment
+    later, so with wait_for_ram the call returns only once the VM has room for the next checkpoint."""
+    await comfyui_client.free_memory()
+    _loaded_models.clear()
+    if not wait_for_ram:
+        return
+    waited = 0.0
+    while waited < SWITCH_RAM_WAIT_SECONDS:
+        await asyncio.sleep(1.0)
+        waited += 1.0
+        stats = await comfyui_client.get_system_stats() or {}
+        ram_free = (stats.get("system") or {}).get("ram_free")
+        if isinstance(ram_free, (int, float)) and ram_free >= SWITCH_MIN_FREE_RAM:
+            return
+    logger.warning("model switch: RAM still below %.1f GB after %ss; loading anyway",
+                   SWITCH_MIN_FREE_RAM / 1024**3, SWITCH_RAM_WAIT_SECONDS)
+
+
 async def _run_job_with_progress(job: GenerationJob) -> "tuple[object, int, int]":
     client_id = comfyui_client.new_client_id()
     prompt_id: str | None = None
@@ -501,8 +550,15 @@ async def _worker_loop():
             if not await comfyui_client.is_available():
                 raise ComfyUIUnavailableError(COMFYUI_OFF_MESSAGE)
             async with gpu_lock:
-                if job.free_before:
-                    await comfyui_client.free_memory()
+                if switches_model(job.workflow):
+                    logger.info("generation %s switches model %s -> %s: freeing ComfyUI memory first",
+                                job.generation_id, sorted(_loaded_models), sorted(workflow_models(job.workflow)))
+                    for member in job.batch_jobs or [job]:
+                        await publish_stage(member.generation_id, "이전 모델 내리는 중")
+                    await _free_comfyui_memory(wait_for_ram=True)
+                elif job.free_before:
+                    await _free_comfyui_memory(wait_for_ram=False)
+                _loaded_models.update(workflow_models(job.workflow))
                 image_path, width, height = await _run_job_with_progress(job)
                 if job.post_process is not None:
                     image_path = await job.post_process(image_path)
