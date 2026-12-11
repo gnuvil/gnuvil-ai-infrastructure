@@ -1,0 +1,60 @@
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import badge, empty %}
+<section class="card card-body" aria-labelledby="account-title">
+  <div class="card-header"><div><h2 id="account-title" class="card-title">{{ icon('user') }}Authentik 계정</h2><p class="card-desc">계정 정보는 Authentik에서 관리합니다.</p></div></div>
+  <dl class="dl">
+    <div><dt>표시 이름</dt><dd>{{ viewer_name(request) or '전달된 이름 없음' }}</dd></div>
+    <div><dt>역할</dt><dd>{{ '운영진 (gnuvil-admins)' if role == 'admin' else '회원 (gnuvil-members)' }}</dd></div>
+    <div><dt>사용자 UID</dt><dd class="break muted small">{{ viewer_uid }}</dd></div>
+  </dl>
+  <label class="field">프로필 사진
+    <select id="avatar-preference" aria-describedby="avatar-preference-help">
+      <option value="gravatar">Gravatar (기본값)</option>
+      <option value="initials">이니셜</option>
+    </select>
+  </label>
+  <p id="avatar-preference-help" class="small muted">Gravatar는 이메일 해시로 사진을 조회합니다. 사진을 불러오지 못하면 이니셜이 표시됩니다. 선택은 이 브라우저에 저장됩니다.</p>
+</section>
+<section class="card card-body" aria-labelledby="discord-title">
+  <div class="card-header"><div><h2 id="discord-title" class="card-title">{{ icon('link') }}Discord 계정</h2><p class="card-desc">연결하면 내 차례와 만료를 Discord로 알려 드립니다.</p></div>{% if discord.link %}{{ badge('연결됨', 'success', 'check') }}{% endif %}</div>
+  {% if discord.link %}
+    <div class="row-between"><p>연결됨: <strong>{{ discord.link.username }}</strong> <span class="muted small">(ID {{ discord.link.discord_id }})</span></p>
+      <form action="/platform/discord/unlink" method="post"><button class="btn btn-secondary" type="submit" data-confirm="Discord 연결을 해제할까요? 알림을 더 받지 않습니다.">{{ icon('unlink') }}연결 해제</button></form></div>
+  {% elif discord.configured %}
+    <div class="row"><button class="btn btn-primary" type="button" id="discord-connect">{{ icon('link') }}Discord 계정 연결</button></div><p id="discord-connect-status" class="small muted" role="status"></p>
+  {% else %}<p class="muted">Discord 계정 연결은 아직 설정되지 않았습니다.</p>{% endif %}
+</section>
+<section class="card card-body" aria-labelledby="notify-title">
+  <div class="card-header"><div><h2 id="notify-title" class="card-title">{{ icon('bell') }}알림 설정</h2><p class="card-desc">Discord Bot이 활성화되면 선택한 알림을 받습니다.</p></div></div>
+  <form action="/platform/notification-settings" method="post" class="platform-form">
+    <label class="setting">{{ icon('clock') }}<span class="setting-text"><strong>GPU 사용권·만료</strong><small>대기 등록, 내 차례 시작, 만료 임박과 종료</small></span><input type="checkbox" class="switch" role="switch" name="lease_events" value="yes" {{ 'checked' if notification_preferences.lease_events else '' }}></label>
+    <label class="setting">{{ icon('package') }}<span class="setting-text"><strong>서비스 등록·변경·삭제 검토 결과</strong><small>내가 보낸 요청의 승인·거부</small></span><input type="checkbox" class="switch" role="switch" name="service_events" value="yes" {{ 'checked' if notification_preferences.service_events else '' }}></label>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">설정 저장</button></div>
+  </form>
+  {% set delivery_labels = {'failed':'발송 실패','cancelled':'취소됨','sent':'전송됨','retrying':'재시도 대기','pending':'발송 대기'} %}
+  {% if discord.test_notification %}<p class="small muted">최근 테스트 알림 · {{ delivery_labels[discord.test_notification.status] }} · <time data-local-time datetime="{{ discord.test_notification.requested_at }}">{{ discord.test_notification.requested_at }}</time></p>{% endif %}
+  {% if discord.link %}<form action="/platform/notification-test" method="post" class="form-actions"><input type="hidden" name="request" value="1"><button class="btn btn-secondary" type="submit">{{ icon('send') }}테스트 알림 요청</button></form>{% endif %}
+</section>
+<section class="card card-body" aria-labelledby="theme-title">
+  <div class="card-header"><div><h2 id="theme-title" class="card-title">{{ icon('monitor') }}화면 테마</h2><p class="card-desc">이 브라우저에만 저장합니다.</p></div></div>
+  <div class="segmented" role="radiogroup" aria-labelledby="theme-title">
+    <button type="button" role="radio" data-theme-choice="system">{{ icon('monitor', 'icon-sm') }}시스템 설정</button>
+    <button type="button" role="radio" data-theme-choice="light">{{ icon('sun', 'icon-sm') }}라이트</button>
+    <button type="button" role="radio" data-theme-choice="dark">{{ icon('moon', 'icon-sm') }}다크</button>
+  </div>
+</section>
+<section class="card card-body" aria-labelledby="deliveries-title">
+  <div class="card-header"><h2 id="deliveries-title" class="card-title">{{ icon('history') }}최근 Discord 알림</h2></div>
+  {% if discord.notifications %}
+  <div class="table-wrap"><table class="table table-stack">
+    <thead><tr><th scope="col">알림</th><th scope="col">상태</th><th scope="col">요청 시각</th></tr></thead>
+    <tbody>
+    {% for item in discord.notifications %}
+      <tr><td data-label="알림"><strong>{{ item.title }}</strong> <small class="muted">번호 {{ item.object_id }}</small></td>
+        <td data-label="상태">{{ delivery_labels[item.status] }}</td>
+        <td data-label="요청 시각"><time data-local-time datetime="{{ item.requested_at }}">{{ item.requested_at }}</time></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}{{ empty('bell', '표시할 알림이 없습니다.', '표시할 작업·사용권·서비스 알림이 없습니다.') }}{% endif %}
+</section>

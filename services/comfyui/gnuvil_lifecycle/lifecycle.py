@@ -76,7 +76,7 @@ class QueueLifecycle:
         except (KeyError, IndexError, TypeError):
             return None
 
-    def state(self, *, action="state", minimum_idle=0):
+    def state(self, *, action="state", minimum_idle=0, hold=False):
         with self.queue.mutex:
             busy = self.queue.get_tasks_remaining() > 0
             now = time.monotonic()
@@ -87,7 +87,7 @@ class QueueLifecycle:
             idle_seconds = 0 if busy else int(now - self.idle_since)
             if action == "resume":
                 self.drained = False
-            elif action == "drain" and not busy and idle_seconds >= minimum_idle:
+            elif action == "drain" and (hold or (not busy and idle_seconds >= minimum_idle)):
                 self.drained = True
             result = {"ready": True, "busy": busy, "drained": self.drained, "idle_seconds": idle_seconds}
             activity = self.activity()
@@ -153,12 +153,14 @@ def install(server, socket_path=SOCKET_PATH):
             payload = await request.json()
         except ValueError as error:
             raise web.HTTPBadRequest() from error
-        if not isinstance(payload, dict) or payload.keys() - {"min_idle_seconds"}:
+        if not isinstance(payload, dict) or payload.keys() - {"min_idle_seconds", "hold"}:
             raise web.HTTPBadRequest()
         minimum_idle = payload.get("min_idle_seconds", 0)
-        if type(minimum_idle) is not int or minimum_idle < 0:
+        hold = payload.get("hold", False)
+        if (type(minimum_idle) is not int or minimum_idle < 0 or type(hold) is not bool
+                or (hold and "min_idle_seconds" in payload)):
             raise web.HTTPBadRequest()
-        return web.json_response(lifecycle.state(action="drain", minimum_idle=minimum_idle))
+        return web.json_response(lifecycle.state(action="drain", minimum_idle=minimum_idle, hold=hold))
 
     async def resume(_request):
         return web.json_response(lifecycle.state(action="resume"))

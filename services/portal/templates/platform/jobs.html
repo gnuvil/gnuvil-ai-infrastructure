@@ -1,0 +1,62 @@
+{% from 'gpu_queue_labels.html' import lease_status, lease_tone, work_status, reason_text %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import badge, empty %}
+<section class="card card-body" aria-labelledby="jobs-title">
+  <div class="card-header"><div><h2 id="jobs-title" class="card-title">{{ icon('history') }}GPU 작업 이력</h2><p class="card-desc">시각은 이 브라우저 시간대로 표시합니다. 요청일 검색은 UTC 기준입니다.</p></div></div>
+  <form action="/platform/jobs" method="get" class="platform-form">
+    <div class="form-grid">
+      <label class="field"><span class="label">서비스</span><span class="input-icon">{{ icon('search') }}<input class="input" name="gpu_service" value="{{ gpu_filters.gpu_service }}" maxlength="64" placeholder="서비스 이름 또는 ID"></span></label>
+      <label class="field"><span class="label">사용권 상태</span><select class="select" name="gpu_status">
+        {% for key in ['', 'queued', 'starting', 'ready', 'draining', 'stopping', 'completed', 'failed', 'cancelled', 'blocked', 'recovery_required'] %}
+        <option value="{{ key }}" {{ 'selected' if gpu_filters.gpu_status == key else '' }}>{{ lease_status(key) if key else '전체' }}</option>
+        {% endfor %}
+      </select></label>
+      <label class="field"><span class="label">요청 시작일</span><input class="input" name="gpu_from" type="date" value="{{ gpu_filters.gpu_from }}"></label>
+      <label class="field"><span class="label">요청 종료일</span><input class="input" name="gpu_to" type="date" value="{{ gpu_filters.gpu_to }}"></label>
+    </div>
+    <div class="form-actions"><button type="submit" class="btn btn-secondary">{{ icon('filter') }}GPU 이력 검색</button></div>
+  </form>
+</section>
+
+<section class="card card-body" aria-label="검색 결과">
+  {% if not gpu_history['items'] %}
+    {{ empty('history', '표시할 GPU 작업이 없습니다.', '검색 조건을 바꾸거나 GPU 사용권을 신청해 보세요.') }}
+  {% else %}
+  <div class="table-wrap"><table class="table table-stack">
+    <thead><tr><th scope="col">작업</th><th scope="col">상태</th><th scope="col">요청·시작·종료</th><th scope="col">사용 시간</th><th scope="col">기록</th></tr></thead>
+    <tbody>
+    {% for run in gpu_history['items'] %}
+      <tr class="job-entry" data-job-created="{{ run.created_at }}" data-job-started="{{ run.started_at or '' }}" data-job-ended="{{ run.ended_at or '' }}">
+        <td data-label="작업"><strong>{{ run.service_name }}</strong> <span class="muted small">#{{ run.id }}</span>{% if role == 'admin' %}<div class="muted small break">{{ run.owner_uid }}</div>{% endif %}</td>
+        <td data-label="상태">{{ badge(lease_status(run.status), lease_tone(run.status)) }}
+          {% if run.work_status and run.status != 'recovery_required' %}<div class="small muted">실제 작업 · {{ work_status(run.work_status) }}{% if run.exit_code is not none %} · 종료 코드 {{ run.exit_code }}{% endif %}</div>{% elif run.exit_code is not none %}<div class="small muted">종료 코드 {{ run.exit_code }}</div>{% endif %}
+          {% if run.reason %}<div class="small muted">{{ reason_text(run.reason) }}</div>{% endif %}</td>
+        <td data-label="요청·시작·종료" class="small"><div>요청 <time datetime="{{ run.created_at }}" data-local-time>{{ run.created_at }}</time></div>{% if run.started_at %}<div>시작 <time datetime="{{ run.started_at }}" data-local-time>{{ run.started_at }}</time></div>{% endif %}{% if run.ended_at %}<div>종료 <time datetime="{{ run.ended_at }}" data-local-time>{{ run.ended_at }}</time></div>{% endif %}</td>
+        <td data-label="사용 시간" class="small job-duration tabular"></td>
+        <td data-label="기록"><div class="item-body">
+          {% if run.has_workload and gpu_history.logs_available %}<form action="/platform/gpu-logs?{{ jobs_query }}" method="post"><input type="hidden" name="lease_id" value="{{ run.id }}"><input type="hidden" name="section" value="jobs"><button class="btn btn-secondary btn-sm" type="submit">{{ icon('terminal', 'icon-sm') }}로그 보기</button></form>{% endif %}
+          {% if run.idle_recovered_at %}<small class="muted">컨테이너 부재와 GPU 유휴 확인 후 복구 <time data-local-time datetime="{{ run.idle_recovered_at }}">{{ run.idle_recovered_at }}</time></small>{% endif %}
+          {% if run.cleaned_at %}<small class="muted">컨테이너 정리 완료 <time data-local-time datetime="{{ run.cleaned_at }}">{{ run.cleaned_at }}</time></small>
+          {% elif run.cleanup_requested_at %}<small>정리 결과 확인 필요</small>{% endif %}
+          {% if role == 'admin' and run.cleanup_allowed and gpu_history.logs_available %}
+          <details class="disclosure" data-key="cleanup-{{ run.id }}"><summary>종료된 컨테이너 정리</summary>
+            <div class="disclosure-body stack-sm"><p class="small">컨테이너 로그는 삭제됩니다. 작업 이력과 영구 데이터는 보존됩니다.</p>
+            <form action="/platform/gpu-cleanup?{{ jobs_query }}" method="post" class="stack-sm">
+              <input type="hidden" name="lease_id" value="{{ run.id }}">
+              <label class="check"><input type="checkbox" class="checkbox" name="confirm" value="yes" required> 컨테이너 정리를 확인했습니다.</label>
+              <div><button type="submit" class="btn btn-danger btn-sm">정리 요청</button></div>
+            </form></div>
+          </details>
+          {% endif %}
+        </div></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+  <nav class="pagination" aria-label="GPU 작업 이력 페이지">
+    {% if gpu_prev %}<a class="btn btn-secondary btn-sm" href="{{ gpu_prev }}">{{ icon('chevron-left', 'icon-sm') }}이전</a>{% endif %}
+    <span class="tabular">{{ gpu_history.page }} 페이지</span>
+    {% if gpu_next %}<a class="btn btn-secondary btn-sm" href="{{ gpu_next }}">다음{{ icon('chevron-right', 'icon-sm') }}</a>{% endif %}
+  </nav>
+</section>

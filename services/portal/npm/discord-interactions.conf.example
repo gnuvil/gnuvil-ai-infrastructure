@@ -1,0 +1,26 @@
+# Include from the Advanced server configuration of the selected HTTPS Proxy Host.
+# Discord signs the exact request body. The bot validates the signature and timestamp.
+location = /discord/interactions {
+    auth_request off;
+    auth_basic off;
+    satisfy all;
+    limit_except POST {
+        deny all;
+    }
+
+    client_max_body_size 64k;
+    proxy_request_buffering on;
+    proxy_http_version 1.0;
+    proxy_connect_timeout 1s;
+    proxy_send_timeout 3s;
+    proxy_read_timeout 3s;
+    proxy_intercept_errors off;
+
+    proxy_pass_request_headers off;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Content-Type $http_content_type;
+    proxy_set_header X-Signature-Ed25519 $http_x_signature_ed25519;
+    proxy_set_header X-Signature-Timestamp $http_x_signature_timestamp;
+
+    include /data/nginx/custom/gnuvil-discord-interactions-upstream.conf;
+}

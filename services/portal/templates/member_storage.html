@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import empty %}
+{% set active_page = 'admin' if back_url == '/platform/admin' else 'my' %}
+{% block title %}영구 저장소 · {{ storage.name }}{% endblock %}
+{% block crumbs %}<a href="{{ back_url }}">{{ '관리자' if back_url == '/platform/admin' else '내 서비스' }}</a>{{ icon('chevron-right') }}{% endblock %}
+{% block page_name %}영구 저장소{% endblock %}
+{% block content %}
+<div class="platform">
+  <div class="page-header"><div><h1>영구 저장소</h1><p>{{ storage.name }}</p></div><a class="btn btn-secondary" href="{{ back_url }}">{{ icon('arrow-left') }}서비스 관리</a></div>
+  <section class="card card-body">
+    {% if storage.status == 'ready' %}
+    <div class="stack">
+      <p>확인된 전용 파일 시스템입니다. 새로 실행되는 컨테이너는 이 저장소를 <code>/data</code>에 연결합니다.</p>
+      <progress class="progress" max="{{ storage.usage.capacity_bytes }}" value="{{ storage.usage.used_bytes }}" aria-label="저장소 사용량"></progress>
+      <dl class="dl">
+        <div><dt>승인 상한</dt><dd>{{ storage.usage.limit_mib|mib }}</dd></div>
+        <div><dt>파일 시스템 크기</dt><dd>{{ (storage.usage.capacity_bytes / 1048576)|mib(1) }}</dd></div>
+        <div><dt>사용 중</dt><dd>{{ (storage.usage.used_bytes / 1048576)|mib(1) }}</dd></div>
+        <div><dt>사용 가능</dt><dd>{{ (storage.usage.available_bytes / 1048576)|mib(1) }}</dd></div>
+      </dl>
+    </div>
+    {% elif storage.status == 'unassigned' %}
+    {{ empty('storage', '할당된 영구 저장소가 없습니다.', '이 서비스에 할당된 영구 저장소가 없습니다.') }}
+    {% elif storage.status == 'disabled' %}
+    {{ empty('storage', '저장소 기능이 꺼져 있습니다.', '회원 서비스 영구 저장소 기능이 비활성화되어 있습니다.') }}
+    {% else %}
+    {{ empty('warning', '저장소를 확인할 수 없습니다.', '전용 저장소의 구성이나 마운트를 확인할 수 없습니다. 운영진에게 문의하세요.') }}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

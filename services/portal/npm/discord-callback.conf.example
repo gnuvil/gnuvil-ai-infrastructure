@@ -1,0 +1,57 @@
+# Include from the portal Proxy Host's Advanced server configuration.
+# Both protected upstream includes are described in docs/platform-expansion.md.
+location = /platform/discord/callback {
+    if ($request_method != GET) { return 405; }
+    access_log off;
+    error_log /dev/null;
+    log_subrequest off;
+
+    auth_request /_gnuvil_discord_callback_auth;
+    auth_request_set $gnuvil_discord_uid $upstream_http_x_authentik_uid;
+    auth_request_set $gnuvil_discord_groups $upstream_http_x_authentik_groups;
+    error_page 401 403 = @gnuvil_discord_restart;
+
+    proxy_pass_request_headers off;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header X-Authentik-Uid $gnuvil_discord_uid;
+    proxy_set_header X-Authentik-Groups $gnuvil_discord_groups;
+
+    # The portal must receive the original query to exchange the code.
+    # Do not intercept the portal's application response.
+    proxy_intercept_errors off;
+    proxy_hide_header Referrer-Policy;
+    add_header Referrer-Policy no-referrer always;
+    include /data/nginx/custom/gnuvil-discord-portal-upstream.conf;
+}
+
+location = /_gnuvil_discord_callback_auth {
+    internal;
+    auth_request off;
+    access_log off;
+    error_log /dev/null;
+    log_subrequest off;
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_method GET;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Original-URL https://$host/platform/discord/callback;
+    include /data/nginx/custom/gnuvil-discord-authentik-upstream.conf;
+}
+
+location @gnuvil_discord_restart {
+    internal;
+    access_log off;
+    error_log /dev/null;
+    add_header Referrer-Policy no-referrer always;
+    add_header Cache-Control no-store always;
+    return 303 /platform/settings?discord=restart;
+}

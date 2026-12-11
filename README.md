@@ -37,7 +37,7 @@ VM의 사전 조건, 스토리지 선택과 재부팅 절차는 [설치 및 검�
 
 ## Gnuvil AI Lab
 
-동아리 로고를 사용하는 한국어 대시보드에서 서비스·GPU·CPU·RAM 상태를 확인하고 등록 서비스를 제어한다. 자체 계정 DB는 없으며 인증된 Reverse Proxy가 접근을 제한한다. 초기 토큰은 비어 있어 인증 경로를 설정하기 전에는 화면·제어 요청이 거부된다. Docker 소켓은 웹 컨테이너에 연결하지 않는다. 현재 등록 서비스는 GPU 진단용 `gpu-smoke`, ComfyUI와 llama.cpp다. ComfyUI에는 안전한 drain adapter가 없어 웹 종료·전환을 제한하고 기존 CLI 운영을 유지한다.
+GPU 한 장을 동아리원이 **시간 단위로 예약해 순서대로 쓰는** 플랫폼이다. 대시보드에서 지금 누가 쓰는지, 남은 시간, 내 차례를 확인하고, 직접 만든 GPU 컨테이너를 등록해 같은 대기열로 실행한다. 서비스를 직접 켜고 끄는 버튼은 없다. 자체 계정 DB는 없으며 인증된 Reverse Proxy가 접근을 제한한다. 초기 토큰은 비어 있어 인증 경로를 설정하기 전에는 화면·제어 요청이 거부된다. Docker 소켓은 웹 컨테이너에 연결하지 않는다. 현재 등록 서비스는 GPU 진단용 `gpu-smoke`, ComfyUI와 llama.cpp다. 사용권이 끝나면 진행 중인 작업을 기다린 뒤 안전하게 종료하며, 확인할 수 없으면 다음 사용자에게 GPU를 넘기지 않는다. 서버 관리자 CLI는 긴급 유지보수용으로 남긴다.
 
 개발 머신의 일반 사용자 권한으로 다음을 실행한다. Docker 데몬이나 GPU는 필요 없다.
 
@@ -53,11 +53,14 @@ AI VM 운영 명령은 `sudo make portal-build`, `portal-up`, `portal-down`, `po
 ## 운영 문서
 
 - [포털 설치 및 인수인계](docs/portal.md)
+- [GPU 사용권·회원 서비스 설정과 남은 작업](docs/platform-expansion.md)
+- [화면(CSS·아이콘) 빌드](services/portal/ui/README.md)
 - [아키텍처와 GPU 운영 정책](docs/architecture.md)
 - [설치 및 실제 VM 검증](docs/installation.md)
 - [하드웨어 호환성 및 버전 근거](docs/compatibility.md)
 - [재구축 및 백업 복구](docs/recovery.md)
 - [ComfyUI와 NoobAI XL V-Pred 설치 및 사용](services/comfyui/README.md)
 - [llama.cpp 설치 및 사용](services/llamacpp/README.md)
+- [빚다: 그림 한 장 → 3D 캐릭터(텍스처·자동 리깅)](services/bitda/README.md)
 
 ComfyUI와 NoobAI 모델 매니페스트는 기존 VM의 운영 구성을 보존해 포함했다. 새 VM에서는 구성과 재부팅, CUDA 테스트 및 서비스별 검증을 수행하고 기준 버전을 기록한다. RVC, 음원 분리, Whisper, CPU 기반 Open WebUI는 향후 개별 서비스로 추가할 수 있다.

@@ -105,3 +105,49 @@ sudo systemctl disable --now gnuvil-ai-controller
 - ComfyUI 등 실행 중인 GPU 서비스의 안전한 종료를 확인할 수 없으면 `전환 불가`와 구체적인 사유를 표시하고 시작 버튼을 비활성화한다. 직접 요청이나 상태 변화가 있어도 기존 호스트 잠금·drain 검증은 유지한다.
 - 안전 정책에 따른 요청 거부는 컨테이너 실행 오류와 구분한다. 거부된 GPU 동작 확인 요청 때문에 정상 중지된 진단 서비스가 `error`로 남지 않는다.
 - 로컬 회귀 검사: **57개 테스트 성공**, 실제 HTTP 로고 전송과 Unix 소켓 왕복 포함, skip 없음.
+
+## 2026-12-06 GPU 사용권 배포 기록
+
+AI VM에서 main `81a0aa4`를 별도 root 보호 릴리스에 배포하고 운영 중인 미커밋 변경과 `services/llamacpp/models.ini`를 보존했다. NPM `192.168.50.8`의 세 GPU 호스트는 `192.168.50.14:8092` 게이트웨이로 전환했으며, 기존 Authentik 인증과 플랫폼 신뢰 토큰 덮어쓰기를 유지한다. VM의 전용 nftables 규칙은 8092를 NPM 주소에서만 허용한다. Authentik API는 동일 호스트 이름의 TLS 인증서 검증을 유지하면서 내부 NPM 경로를 사용한다.
+
+포털·컨트롤러·게이트웨이 정상 상태, NPM 설정 검사, 세 서비스의 사용권 없는 접근 거부, GPU 진단 사용권의 V100 CUDA 성공과 GPU 반환을 실제 VM에서 확인했다. Discord 전송, 회원 앱 도메인의 와일드카드 DNS·TLS, 실제 LLM 추론 및 이미지 생성은 아직 검증하지 않았다. 모델 디스크는 PVE 설정상 VM 백업에서 제외(`backup=0`)되어 있으므로 별도의 백업 정책이 필요하다.
+
+배포 시 확인한 Docker 29는 `name=seccomp,profile=builtin` 및 `CpuCfsQuota`를 보고한다. `.dockerignore` 빌드 입력과 이 표기를 검사하는 코드를 보완했다. 운영 루트 디스크와 모델 디스크는 서로 다른 ext4 파일시스템이며 `--root-data-uuid`와 `--models-uuid`를 지정한 사전검사로 명시적으로 검증해야 한다. 운영 서버 설정·토큰·모델 매니페스트는 저장소에 포함하지 않는다.
+
+## 관리자 화면의 플랫폼 업데이트
+
+관리자 → 업데이트 관리에서 GitHub `main`의 최신 커밋을 확인한다. 확인한 SHA가 여전히 원격 `main`의 머리이며 현재 배포 커밋에서 fast-forward할 수 있을 때만 적용한다. 설치된 root 전용 systemd 실행기는 포털·Controller와 독립적으로 같은 배포 체크아웃을 업데이트한다. 포털은 기존 인증과 CSRF 검증을 통과한 `gnuvil-admins`의 확인·적용·롤백 요청만 Controller에 전달한다. 실행 단계와 결과는 재시작 후에도 남는다.
+
+### 최초 설치 (AI VM, root 권한)
+
+1. 예약을 포함한 변경이 병합된 `main`의 검토된 커밋을 기존 root 소유의 독립 Git 클론에 반영한다. 활성 GPU 사용권과 예약, 외부 GPU 프로세스가 없는 운영 시간을 선택한다. 기존 `configs/portal.yaml`, `configs/platform-policy.yaml`의 운영자 설정을 보존하고 필요한 값을 병합한다.
+2. Controller와 Discord Bot의 실제 DB 경로가 `{{ ai_data_root }}/state/platform/platform.sqlite3`인지 확인한다. 기본값은 `/srv/ai-data/state/platform/platform.sqlite3`이다. DB를 백업하고 해당 마운트의 여유 공간과 권한을 확인한다. `platform_update_enabled: true`를 운영 인벤토리에 선언한다.
+3. 운영 인벤토리와 기존 LAN·게이트웨이·Discord 변수를 함께 사용해 포털 역할을 적용한다. 이 버전부터 소스·템플릿·정적 파일·사용권 정책은 포털 이미지에 포함된다. 이후 수동 코드 변경에도 `make portal-build`와 `make portal-up`을 사용한다.
+
+```bash
+cd /opt/gnuvil-ai/ansible
+sudo /opt/gnuvil-ansible/bin/ansible-playbook playbook.yaml --tags portal --check --diff \
+  -e platform_update_enabled=true
+sudo /opt/gnuvil-ansible/bin/ansible-playbook playbook.yaml --tags portal \
+  -e platform_update_enabled=true
+cd /opt/gnuvil-ai
+sudo make portal-build
+sudo make portal-up PORTAL_UP_OPTIONS=--force-recreate
+sudo systemctl status gnuvil-ai-update.timer gnuvil-ai-controller.service
+sudo journalctl -u gnuvil-ai-update.service -n 100
+```
+
+Discord Bot을 운영하는 VM에서는 Controller 적용 후 `sudo systemctl restart gnuvil-ai-discord-bot.service`로 Bot도 새 코드에서 다시 시작하고 상태를 확인한다.
+
+이 명령은 운영자가 적용할 절차다. 변경 검증 과정에서는 VM 접속, Playbook 적용, Docker 실행을 수행하지 않았다. 실행기는 VM의 GitHub HTTPS 연결과 기존 Docker·systemd·NVIDIA 상태 확인 도구를 사용한다. GitHub 자격 증명을 요청에 전달하는 경로는 없다.
+
+### 실행 범위와 복구
+
+- 웹 실행기는 포털 이미지·Controller·실행 중인 Discord Bot 중 변경이 필요한 구성만 갱신한다. 호스트 역할, systemd 실행기, Compose 배치, GPU 이미지 및 GPU 서비스의 변경이 포함된 커밋은 운영자 배포가 필요하다고 표시한다. Ansible 역할과 GPU 빌드 절차는 각 구성의 기존 운영 문서를 따른다.
+- Controller 재시작 또는 DB 변경이 필요한 적용·롤백에서는 활성 사용권이 있거나 예약이 25분 이내에 시작되면 요청을 거부한다. 실행기가 대상 변경을 다시 분류하고 CLI·스케줄러와 공유하는 잠금 아래에서 GPU 유휴 상태를 확인한다. 이 경우에만 배포 중 새 예약을 잠시 보류한다. 포털이나 Discord Bot만 갱신하는 배포는 활성 GPU 사용권을 유지하며, 포털 재생성 중 웹 접속은 잠시 끊길 수 있다.
+- 배포 실행기는 보호된 체크아웃의 부모 디렉터리 아래에 검증용 임시 체크아웃과 Docker CLI 설정 디렉터리를 만든다. 빌드와 재생성은 이 임시 설정을 사용하므로 서비스의 홈 디렉터리 보호를 유지한다. 업데이트 실행기 자체가 바뀌는 버전은 운영자가 포털 Ansible 역할을 다시 적용해 설치한다.
+- 로컬의 포털 설정 및 플랫폼 정책은 대상 커밋이 같은 파일을 변경하지 않을 때 보존된다. 다른 추적 파일 변경, 스테이징된 변경, 원격과 분기된 이력은 운영자가 정리해야 한다. 적용 후 체크아웃은 검증한 SHA에 고정된다. 모델, 출력, 기존 `/etc/gnuvil-ai` 설정과 인증 정보는 해당 경로에 유지된다.
+- 스키마 코드 변경 시 SQLite 백업을 만들고 별도 복사본에서 마이그레이션을 먼저 검사한다. 실제 적용에서는 DB 사용 서비스를 중지한 뒤 백업을 다시 확보하고 마이그레이션한다. 백업은 기본 `/srv/ai-data/state/platform/updates/`에 축적되므로 운영자가 보존 기간과 디스크 사용량을 관리한다. DB를 바꿀 가능성이 있는 배포에는 웹 롤백을 제공하지 않는다.
+- DB 코드 변경이 없는 경우 실패한 적용은 이전 커밋과 서비스 복구를 시도하며, 성공한 적용의 직전 커밋으로 웹에서 돌아갈 수 있다. 호스트 중단 또는 시간 초과 후에는 업데이트 화면의 마지막 단계, `git rev-parse HEAD`, `systemctl status`, `journalctl -u gnuvil-ai-update.service`를 확인한다. 수동 복구 전에 타이머를 중지하고 실행 중인 업데이트가 끝났는지 확인한다. DB 복원은 DB 사용 서비스를 모두 중지한 운영 창에서 수행한다. 백업 시점 이후 요청·예약·설정 변경이 유실될 수 있으므로 현재 DB도 별도로 보존한 후 복구할 스키마와 커밋을 맞춘다.
+
+운영 GPU 서비스의 Compose 정의와 바인드 소스가 별도의 보호된 릴리스에 있는 경우 `ai_gpu_service_root`를 해당 릴리스의 절대 `services` 경로로 지정한다. 포털 역할은 경로와 소유권을 확인한 뒤 Controller와 업데이트 실행기에 이 경로를 전달한다. 기존 GPU 이미지 태그와 Compose 프로젝트 이름을 유지할 수 있다.

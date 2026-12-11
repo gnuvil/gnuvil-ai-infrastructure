@@ -1,0 +1,59 @@
+---
+- name: Require a boolean update opt-in
+  ansible.builtin.assert:
+    that: platform_update_enabled is boolean
+
+- name: Inspect the existing platform update timer
+  ansible.builtin.stat:
+    path: /etc/systemd/system/gnuvil-ai-update.timer
+  register: platform_update_timer
+
+- name: Install the opt-in host update worker
+  when: platform_update_enabled
+  block:
+    - name: Create protected update directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /usr/local/libexec/gnuvil-ai, mode: "0755"}
+        - {path: "{{ ai_data_root }}/state/platform/updates", mode: "0700"}
+
+    - name: Install a stable copy of the worker outside the Git checkout
+      ansible.builtin.copy:
+        src: "{{ ai_project_root }}/scripts/platform_update.py"
+        remote_src: true
+        dest: /usr/local/libexec/gnuvil-ai/platform_update.py
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Install update service and timer
+      ansible.builtin.template:
+        src: "gnuvil-ai-update.{{ item }}.j2"
+        dest: "/etc/systemd/system/gnuvil-ai-update.{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [service, timer]
+
+    - name: Enable the update timer
+      ansible.builtin.systemd_service:
+        name: gnuvil-ai-update.timer
+        state: started
+        enabled: true
+        daemon_reload: true
+      when: not ansible_check_mode
+
+- name: Stop dispatching new update work when disabled
+  ansible.builtin.systemd_service:
+    name: gnuvil-ai-update.timer
+    state: stopped
+    enabled: false
+  when:
+    - not platform_update_enabled
+    - platform_update_timer.stat.exists
+    - not ansible_check_mode

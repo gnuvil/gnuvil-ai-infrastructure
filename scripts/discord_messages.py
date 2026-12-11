@@ -1,0 +1,133 @@
+"""Discord notification embeds and the portal link button.
+
+Pure functions: no network and no database. Service names are chosen by
+members, so every name is escaped before it is placed in a message and cannot
+turn into a link, mention or formatting inside someone's DM.
+"""
+from datetime import datetime
+import re
+from urllib.parse import urlsplit
+
+from platform_discord import notice_text
+
+BLUE, GREEN, AMBER, ORANGE, RED, GRAY = 0x3B82F6, 0x22C55E, 0xF59E0B, 0xF97316, 0xEF4444, 0x6B7280
+FOOTER = "Gnuvil AI Lab"
+
+STYLE = {
+    "reserved": ("📅", BLUE), "reservation_upcoming": ("⏰", ORANGE), "reservation_delayed": ("⚠️", AMBER),
+    "reservation_cancelled": ("📅", GRAY), "reservation_failed": ("❌", RED),
+    "queued": ("⏳", BLUE), "starting": ("🚀", AMBER), "ready": ("✅", GREEN), "expiring": ("⏰", ORANGE),
+    "extended": ("➕", GREEN), "expired": ("⌛", GRAY), "completed": ("🏁", GRAY), "failed": ("❌", RED),
+    "blocked": ("⛔", RED), "recovery_required": ("🛠️", RED), "test": ("🔔", BLUE),
+    "registration_approved": ("✅", GREEN), "registration_rejected": ("❌", RED),
+    "revision_approved": ("✅", GREEN), "revision_rejected": ("❌", RED),
+    "deletion_approved": ("✅", GREEN), "deletion_rejected": ("❌", RED),
+}
+ADVICE = {
+    "queued": "차례가 되면 자동으로 시작하고, 시작할 때 다시 알려 드립니다.",
+    "starting": "서비스를 준비하는 중입니다. 준비가 끝나면 바로가기 버튼과 함께 알려 드립니다.",
+    "ready": "지금 사용할 수 있습니다. 종료 시각 전에 작업을 마치거나 연장해 주세요.",
+    "expired": "작업이 안전하게 종료되면 GPU가 다음 회원에게 넘어갑니다.",
+    "completed": "GPU가 반환되었습니다.",
+    "failed": "포털의 GPU 작업 이력에서 사유를 확인해 주세요.",
+    "blocked": "포털에서 상태를 확인해 주세요. 운영진이 확인할 때까지 대기열이 진행되지 않을 수 있습니다.",
+    "recovery_required": "GPU가 안전하게 비었는지 확인될 때까지 다음 작업이 시작되지 않습니다.",
+    "test": "Discord 알림이 정상적으로 연결되었습니다.",
+}
+SERVICE_ADVICE = "포털의 내 서비스에서 결과를 확인해 주세요."
+MARKDOWN = re.compile(r"([\\*_~`|>\[\]<@#:])")
+
+
+def plain(text, limit=80):
+    """One printable line with Discord formatting, links and mentions defused."""
+    line = "".join(char for char in str(text) if char.isprintable())[:limit].strip() or "-"
+    return MARKDOWN.sub(r"\\\1", line)
+
+
+def duration(minutes):
+    hours, rest = divmod(int(minutes), 60)
+    return " ".join(part for part in (f"{hours}시간" if hours else "", f"{rest}분" if rest or not hours else "") if part)
+
+
+def moment(expires_at):
+    """Local clock time and a live countdown; Discord renders both in the reader's time zone."""
+    stamp = int(datetime.fromisoformat(expires_at).timestamp())
+    return f"<t:{stamp}:t> · <t:{stamp}:R>"
+
+
+def _embed(title, color, description, fields, footer, now):
+    embed = {"title": title[:256], "color": color, "footer": {"text": footer[:2048]}}
+    if description:
+        embed["description"] = description[:4096]
+    if fields:
+        embed["fields"] = [{"name": name[:256], "value": value[:1024], "inline": True} for name, value in fields[:25]]
+    if now is not None:
+        embed["timestamp"] = now.isoformat()
+    return embed
+
+
+def notice_embed(event, *, threshold=None, number=None, lease=None, extend_button=False, now=None):
+    """Embed for one outbox event; `lease` is the live view built by the outbox, if any."""
+    icon, color = STYLE.get(event, ("🔔", BLUE))
+    title = f"{icon} {notice_text(event, threshold)}"
+    footer = FOOTER if number is None else f"{FOOTER} · 사용권 번호 {number}"
+    fields, description = [], ADVICE.get(event)
+    if description is None and event.rsplit("_", 1)[0] in {"registration", "revision", "deletion"}:
+        description = SERVICE_ADVICE
+    if lease:
+        fields.append(("서비스", plain(lease["name"])))
+        if lease.get("scheduled_at"):
+            for label, field in (("예약 시작", "scheduled_at"), ("예약 종료", "scheduled_end")):
+                stamp = int(datetime.fromisoformat(lease[field]).timestamp())
+                fields.append((label, f"<t:{stamp}:f>"))
+            if event == "ready":
+                title = "✅ 예약한 GPU 서비스가 준비되었습니다"
+            if event == "reservation_delayed":
+                description = lease.get("reservation_delay")
+        if event == "failed" and lease.get("reason") == "admin_takedown":
+            # Not the member's job failing: an administrator ended the lease on purpose.
+            title = "🛑 운영진이 GPU 서비스를 내렸습니다"
+            color = GRAY
+            description = "운영진이 서비스를 내리고 사용권을 끝냈습니다. 계속 쓰려면 다시 신청해 주세요."
+        if event == "queued":
+            fields.append(("사용 시간", duration(lease["minutes"])))
+            if lease.get("position"):
+                fields.append(("대기 순서", f"{lease['position']}번째"))
+        if event == "ready" and lease.get("allocated_minutes") and lease.get("duration_mode") != "fixed":
+            fields.append(("배정 사용 시간", duration(lease["allocated_minutes"])))
+        if event in {"ready", "extended", "expiring"} and lease.get("expires_at"):
+            fields.append(("종료 예정", moment(lease["expires_at"])))
+            fields.append(("연장 횟수", f"{lease['extensions']}/{lease['max_extensions']}회 사용"))
+        if event == "extended":
+            description = f"사용 시간이 {lease['extension_minutes']}분 늘었습니다."
+        if event == "expiring":
+            color = RED if threshold == 1 else ORANGE
+            if lease.get("extend_blocker"):
+                description = f"{lease['extend_blocker']} 작업 내용을 저장해 주세요."
+            else:
+                where = "아래 연장 버튼으로" if extend_button else "포털에서"
+                description = f"작업이 더 필요하면 {where} {lease['extension_minutes']}분 더 사용할 수 있습니다."
+    return _embed(title, color, description, fields, footer, now)
+
+
+def portal_button(origin):
+    """Link button to the portal, or None unless the configured origin is plain HTTPS."""
+    parts = urlsplit(origin) if isinstance(origin, str) else None
+    if (not parts or parts.scheme != "https" or not parts.hostname or parts.username or parts.password
+            or parts.path or parts.query or parts.fragment):
+        return None
+    return {"label": f"{parts.hostname} 바로가기", "url": origin + "/"}
+
+
+def action_embed(result, now=None):
+    """Ephemeral answer to a pressed button."""
+    if result["action"] == "extend":
+        return _embed("➕ 사용권을 연장했습니다", GREEN, None,
+                      [("새 종료 예정", moment(result["expires_at"]))], FOOTER, now)
+    return _embed("↩️ 사용권 반환을 요청했습니다", BLUE,
+                  "작업이 안전하게 종료되면 GPU가 반환됩니다. 포털에서 진행 상황을 볼 수 있습니다.", [], FOOTER, now)
+
+
+def refusal_embed(reason, now=None):
+    return _embed("⚠️ 요청을 처리할 수 없습니다", AMBER,
+                  reason or "포털에서 사용권 상태를 확인해 주세요.", [], FOOTER, now)

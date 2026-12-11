@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import skeleton %}
+{% set active_page = 'models' %}
+{% block title %}모델 관리{% endblock %}
+{% block page_name %}모델 관리{% endblock %}
+{% block content %}
+<div class="page-header"><div><h1>모델 관리</h1><p>llama.cpp에서 사용할 GGUF 모델을 관리합니다.</p></div></div>
+<div id="model-page" class="stack" data-csrf="{{ csrf }}">
+  <section class="card card-body" aria-labelledby="model-title">
+    <div class="card-header"><div><h2 id="model-title" class="card-title">{{ icon('download') }}모델 추가</h2><p class="card-desc">공개 Hugging Face 저장소의 GGUF 파일을 내려받습니다.</p></div></div>
+    <form id="model-search" class="field"><label class="label" for="model-url">Hugging Face 모델 링크</label><div class="model-search-row"><input class="input" id="model-url" type="url" placeholder="https://huggingface.co/소유자/모델" required><button class="btn btn-secondary">{{ icon('search') }}파일 찾기</button></div></form>
+    <p class="hint">공개 모델의 라이선스와 V100 메모리 호환성을 확인하세요. 모델 추가 후 llama.cpp를 다시 시작해야 합니다.</p>
+    <p id="model-message" class="small muted" role="status"></p>
+    <p id="model-action-error" class="alert alert-danger" role="alert" hidden></p>
+    <div id="model-catalog" class="field" hidden><label class="label" for="model-choice">GGUF 파일</label><div class="model-search-row"><select class="select" id="model-choice"></select><button type="button" id="model-download" class="btn btn-primary">{{ icon('download') }}다운로드</button></div></div>
+    <div id="model-progress" class="stack-sm" hidden><progress class="progress" id="model-progress-bar" max="100" value="0" aria-label="다운로드 진행률"></progress><span id="model-progress-text" class="small muted tabular"></span></div>
+  </section>
+  <section class="card card-body" aria-labelledby="model-installed">
+    <div class="card-header"><div><h2 id="model-installed" class="card-title">{{ icon('brain') }}설치된 모델</h2><p class="card-desc">모델 삭제 전 llama.cpp를 종료해야 합니다.</p></div></div>
+    <div class="stack-sm">
+      <progress class="progress" id="model-storage-bar" max="100" value="0" aria-label="모델 저장 공간 사용량"></progress>
+      <p id="model-storage" class="small muted tabular">확인 중…</p>
+    </div>
+    <div id="model-list">{{ skeleton('모델 목록을 불러오는 중입니다.') }}</div>
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,26 @@
+[Unit]
+Description=Gnuvil authenticated service gateway
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=gnuvil-member-gateway
+CacheDirectory=gnuvil-member-gateway
+ExecStartPre=/usr/sbin/nginx -t -c /etc/gnuvil-ai/member-gateway.conf
+ExecStart=/usr/sbin/nginx -c /etc/gnuvil-ai/member-gateway.conf -g "daemon off;"
+KillSignal=SIGQUIT
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

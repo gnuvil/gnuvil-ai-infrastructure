@@ -1,0 +1,77 @@
+# Include inside the host gateway's http block after configuring these hosts.
+map $host $builtin_service {
+    default "";
+    comfyui.gnuvil.org comfyui;
+    ai-studio.gnuvil.org studio;
+    llamacpp.gnuvil.org llamacpp;
+    bitda.gnuvil.org bitda;
+}
+
+map $host $builtin_upstream {
+    default "";
+    comfyui.gnuvil.org 127.0.0.1:8188;
+    ai-studio.gnuvil.org 127.0.0.1:8190;
+    llamacpp.gnuvil.org 127.0.0.1:8081;
+    bitda.gnuvil.org 127.0.0.1:8195;
+}
+
+# Needs root-owned entries mapping each service hostname above to its
+# backend X-Identity-Token value (ai-studio and bitda each have their own).
+map $host $builtin_identity_token {
+    default "";
+    include /etc/gnuvil-ai/builtin-gpu-identity-map.conf;
+}
+
+server {
+    listen 127.0.0.1:8092;
+    server_name comfyui.gnuvil.org ai-studio.gnuvil.org llamacpp.gnuvil.org bitda.gnuvil.org;
+    allow 127.0.0.1; # Replace with the NPM host address for remote NPM.
+    deny all;
+    client_max_body_size 32m;
+
+    location = /_builtin_lease_auth {
+        internal;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_method GET;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host ai.gnuvil.org;
+        proxy_set_header X-Member-Service $builtin_service;
+        proxy_set_header X-Authentik-Uid $http_x_authentik_uid;
+        proxy_set_header X-Authentik-Groups $http_x_authentik_groups;
+        proxy_set_header X-Platform-Identity-Token $http_x_platform_identity_token;
+        include /etc/gnuvil-ai/member-gateway-headers.conf;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 5s;
+        proxy_pass http://127.0.0.1:8080/internal/builtin-gpu-access;
+    }
+
+    location / {
+        auth_request /_builtin_lease_auth;
+        proxy_http_version 1.1;
+        proxy_pass_request_headers off;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Identity-Token $builtin_identity_token;
+        proxy_set_header X-Authentik-Uid $http_x_authentik_uid;
+        proxy_set_header X-Authentik-Name $http_x_authentik_name;
+        proxy_set_header X-Authentik-Username $http_x_authentik_username;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Accept $http_accept;
+        proxy_set_header Accept-Encoding $http_accept_encoding;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Range $http_range;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $member_connection;
+        proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
+        proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
+        proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 300s;
+        proxy_buffering off;
+        proxy_ignore_headers X-Accel-Redirect;
+        proxy_pass http://$builtin_upstream;
+    }
+}

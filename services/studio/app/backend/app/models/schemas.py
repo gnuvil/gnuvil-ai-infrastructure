@@ -20,6 +20,9 @@ class GenerateRequest(BaseModel):
     height: int = Field(default=1024, ge=64, le=2048)
     sampling: str = Field(default="eps", pattern="^(eps|v_prediction)$")
     rescale_betas_zero_snr: Optional[bool] = None
+    # RescaleCFG multiplier; 0 leaves the sampler untouched. v-pred + zero-SNR models
+    # oversaturate without it (0.7 is the usual value).
+    cfg_rescale: float = Field(default=0.0, ge=0.0, le=1.0)
     loras: list[LoRAConfig] = []
     vae: Optional[str] = None
     hires_fix: bool = False

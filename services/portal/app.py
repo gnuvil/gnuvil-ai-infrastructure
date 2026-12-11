@@ -9,9 +9,8 @@ import os
 from pathlib import Path
 import secrets
 import time
-from urllib.parse import parse_qs
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -19,6 +18,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.datastructures import MutableHeaders
 
 from service_config import load_yaml, validate_portal
+import platform_ui
+from platform_ui import configure as configure_platform, humanize_mib, humanize_minutes, nav_state
 from identity import extract_identity, read_identity_token
 
 BASE = Path(__file__).resolve().parent
@@ -40,6 +41,10 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=[*SETTINGS["allowed_hosts"], "127.0.0.1"])
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
+templates.env.globals["nav_state"] = nav_state
+templates.env.globals["viewer_name"] = lambda request: (trusted_identity(request.headers) or {}).get("name")
+templates.env.filters["minutes"] = humanize_minutes
+templates.env.filters["mib"] = humanize_mib
 
 
 def trusted_identity(headers):
@@ -83,7 +88,7 @@ async def snapshot():
             previous = _cache or {}
             data = {"connected": False, "stale": True, "operation": None,
                     "metrics": previous.get("metrics", {}), "collected_at": previous.get("collected_at"), "services": {
-                key: {"state": "unknown", "reason": "서버와 연결되지 않았습니다. 운영자에게 문의하세요.", "can_stop": False}
+                key: {"state": "unknown", "reason": "서버와 연결되지 않았습니다. 운영자에게 문의하세요."}
                 for key in SETTINGS["services"]
             }}
         _cache, _cache_until = data, time.monotonic() + 2
@@ -115,11 +120,14 @@ class SecurityMiddleware:
 
         async def secure_send(message):
             if message["type"] == "http.response.start":
+                # Versioned font files hold no member data; everything else stays uncached.
+                font = (not denied and message["status"] == 200
+                        and request.url.path.startswith("/static/fonts/"))
                 MutableHeaders(scope=message).update({
-                    "Cache-Control": "no-store",
+                    "Cache-Control": "private, max-age=31536000, immutable" if font else "no-store",
                     "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "same-origin",
-                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
+                    "Referrer-Policy": "no-referrer" if request.url.path == "/platform/discord/callback" else "same-origin",
+                    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://0.gravatar.com; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
                 })
             await send(message)
 
@@ -131,6 +139,14 @@ class SecurityMiddleware:
 app.add_middleware(SecurityMiddleware)
 
 
+async def platform_controller_request(payload):
+    return await controller_request(payload)
+
+
+configure_platform(app, platform_controller_request, BASE, SETTINGS["public_origin"], EMBED_ORIGINS,
+                   display_name=lambda request: (trusted_identity(request.headers) or {}).get("name"))
+
+
 def usage_percent(used, total=100):
     if (type(used) in (int, float) and type(total) in (int, float)
             and math.isfinite(total) and total > 0 and 0 <= used <= total):
@@ -138,7 +154,7 @@ def usage_percent(used, total=100):
     return None
 
 
-def render(request, template, data, *, message=None):
+def render(request, template, data, *, message=None, catalog=None, queue=None):
     csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
     collected_at = data.get("collected_at")
     collected_time = None
@@ -150,9 +166,8 @@ def render(request, template, data, *, message=None):
         except (TypeError, ValueError):
             pass
     services = []
-    active_gpu = data.get("active_gpu")
     for key, definition in SETTINGS["services"].items():
-        state = data["services"].get(key, {"state": "unknown", "reason": "상태를 확인할 수 없습니다.", "can_stop": False})
+        state = data["services"].get(key, {"state": "unknown", "reason": "상태를 확인할 수 없습니다."})
         uptime = None
         try:
             started = datetime.fromisoformat(state.get("started_at", "").replace("Z", "+00:00"))
@@ -161,8 +176,7 @@ def render(request, template, data, *, message=None):
                 uptime = f"{seconds // 3600}시간 {(seconds % 3600) // 60}분" if seconds >= 3600 else f"{seconds // 60}분 {seconds % 60}초"
         except (ValueError, TypeError, OverflowError):
             pass
-        services.append({**definition, **state, "id": key, "uptime": uptime,
-                         "needs_confirm": "gpu_service" in definition and (active_gpu is None or any(other != definition["gpu_service"] for other in active_gpu))})
+        services.append({**definition, **state, "id": key, "uptime": uptime})
     categories = {}
     for service in services:
         categories.setdefault(service["category"], []).append(service)
@@ -174,10 +188,14 @@ def render(request, template, data, *, message=None):
         "gpu": usage_percent(gpu.get("utilization")),
         "vram": usage_percent(gpu.get("memory_used"), gpu.get("memory_total")),
         "ram": usage_percent(metrics.get("ram_used_mib"), metrics.get("ram_total_mib")),
+        "storage": usage_percent(metrics.get("storage_used_mib"), metrics.get("storage_total_mib")),
     }
     response = templates.TemplateResponse(request=request, name=template, context={
         "settings": SETTINGS, "services": services, "category_groups": category_groups, "data": data, "states": STATES, "csrf": csrf, "message": message,
         "collected_time": collected_time, "usage": usage, "identity": trusted_identity(request.headers),
+        "view": request.query_params.get("view", "all") if request.query_params.get("view", "all") in {"summary", "services", "all"} else "all",
+        "focus_service": (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) if (request.path_params.get("service") if template == "service_detail.html" else request.query_params.get("service_id")) in SETTINGS["services"] else None,
+        "catalog": catalog, "queue": queue,
     })
     if EMBED_ORIGINS:
         response.set_cookie(COOKIE, csrf, httponly=True, secure=True, samesite="none", path="/")
@@ -201,9 +219,66 @@ async def index(request: Request):
     return render(request, "index.html", await snapshot())
 
 
+async def member_catalog(request, service_id=None):
+    if not nav_state(request)["role"]:
+        return None
+    assertion = {"uid": request.headers["x-authentik-uid"], "groups": request.headers["x-authentik-groups"],
+                 "token": request.headers["x-platform-identity-token"]}
+    try:
+        return await controller_request({"action": "platform-catalog", "identity": assertion,
+                                         "data": {} if service_id is None else {"id": service_id}})
+    except (OSError, TimeoutError, ValueError):
+        return {"ok": False}
+
+
+async def viewer_queue(request):
+    """The viewer's view of the lease queue, so cards can offer links to permitted viewers.
+
+    Display only: the gateway and Controller enforce access. Unknown means no access link.
+    """
+    if not nav_state(request)["role"]:
+        return None
+    assertion = {"uid": request.headers["x-authentik-uid"], "groups": request.headers["x-authentik-groups"],
+                 "token": request.headers["x-platform-identity-token"]}
+    try:
+        result = await controller_request({"action": "platform-gpu-queue", "identity": assertion, "data": {}})
+    except (OSError, TimeoutError, ValueError):
+        return None
+    return result if result.get("ok") else None
+
+
+@app.get("/services", response_class=HTMLResponse)
+async def service_list(request: Request):
+    return render(request, "services.html", await snapshot(), catalog=await member_catalog(request),
+                  queue=await viewer_queue(request))
+
+
+@app.get("/services/{service}", response_class=HTMLResponse)
+async def service_detail(request: Request, service: str):
+    if service not in SETTINGS["services"]:
+        return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
+    return render(request, "service_detail.html", await snapshot(), queue=await viewer_queue(request))
+
+
+@app.get("/services/member/{service_id}", response_class=HTMLResponse)
+async def member_service_detail(request: Request, service_id: str):
+    result = await member_catalog(request, service_id)
+    if result is None:
+        return HTMLResponse("회원 인증을 확인해 주세요.", status_code=403)
+    if result.get("code") == "not_found":
+        return HTMLResponse("서비스를 찾을 수 없습니다.", status_code=404)
+    if not result.get("ok"):
+        return HTMLResponse("서비스 정보를 불러올 수 없습니다.", status_code=503)
+    item = result["service"]
+    if item.get("access") == "ready" and platform_ui.MEMBER_DOMAIN:
+        item = {**item, "url": f"https://member-{item['id']}.{platform_ui.MEMBER_DOMAIN}"}
+    return render(request, "member_service_detail.html", await snapshot(), catalog=item)
+
+
 @app.get("/status", response_class=HTMLResponse)
 async def status(request: Request):
-    return render(request, "dashboard.html", await snapshot())
+    queue = None if request.query_params.get("view") == "summary" else await viewer_queue(request)
+    return render(request, "dashboard.html", await snapshot(), queue=queue)
 
 
 @app.get("/gpu-history")
@@ -219,7 +294,17 @@ async def gpu_history(seconds: int = 3600):
         return JSONResponse({"detail": "GPU 기록을 가져올 수 없습니다."}, status_code=503)
 
 
-@app.get("/models")
+def require_model_member(request: Request):
+    if not nav_state(request)["role"]:
+        raise HTTPException(status_code=403, detail="동아리 회원 권한이 필요합니다.")
+
+
+@app.get("/models/manage", response_class=HTMLResponse, dependencies=[Depends(require_model_member)])
+async def manage_models(request: Request):
+    return render(request, "models.html", await snapshot())
+
+
+@app.get("/models", dependencies=[Depends(require_model_member)])
 async def models():
     try:
         result = await controller_request({"action": "models"})
@@ -230,7 +315,7 @@ async def models():
         return JSONResponse({"detail": "모델 목록을 확인할 수 없습니다."}, status_code=503)
 
 
-@app.post("/models/{action}")
+@app.post("/models/{action}", dependencies=[Depends(require_model_member)])
 async def model_action(request: Request, action: str):
     fields = {"inspect": ("url", "model-inspect"), "download": ("name", "model-download"), "delete": ("name", "model-delete")}
     if action not in fields:
@@ -255,43 +340,3 @@ async def model_action(request: Request, action: str):
         return JSONResponse({"detail": "올바르지 않은 요청입니다."}, status_code=400)
     except (OSError, TimeoutError):
         return JSONResponse({"detail": "Controller에 연결할 수 없습니다."}, status_code=503)
-
-
-@app.post("/services/{service}/{action}", response_class=HTMLResponse)
-async def control(request: Request, service: str, action: str):
-    global _cache_until
-    if service not in SETTINGS["services"] or action not in {"start", "stop", "switch"}:
-        return JSONResponse({"detail": "허용되지 않은 서비스 또는 요청입니다."}, status_code=400)
-    try:
-        raw = b""
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > 1024:
-                return JSONResponse({"detail": "요청이 너무 큽니다."}, status_code=413)
-        if request.headers.get("content-type", "").split(";")[0] == "application/x-www-form-urlencoded":
-            form = parse_qs(raw.decode(), strict_parsing=True) if raw else {}
-            if set(form) - {"confirm"} or form.get("confirm", ["false"]) not in [["true"], ["false"]]:
-                raise ValueError("Invalid form")
-            payload = {"confirm": form.get("confirm") == ["true"]}
-        else:
-            payload = json.loads(raw or b"{}")
-        if not isinstance(payload, dict) or set(payload) - {"confirm"} or type(payload.get("confirm", False)) is not bool:
-            raise ValueError("Invalid confirmation")
-        if action in {"start", "switch"}:
-            data = await snapshot()
-            state = data["services"].get(service, {})
-            if state.get("state") in {"stopped", "error", "unknown"} and not state.get("can_start", False):
-                return render(request, "dashboard.html", data,
-                              message=state.get("start_reason") or "현재 서비스를 시작할 수 없습니다.")
-        command = {"action": action, "service": service, "confirm": payload.get("confirm", False)}
-        actor = trusted_identity(request.headers)
-        if actor:
-            command["actor"] = actor
-        result = await controller_request(command)
-        message = result.get("message", "요청을 처리할 수 없습니다.")
-    except ValueError:
-        return JSONResponse({"detail": "올바르지 않은 요청입니다."}, status_code=400)
-    except (OSError, TimeoutError):
-        message = "Controller에 연결할 수 없습니다. 실제 서비스 상태를 확인한 뒤 다시 시도해 주세요."
-    _cache_until = 0
-    return render(request, "dashboard.html", await snapshot(), message=message)

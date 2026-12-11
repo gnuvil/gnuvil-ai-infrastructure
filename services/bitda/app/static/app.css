@@ -1,0 +1,83 @@
+:root {
+  --clay: #c8794f; --clay-deep: #9b5636; --clay-soft: #f3e3d6; --kiln: #2d2420;
+  --paper: #fbf7f2; --card: #ffffff; --line: #e8ddd2; --muted: #7d6e64;
+  --ok: #3f8f5a; --bad: #b8433c; --wait: #8a7a6e;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #1d1916; --card: #27211d; --line: #3b322c; --muted: #b3a296; --kiln: #f1e7df; --clay-soft: #3a2a20; }
+}
+* { box-sizing: border-box; }
+/* custom elements (model-viewer) set display on :host, which beats the UA [hidden] rule */
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--kiln); font: 15px/1.55 "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; }
+h1, h2 { margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 1.05rem; margin-bottom: 12px; }
+.top { display: flex; align-items: center; gap: 12px; padding: 16px 24px; border-bottom: 1px solid var(--line); }
+.top h1 { font-size: 1.35rem; color: var(--clay); }
+.top p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+.who { margin-left: auto; color: var(--muted); font-size: 0.9rem; }
+.layout { display: grid; grid-template-columns: minmax(280px, 340px) minmax(240px, 300px) 1fr; gap: 16px; padding: 16px 24px; align-items: start; }
+@media (max-width: 1100px) { .layout { grid-template-columns: 1fr 1fr; } .detail { grid-column: 1 / -1; } }
+@media (max-width: 720px) { .layout { grid-template-columns: 1fr; padding: 12px; } }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.drop { display: grid; place-items: center; min-height: 220px; border: 2px dashed var(--line); border-radius: 12px; text-align: center;
+        padding: 12px; color: var(--muted); cursor: pointer; background: var(--clay-soft); transition: border-color .15s; }
+.drop.over, .drop:focus-visible { border-color: var(--clay); outline: none; }
+.drop b { color: var(--kiln); }
+.drop img { max-height: 260px; max-width: 100%; object-fit: contain; }
+.field { display: block; margin: 12px 0 0; border: 0; padding: 0; }
+.field input[type=text], .field input:not([type]) { width: 100%; margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: inherit; font: inherit; }
+legend { padding: 0; margin-bottom: 4px; }
+.choice { display: block; margin: 6px 0; cursor: pointer; }
+.choice small { color: var(--muted); margin-left: 4px; }
+button { font: inherit; border: 1px solid var(--line); background: var(--card); color: inherit; padding: 8px 14px; border-radius: 9px; cursor: pointer; }
+button:hover { border-color: var(--clay); }
+button[hidden] { display: none; }
+.primary { width: 100%; margin-top: 14px; background: var(--clay); border-color: var(--clay); color: #fff; font-weight: 600; padding: 11px; }
+.primary:hover { background: var(--clay-deep); }
+.primary:disabled { opacity: .45; cursor: default; }
+.danger { color: var(--bad); }
+.msg { min-height: 1.2em; margin: 8px 0 0; color: var(--muted); font-size: 0.9rem; }
+.tips { margin-top: 16px; font-size: 0.9rem; }
+.tips summary { cursor: pointer; font-weight: 600; }
+.tips ul { padding-left: 18px; margin: 8px 0 0; color: var(--muted); }
+.tips b { color: var(--kiln); }
+.muted { color: var(--muted); }
+.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 70vh; overflow: auto; }
+.item { display: flex; gap: 10px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.item.active { border-color: var(--clay); background: var(--clay-soft); }
+.item img { width: 44px; height: 58px; object-fit: contain; background: var(--paper); border-radius: 6px; flex: none; }
+.item b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.item small { color: var(--muted); }
+.badge { display: inline-block; font-size: 0.78rem; padding: 1px 8px; border-radius: 99px; background: var(--line); color: var(--kiln); }
+.badge.running { background: var(--clay); color: #fff; }
+.badge.done { background: var(--ok); color: #fff; }
+.badge.failed { background: var(--bad); color: #fff; }
+.detail-head { display: flex; align-items: center; gap: 10px; }
+.detail-head h2 { margin: 0; }
+.stages { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 12px 0; }
+.stages li { padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line); font-size: 0.85rem; color: var(--muted); }
+.stages li.done { border-color: var(--ok); color: var(--ok); }
+.stages li.running { border-color: var(--clay); color: var(--clay); font-weight: 600; animation: pulse 1.6s ease-in-out infinite; }
+.stages li.failed { border-color: var(--bad); color: var(--bad); }
+@keyframes pulse { 50% { opacity: .55; } }
+.viewer { display: grid; place-items: center; min-height: 420px; background: radial-gradient(circle at 50% 40%, var(--clay-soft), var(--paper)); border-radius: 12px; overflow: hidden; }
+model-viewer { width: 100%; height: 520px; --poster-color: transparent; }
+.viewer img { max-width: 100%; max-height: 520px; }
+.files { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.file { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; text-decoration: none; color: inherit; font-size: 0.88rem; }
+.file:first-child { border-color: var(--clay); color: var(--clay); font-weight: 600; }
+.actions { display: flex; gap: 8px; }
+.log summary { cursor: pointer; color: var(--muted); margin-top: 12px; }
+.log pre { max-height: 260px; overflow: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 8px; font-size: 0.78rem; white-space: pre-wrap; }
+.foot { padding: 8px 24px 24px; color: var(--muted); font-size: 0.8rem; }
+
+.angles legend small { display: block; color: var(--muted); font-size: 0.8rem; font-weight: 400; }
+.angle-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 6px; }
+.angle { position: relative; display: grid; place-items: center; height: 96px; border: 2px dashed var(--line); border-radius: 10px;
+         background: var(--clay-soft); color: var(--muted); font-size: 0.82rem; text-align: center; cursor: pointer; overflow: hidden; }
+.angle.over, .angle:focus-visible { border-color: var(--clay); outline: none; }
+.angle img { max-width: 100%; max-height: 92px; object-fit: contain; }
+.angle small { font-size: 0.72rem; }
+.angle .clear { position: absolute; top: 4px; right: 4px; padding: 0 7px; line-height: 1.4; border-radius: 99px; font-size: 0.85rem; }

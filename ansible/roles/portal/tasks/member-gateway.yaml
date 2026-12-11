@@ -1,0 +1,118 @@
+---
+- name: Validate the gateway hostnames and addresses
+  ansible.builtin.assert:
+    that:
+      - member_gateway_domain is match('^[a-z0-9][a-z0-9.-]*[.][a-z0-9]+$')
+      - member_gateway_portal_host is match('^[a-z0-9][a-z0-9.-]*[.][a-z0-9]+$')
+      - member_gateway_domain != member_gateway_portal_host
+      - member_gateway_bind is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$')
+      - member_gateway_npm_ip is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$')
+      - member_gateway_bind != '0.0.0.0'
+      - member_gateway_npm_ip != '0.0.0.0'
+    fail_msg: Set an explicit gateway interface, NPM source address and separate member application domain.
+
+- name: Inspect gateway authentication includes
+  ansible.builtin.stat:
+    path: "/etc/gnuvil-ai/{{ item }}"
+    follow: false
+  loop: "{{ ['member-gateway-headers.conf'] + (['builtin-gpu-identity-map.conf'] if member_gateway_builtin_gpu | bool else []) }}"
+  register: member_gateway_includes
+  no_log: true
+
+- name: Require protected nonempty gateway authentication includes
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.uid | default(-1) == 0
+      - item.stat.mode | default('') in ['0400', '0600']
+      - item.stat.size | default(0) > 0
+    fail_msg: Prepare the root-owned gateway authentication includes in /etc/gnuvil-ai.
+  loop: "{{ member_gateway_includes.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Check whether host Nginx is already installed
+  ansible.builtin.stat:
+    path: /usr/sbin/nginx
+  register: member_gateway_nginx
+
+- name: Install host Nginx without starting its default site
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+    auto_install_module_deps: false
+
+- name: Disable the distribution default site service on a fresh install
+  ansible.builtin.systemd_service:
+    name: nginx.service
+    enabled: false
+    state: stopped
+  when: not member_gateway_nginx.stat.exists and not ansible_check_mode
+
+- name: Prepare gateway runtime and cache directories for configuration validation
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /run/gnuvil-member-gateway
+    - /var/cache/gnuvil-member-gateway
+
+- name: Prepare the built-in GPU gateway static directory
+  ansible.builtin.file:
+    path: /var/www/gnuvil-member-gateway
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: member_gateway_builtin_gpu | bool
+
+- name: Install the built-in GPU service unavailable page
+  ansible.builtin.template:
+    src: member-gateway-unavailable.html.j2
+    dest: /var/www/gnuvil-member-gateway/unavailable.html
+    owner: root
+    group: root
+    mode: "0644"
+  when: member_gateway_builtin_gpu | bool
+
+- name: Install optional built-in GPU gateway routes
+  ansible.builtin.template:
+    src: member-gateway-builtin.conf.j2
+    dest: /etc/gnuvil-ai/member-gateway-builtin.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: member_gateway_builtin_gpu | bool
+  notify: Restart Gnuvil member gateway
+
+- name: Install validated host gateway configuration
+  ansible.builtin.template:
+    src: member-gateway.conf.j2
+    dest: /etc/gnuvil-ai/member-gateway.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/nginx -t -c %s
+  notify: Restart Gnuvil member gateway
+
+- name: Install the independent member gateway service
+  ansible.builtin.template:
+    src: gnuvil-member-gateway.service.j2
+    dest: /etc/systemd/system/gnuvil-member-gateway.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Gnuvil member gateway
+
+- name: Enable the configured member gateway
+  ansible.builtin.systemd_service:
+    name: gnuvil-member-gateway.service
+    daemon_reload: true
+    enabled: true
+    state: started
+  when: not ansible_check_mode

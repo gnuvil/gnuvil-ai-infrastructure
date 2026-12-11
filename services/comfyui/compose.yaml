@@ -16,7 +16,7 @@ services:
       COMFY_STUDIO_ONLY: ${COMFY_STUDIO_ONLY:-true}
     ports:
       - "127.0.0.1:8188:8188"
-      - "192.168.50.14:8188:8188"
+      - "${GNUVIL_GPU_PROXY_BIND:-127.0.0.2}:8188:8188"
     volumes:
       - ./entrypoint.sh:/usr/local/bin/gnuvil-comfyui:ro
       - ./gnuvil_lifecycle:/opt/ComfyUI/custom_nodes/gnuvil_lifecycle:ro

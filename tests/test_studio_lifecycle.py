@@ -76,6 +76,11 @@ class StudioLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     writer.close()
                     await writer.wait_closed()
                     return data
+                self.queue = {"current": 42, "queued": []}
+                body = (await call("POST", "/drain", b'{"hold":true}')).split(b"\r\n\r\n", 1)[1]
+                self.assertTrue(json.loads(body)["busy"])
+                self.assertTrue(json.loads(body)["drained"])
+                self.queue = {"current": None, "queued": []}
                 self.assertTrue(json.loads((await call("POST", "/drain", b"{}")).split(b"\r\n\r\n", 1)[1])["drained"])
                 self.assertFalse(json.loads((await call("POST", "/resume")).split(b"\r\n\r\n", 1)[1])["drained"])
             finally:

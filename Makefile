@@ -63,12 +63,13 @@ status:
 # make validate test PYTHON=services/portal/.venv/bin/python
 # On the VM use the root-only proxy environment; never put the token in Git.
 PORTAL_ENV ?= /etc/gnuvil-ai/portal.env
+PORTAL_UP_OPTIONS ?=
 
 portal-build:
 	docker compose --env-file "$(PORTAL_ENV)" build portal
 
 portal-up:
-	docker compose --env-file "$(PORTAL_ENV)" up --detach --no-deps --no-build --pull never portal
+	docker compose --env-file "$(PORTAL_ENV)" up --detach --no-deps --no-build --pull never $(PORTAL_UP_OPTIONS) portal
 
 portal-down:
 	docker compose --env-file "$(PORTAL_ENV)" stop portal

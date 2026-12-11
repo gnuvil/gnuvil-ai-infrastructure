@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>빚다 · 그림 한 장을 3D 캐릭터로</title>
+  <link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script type="module" src="/static/vendor/model-viewer.min.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <img src="/static/logo.svg" alt="" width="40" height="40">
+  <div>
+    <h1>빚다</h1>
+    <p>그림 한 장을 3D 캐릭터로 · 형태 → 색 → 뼈대까지</p>
+  </div>
+  <span id="who" class="who"></span>
+</header>
+
+<main class="layout">
+  <section class="panel upload">
+    <h2>새로 빚기</h2>
+    <form id="form">
+      <label id="drop" class="drop" tabindex="0">
+        <input id="file" type="file" name="image" accept="image/png,image/jpeg,image/webp" hidden>
+        <img id="thumb" alt="" hidden>
+        <span id="drop-hint"><b>캐릭터 그림을 끌어 놓거나 눌러서 고르세요</b><br>PNG · JPEG · WebP, 25 MB까지. 배경은 자동으로 지웁니다.</span>
+      </label>
+      <fieldset class="field angles">
+        <legend>다른 각도 <small>선택 · 같은 캐릭터의 옆·뒤 그림이 있으면 모양과 뒷면 색이 정확해집니다</small></legend>
+        <div class="angle-row">
+          <label class="angle" data-view="left" tabindex="0"><input type="file" accept="image/png,image/jpeg,image/webp" hidden>
+            <img alt="" hidden><span>옆모습<br><small>얼굴이 ← 쪽</small></span><button type="button" class="clear" hidden aria-label="지우기">×</button></label>
+          <label class="angle" data-view="back" tabindex="0"><input type="file" accept="image/png,image/jpeg,image/webp" hidden>
+            <img alt="" hidden><span>뒷모습</span><button type="button" class="clear" hidden aria-label="지우기">×</button></label>
+          <label class="angle" data-view="right" tabindex="0"><input type="file" accept="image/png,image/jpeg,image/webp" hidden>
+            <img alt="" hidden><span>옆모습<br><small>얼굴이 → 쪽</small></span><button type="button" class="clear" hidden aria-label="지우기">×</button></label>
+        </div>
+      </fieldset>
+      <label class="field">이름 <input id="name" name="name" maxlength="40"></label>
+      <fieldset class="field">
+        <legend>품질</legend>
+        <label class="choice"><input type="radio" name="quality" value="high" checked> 고품질 <small>약 13분 · 면 10만 개</small></label>
+        <label class="choice"><input type="radio" name="quality" value="standard"> 표준 <small>약 10분 · 면 4만 개</small></label>
+      </fieldset>
+      <label class="choice"><input type="checkbox" id="rig" checked> 자동 리깅 <small>뼈대와 스킨 가중치(SkinTokens)</small></label>
+      <label class="choice"><input type="checkbox" id="skirt"> 긴 치마 보정 <small>걸을 때 치마가 찢어지는 현상 완화</small></label>
+      <button id="submit" class="primary" type="submit" disabled>빚기 시작</button>
+      <p id="form-msg" class="msg" role="status"></p>
+    </form>
+    <details class="tips" open>
+      <summary>잘 빚어지는 그림</summary>
+      <ul>
+        <li><b>전신 · 정면</b>, 머리부터 발끝까지 잘리지 않게</li>
+        <li><b>팔을 몸에서 띄운 A포즈</b> — 팔이 몸통에 붙어 있으면 3D에서도 붙어 나옵니다</li>
+        <li><b>몸에 붙는 옷</b>이 가장 깔끔합니다. 넓은 소매·긴 치마는 뭉치기 쉬워요</li>
+        <li>정면만 올리면 등 뒤는 AI가 상상해서 칠합니다. <b>옆·뒤 그림(3면도)</b>을 함께 올리면 그 그림대로 입힙니다</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="panel jobs">
+    <h2>내 작업</h2>
+    <p id="empty" class="muted" hidden>아직 빚은 캐릭터가 없습니다.</p>
+    <ul id="list" class="list"></ul>
+  </section>
+
+  <section class="panel detail" id="detail" hidden>
+    <div class="detail-head">
+      <h2 id="d-name"></h2>
+      <span id="d-status" class="badge"></span>
+    </div>
+    <p id="d-msg" class="msg"></p>
+    <ol id="d-stages" class="stages"></ol>
+    <div class="viewer">
+      <model-viewer id="d-model" camera-controls auto-rotate auto-rotate-delay="1500" rotation-per-second="20deg"
+                    shadow-intensity="0.6" exposure="1.0" environment-image="neutral" interaction-prompt="none" hidden></model-viewer>
+      <img id="d-preview" alt="미리보기" hidden>
+      <p id="d-wait" class="muted">완성되면 여기서 돌려 볼 수 있습니다.</p>
+    </div>
+    <div id="d-files" class="files"></div>
+    <div class="actions">
+      <button id="d-cancel" type="button">취소</button>
+      <button id="d-resume" type="button">이어하기</button>
+      <button id="d-delete" type="button" class="danger">지우기</button>
+    </div>
+    <details class="log"><summary>단계 로그</summary><pre id="d-log"></pre></details>
+  </section>
+</main>
+<footer class="foot">Hunyuan3D 2.1 · Hunyuan3D-Paint 2.0 · SkinTokens · BiRefNet · Blender — 동아리 내부 비상업 사용</footer>
+</body>
+</html>

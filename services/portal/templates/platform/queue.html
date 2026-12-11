@@ -1,0 +1,198 @@
+{% from 'gpu_queue_labels.html' import lease_status, lease_tone, lease_steps, work_status, reason_text %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert, badge, empty %}
+{% if not gpu_queue.available %}{% call alert('warning') %}GPU 사용권의 실제 실행기가 연결되지 않았습니다. 새 요청·연장·반환은 실행기가 준비되면 사용할 수 있습니다. 기존 서비스 상태는 <a href="/services">서비스</a>에서 확인하세요.{% endcall %}{% endif %}
+
+<div id="queue-live" class="stack" hx-get="/platform/queue" hx-select="#queue-live" hx-swap="outerHTML" hx-trigger="every 10s" hx-sync="this:drop" data-live>
+  {% set host_gpu = gpu_queue.get('host_gpu') %}
+  {% if host_gpu == 'external' %}
+    {% call alert('warning') %}<strong>외부 GPU 작업 감지.</strong> 등록되지 않은 프로세스 또는 GPU를 할당받은 외부 컨테이너가 있습니다. GPU를 반환하면 대기열이 이어집니다.{% endcall %}
+  {% elif not gpu_queue.active and host_gpu == 'occupied' %}
+    {% call alert('warning') %}현재 사용권 없이 GPU가 점유되어 있습니다. GPU가 비면 대기열이 이어집니다.{% endcall %}
+  {% elif not gpu_queue.active and gpu_queue.available and host_gpu != 'idle' %}
+    {% call alert('warning') %}GPU가 비어 있는지 확인하고 있습니다.{% endcall %}
+  {% endif %}
+  <section class="card card-body" aria-labelledby="current-lease">
+    {% set lease = gpu_queue.active %}
+    <div class="card-header">
+      <h2 id="current-lease" class="card-title">{{ icon('gpu') }}현재 사용권</h2>
+      {% if lease %}<div class="row">{% if lease.own %}{{ badge('내 사용권', 'primary') }}{% endif %}{{ badge(lease_status(lease.status), lease_tone(lease.status)) }}</div>{% endif %}
+    </div>
+    {% if lease %}
+      {% if lease.drain_overdue %}{% call alert('warning') %}GPU 반환이 지연되고 있습니다. 진행 중인 작업과 서비스 상태를 확인하세요.{% endcall %}{% endif %}
+      {% if lease.status == 'recovery_required' and lease.builtin_key == 'llamacpp' and lease.reason in ['lease workload changed or cannot be verified', 'llama.cpp restart incomplete'] %}
+        {% call alert('warning') %}llama.cpp 상태를 확인 중입니다. 같은 컨테이너가 다시 준비되면 기존 사용권이 자동으로 복구됩니다. 컨테이너가 교체됐거나 GPU 상태를 확인할 수 없으면 운영진 확인이 필요합니다.{% endcall %}
+      {% elif lease.status in ['blocked', 'recovery_required'] %}
+        {% call alert('warning') %}GPU가 비었다고 확인할 때까지 다음 회원에게 넘기지 않습니다. 운영진이 확인한 뒤 대기열이 다시 진행됩니다.{% endcall %}
+      {% endif %}
+      <div class="lease-detail">
+        <div class="stack-sm">
+          <div class="lease-service">{{ lease.service_name }}</div>
+          <p class="muted small break">{% if lease.own %}내가 사용 중{% else %}{{ lease.holder_name ~ '님' if lease.holder_name else '다른 회원' }}{% if role == 'admin' %} · {{ lease.owner_uid }}{% endif %}{% endif %}</p>
+          {% if lease.status == 'ready' and lease.expires_at and gpu_queue.available %}
+            <div><span class="muted small">남은 시간</span><div class="lease-remaining" data-countdown="{{ lease.expires_at }}">{{ lease_view.minutes_remaining|minutes }}</div></div>
+            {% if lease_view.progress is not none %}<progress class="progress" max="100" value="{{ lease_view.progress }}" aria-label="사용 시간 경과 비율"></progress>{% endif %}
+          {% endif %}
+          {{ lease_steps(lease.status) }}
+        </div>
+        <dl class="dl">
+          <div><dt>요청 시각</dt><dd><time data-local-time datetime="{{ lease.created_at }}">{{ lease.created_at }}</time> · {% if lease.allocated_minutes %}{{ lease.allocated_minutes|minutes }} 배정{% else %}{{ lease.requested_minutes|minutes }} 신청{% endif %}</dd></div>
+          {% if lease.scheduled_at %}<div><dt>예약 시작</dt><dd><time data-local-time datetime="{{ lease.scheduled_at }}">{{ lease.scheduled_at }}</time></dd></div>{% endif %}
+          <div><dt>종료 예정</dt><dd>{% if lease.expires_at %}<time data-local-time datetime="{{ lease.expires_at }}">{{ lease.expires_at }}</time>{% elif lease.scheduled_end %}<time data-local-time datetime="{{ lease.scheduled_end }}">{{ lease.scheduled_end }}</time>{% else %}아직 확인할 수 없음{% endif %}</dd></div>
+          <div><dt>실제 작업 상태</dt><dd>{% if not gpu_queue.available or lease.status in ['blocked', 'recovery_required'] %}확인 불가{% elif lease.work_status %}{{ work_status(lease.work_status) }}{% if lease.work_checked_at %} · 확인 <time data-local-time="clock" datetime="{{ lease.work_checked_at }}">{{ lease.work_checked_at }}</time>{% endif %}{% if lease.exit_code is defined and lease.exit_code is not none %} · 종료 코드 {{ lease.exit_code }}{% endif %}{% else %}아직 확인할 수 없음{% endif %}</dd></div>
+          <div><dt>연장</dt><dd>{{ lease.extensions }} / {{ gpu_queue.max_extensions }}회 사용</dd></div>
+          {% if lease.reason %}<div><dt>상태 사유</dt><dd>{{ reason_text(lease.reason) }}</dd></div>{% endif %}
+        </dl>
+      </div>
+      <div class="lease-actions">
+        {% if lease.can_access and lease.status in ['ready', 'recovery_required'] and member_domain and lease.service_id in (gpu_queue.web_services or []) %}
+          <a class="btn btn-primary" href="https://member-{{ lease.service_id }}.{{ member_domain }}" rel="noopener noreferrer">{{ icon('external') }}GPU 웹 서비스 열기</a>
+        {% endif %}
+        {% if gpu_queue.available and lease.can_manage and lease.status == 'ready' %}
+          <form action="/platform/gpu-extend" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><input type="hidden" name="expected_extensions" value="{{ lease.extensions }}"><button class="btn btn-secondary" id="lease-extend" type="submit" {% if lease.extend_block %}disabled{% endif %}>{{ icon('clock') }}{{ gpu_queue.extension_minutes|minutes }} 연장</button></form>
+          <form action="/platform/gpu-release" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-release" type="submit" data-confirm="사용권을 일찍 반환할까요? 진행 중인 작업을 마친 뒤 서비스를 종료하고 다음 차례로 넘깁니다.">{{ icon('check') }}조기 반환 요청</button></form>
+        {% endif %}
+        {% if gpu_queue.available and lease.can_manage and lease.has_workload %}<form action="/platform/gpu-logs" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-ghost" id="lease-logs" type="submit">{{ icon('terminal') }}GPU 작업 로그 보기</button></form>{% endif %}
+        {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' %}<form action="/platform/gpu-recover" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-recover" type="submit">{{ icon('wrench') }}종료 상태 확인 및 복구</button></form>{% endif %}
+      </div>
+      {% if lease.own and lease.visibility is defined and lease.status in ['ready', 'recovery_required'] %}
+      <form action="/platform/gpu-sharing" method="post" class="platform-form">
+        <input type="hidden" name="lease_id" value="{{ lease.id }}">
+        {% with visibility=lease.visibility, accounts=lease.shared_accounts %}{% include 'platform/gpu_sharing.html' %}{% endwith %}
+        <div><button class="btn btn-secondary" type="submit">공개 범위 저장</button></div>
+      </form>
+      {% endif %}
+      {% if lease.extend_block and gpu_queue.available and lease.can_manage and lease.status == 'ready' %}<p class="hint">{{ lease.extend_block_reason or '현재 사용권을 연장할 수 없습니다.' }}</p>{% endif %}
+      {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' and not lease.builtin %}
+      <details class="disclosure" id="recover-absent" data-key="recover-absent"><summary>컨테이너가 없는 경우 복구</summary>
+        <div class="disclosure-body stack-sm">
+          <p class="small">호스트에서 관련 Docker 작업이 모두 끝났는지 확인하세요. 종료 코드는 기록되지 않습니다.</p>
+          <form action="/platform/gpu-recover-absent" method="post" class="stack-sm">
+            <input type="hidden" name="lease_id" value="{{ lease.id }}">
+            <label class="check"><input type="checkbox" class="checkbox" name="confirm" value="yes" required> 관련 Docker 작업이 끝났음을 확인했습니다.</label>
+            <div><button type="submit" class="btn btn-danger">부재 확인 후 대기열 복구</button></div>
+          </form>
+        </div>
+      </details>
+      {% endif %}
+      {% if role == 'admin' and gpu_queue.recovery_available %}
+      {% set takedown = lease.takedown %}
+      {% set takedown_pending = takedown and not takedown.finished_at %}
+      {% set restart = lease.restart %}
+      {% set restart_pending = restart and not restart.finished_at %}
+      {% if restart_pending %}{% call alert('info') %}llama.cpp 재시작 {% if restart.started_at %}진행 중{% else %}대기 중{% endif %}입니다.{% endcall %}
+      {% elif restart %}{% call alert('success' if restart.result == 'done' else 'warning') %}{{ restart.message }}{% endcall %}{% endif %}
+      {% if lease.builtin_key == 'llamacpp' and lease.status == 'ready' %}
+      <form action="/platform/gpu-restart" method="post">
+        <input type="hidden" name="lease_id" value="{{ lease.id }}">
+        <button type="submit" class="btn btn-secondary" id="lease-restart" data-confirm="llama.cpp를 재시작할까요? 진행 중인 요청이 있으면 재시작을 취소합니다. 사용권 종료 시각은 그대로 유지됩니다."{% if restart_pending or takedown_pending %} disabled{% endif %}>{{ icon('wrench') }}llama.cpp 재시작</button>
+      </form>
+      {% endif %}
+      {% if takedown_pending %}{% call alert('info') %}서비스를 내리는 중입니다{% if takedown.force %}(진행 중인 작업도 강제 종료){% endif %}. 끝나면 사용권이 종료되고 대기열이 이어집니다.{% endcall %}
+      {% elif takedown and takedown.result != 'done' %}{% call alert('warning') %}서비스 내리기가 멈췄습니다: {{ takedown.message }}{% endcall %}{% endif %}
+      <details class="disclosure" id="admin-takedown" data-key="admin-takedown"{% if lease.status in ['blocked', 'recovery_required'] %} open{% endif %}><summary>운영진: 서비스 내리고 사용권 끝내기</summary>
+        <div class="disclosure-body stack-sm">
+          <p class="small">새 작업을 막고 서비스를 정상 종료한 뒤, GPU가 비었는지 확인하고 사용권을 끝냅니다. 그다음 대기열이 이어집니다. 사용권 상태와 관계없이 쓸 수 있습니다.</p>
+          <form action="/platform/gpu-takedown" method="post" class="stack-sm">
+            <input type="hidden" name="lease_id" value="{{ lease.id }}">
+            <label class="check"><input type="checkbox" class="checkbox" name="force" value="yes"> 진행 중인 작업이 있어도 강제로 종료합니다. 저장되지 않은 결과는 사라집니다.</label>
+            <label class="check"><input type="checkbox" class="checkbox" name="confirm" value="yes" required> 이 사용권을 끝내고 서비스를 내립니다.</label>
+            <div><button type="submit" class="btn btn-danger" id="lease-takedown"{% if takedown_pending or restart_pending %} disabled{% endif %}>{{ icon('wrench') }}서비스 내리기</button></div>
+          </form>
+          <p class="hint">웹이 응답하지 않을 때는 AI 서버의 배포 폴더에서 <code>sudo python3 scripts/gpu-switch.py takedown --lease {{ lease.id }}</code>(강제 종료는 <code>--force</code> 추가)를 실행하세요.</p>
+        </div>
+      </details>
+      {% endif %}
+    {% else %}
+      {{ empty('gpu', '현재 활성 사용권이 없습니다.', '대기 중인 요청은 GPU가 비어 있음을 확인한 후 시작합니다.') }}
+    {% endif %}
+  </section>
+
+  <section class="card card-body" aria-labelledby="queue-title">
+    <div class="card-header"><div><h2 id="queue-title" class="card-title">{{ icon('queue') }}대기열 <span class="badge">{{ gpu_queue.waiting|length }}건</span></h2><p class="card-desc">예상 시작은 현재 사용권 만료와 앞선 요청 시간으로 계산한 값이며 보장되지 않습니다. 연장, 조기 반환, 작업 지연에 따라 달라집니다.</p></div></div>
+    <div class="stack">
+      <div data-gpu-timeline>{% include 'gpu_timeline.html' %}</div>
+      {% set reservations = gpu_queue.reservations %}
+      {% set manage_reservations = true %}
+      {% include 'gpu_reservations.html' %}
+      {% if gpu_queue.reservations_truncated %}<p class="hint">다가오는 예약과 내 예약을 표시합니다. 다른 날짜의 예약 가능 시각은 신청 폼에서 확인하세요.</p>{% endif %}
+      {% if gpu_queue.truncated %}{% call alert('warning') %}대기열 일부만 표시합니다.{% endcall %}{% endif %}
+      {% if not gpu_queue.waiting %}
+        <p class="empty-state">대기 중인 요청이 없습니다.</p>
+      {% else %}
+      <div class="table-wrap"><table class="table table-stack queue-table">
+        <thead><tr><th scope="col">순서</th><th scope="col">서비스</th><th scope="col">신청</th><th scope="col">사용 시간</th><th scope="col">예상 시작</th><th scope="col"><span class="sr-status">작업</span></th></tr></thead>
+        <tbody>
+        {% for item in gpu_queue.waiting %}
+          <tr{% if item.own %} class="is-mine"{% endif %}>
+            <td data-label="순서"><span class="queue-position">{{ loop.index }}</span></td>
+            <td data-label="서비스"><span class="item-head"><strong>{{ item.service_name }}</strong>{% if item.own %}{{ badge('내 요청', 'primary') }}{% endif %}</span><span class="muted small break">{% if item.holder_name and not item.own %}{{ item.holder_name }}{% endif %}{% if role == 'admin' and not item.own %} {{ item.owner_uid }}{% endif %}</span></td>
+            <td data-label="신청"><time data-local-time datetime="{{ item.created_at }}">{{ item.created_at }}</time></td>
+            <td data-label="사용 시간">{% if item.duration_mode == 'until' %}다음 예약 전까지{% elif item.duration_mode == 'flexible' %}{{ item.minimum_minutes|minutes }}~{{ item.requested_minutes|minutes }}{% else %}{{ item.requested_minutes|minutes }}{% endif %}{% if item.estimated_minutes and item.duration_mode != 'fixed' %}<span class="muted small"> · {{ item.estimated_minutes|minutes }} 예상</span>{% endif %}</td>
+            <td data-label="예상 시작">{% if item.estimated_start_at %}<time data-local-time="clock" datetime="{{ item.estimated_start_at }}">{{ item.estimated_start_at }}</time>{% else %}<span class="muted">예상 시작 미정</span>{% endif %}</td>
+            <td data-label="">{% if item.can_manage %}<form action="/platform/gpu-cancel" method="post"><input type="hidden" name="lease_id" value="{{ item.id }}"><button class="btn btn-secondary btn-sm" id="cancel-{{ item.id }}" type="submit" data-confirm="{{ item.service_name }} 대기 요청을 취소할까요? 다시 신청하면 맨 뒤 순서가 됩니다.">대기 취소</button></form>{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+{% if gpu_queue.available %}
+{% set eligible = services|selectattr('status', 'equalto', 'approved')|selectattr('spec.gpu')|selectattr('current_revision')|selectattr('current_revision.gpu_checked_at')|list %}
+{% set member_gpu_services = (eligible|selectattr('spec.mode', 'equalto', 'job')|list) + (eligible|selectattr('spec.mode', 'equalto', 'service')|selectattr('id', 'in', (gpu_queue.web_services or []))|list) %}
+{% set builtins = gpu_queue.builtins or {} %}
+{% set selected = requested_gpu_service %}
+<section class="card card-body" id="gpu-request" aria-labelledby="gpu-request-title" tabindex="-1">
+  <div class="card-header"><div><h2 id="gpu-request-title" class="card-title">{{ icon('calendar') }}GPU 사용권 요청</h2><p class="card-desc">일반 대기열에 참여하거나 한국 표준시(KST)로 시작 시각을 예약하세요.</p></div></div>
+  {% if member_gpu_services or builtins %}
+  {% if selected and selected not in member_gpu_services|map(attribute='id')|list
+        and (not selected.startswith('builtin:') or selected[8:] not in builtins) %}
+  {% call alert('warning') %}지정한 서비스에 현재 사용권을 요청할 수 없습니다. 다른 서비스를 선택할 수 있습니다.{% endcall %}
+  {% endif %}
+  <form action="/platform/gpu-request" method="post" class="platform-form" data-reservation-form>
+    <div class="form-grid">
+      <label class="field"><span class="label">서비스</span>
+        <select class="select" name="id" required>
+          <option value="">서비스 선택</option>
+          {% for key, name in builtins.items() %}<option value="builtin:{{ key }}"{% if key in ["comfyui", "llamacpp", "bitda"] %} data-shareable{% endif %}{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
+          {% for service in member_gpu_services %}<option value="{{ service.id }}"{% if service.id in gpu_queue.web_services %} data-shareable{% endif %}{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="field"><span class="label" data-duration-label>사용 시간</span>
+        <select class="select" name="minutes">{% for minutes in policy.leases.durations_minutes %}<option value="{{ minutes }}" {{ 'selected' if minutes == policy.leases.default_minutes else '' }}>{{ minutes|minutes }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <div class="form-grid">
+      <label class="field"><span class="label">이용 방식</span>
+        <select class="select" name="mode"><option value="queue">일반 대기열</option><option value="reservation">시간 지정 예약</option></select>
+      </label>
+      <label class="field" data-duration-mode><span class="label">사용 시간 방식</span>
+        <select class="select" name="duration_mode"><option value="fixed">고정 시간</option><option value="flexible">유연한 시간</option><option value="until">다음 예약 전까지 사용</option></select>
+      </label>
+      <label class="field" data-minimum-duration hidden><span class="label">최소 사용 시간 (분)</span>
+        <input class="input" name="minimum_minutes" type="number" disabled min="{{ policy.leases.durations_minutes|min }}" value="{{ policy.leases.durations_minutes|min }}">
+        <span class="hint">최소 시간 이상이면 희망 시간보다 짧게 배정될 수 있습니다.</span>
+      </label>
+    </div>
+    {% include 'platform/gpu_sharing.html' %}
+    <p class="hint" data-until-hint hidden>다음 예약 전의 남는 시간을 정책 범위까지 사용합니다. 차례가 올 때 남은 예약이 없으면 기본 사용 시간을 적용합니다.</p>
+    <div class="stack-sm" data-reservation-fields hidden>
+      <div class="form-grid">
+        <label class="field"><span class="label">예약 날짜 (KST)</span><input class="input" type="date" name="date" min="{{ gpu_queue.reservation_from }}" max="{{ gpu_queue.reservation_until }}"></label>
+        <label class="field"><span class="label">예약 가능한 시작 시각</span><select class="select" name="scheduled_at"><option value="">날짜를 선택하세요</option></select></label>
+      </div>
+      <p class="hint">최대 {{ policy.leases.reservations.horizon_days }}일 앞까지, 1인당 {{ policy.leases.reservations.max_per_member }}건을 예약할 수 있습니다. 예약 시작 시 서비스가 준비되며 지연 시에도 종료 예정 시각은 유지됩니다.</p>
+      <p class="small" data-reservation-feedback role="status" aria-live="polite"></p>
+    </div>
+    <div class="stack-sm">
+      <p class="small" data-gpu-preview role="status" aria-live="polite"></p>
+      <p class="hint">미리보기는 예상 일정입니다. 배정 시간과 GPU 사용권은 실행 시점의 대기열 및 GPU 상태에 따라 결정됩니다.</p>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{ icon('plus') }}GPU 사용권 요청</button></div>
+  </form>
+  {% else %}{{ empty('lock', '요청할 수 있는 서비스가 없습니다.', '현재 승인과 CPU·V100 호환성 검증이 완료된 GPU 서비스가 없습니다.') }}{% endif %}
+</section>
+{% endif %}

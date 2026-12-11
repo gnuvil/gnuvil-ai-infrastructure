@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="빚다">
+  <!-- a hand-thrown pot whose surface turns into a low-poly mesh: drawing -> clay -> 3D -->
+  <rect width="64" height="64" rx="14" fill="#c8794f"/>
+  <path d="M22 13h20l-2 5c7 4 11 10 11 17 0 10-8 17-19 17s-19-7-19-17c0-7 4-13 11-17z" fill="#f3e3d6"/>
+  <path d="M24 18h16M32 18l-11 9 11 6 11-6zM21 27l-4 9 15-3M43 27l4 9-15-3M17 36l15 16 15-16M32 33v19"
+        fill="none" stroke="#9b5636" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="32" cy="33" r="2.2" fill="#9b5636"/>
+</svg>

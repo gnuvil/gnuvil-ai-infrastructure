@@ -1,0 +1,503 @@
+"""GPU lease state machine with an injected, safety-checking runtime.
+
+The runtime shares the existing host GPU lock, performs only graceful operations,
+and positively identifies the managed workload.
+"""
+
+from contextlib import closing
+from datetime import datetime, timedelta
+import json
+import logging
+import re
+import subprocess
+
+from platform_sandbox import RuntimeRefused, WorkloadChanged
+from service_runtime import ControlRefused, TakedownRefused
+
+from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, gpu_drain_overdue, next_reservation, pending_reservations,
+                            reservation_end, reservation_notice, reservation_padding, timestamp, utcnow, validate_spec)
+
+LOG = logging.getLogger("gnuvil.controller")
+# A ready lease keeps its state through check failures shorter than this; the gateway
+# re-verifies the workload on every request in the meantime.
+TRANSIENT_GRACE = timedelta(seconds=90)
+RESTART_INCOMPLETE = "llama.cpp restart incomplete"
+WORKLOAD_MISMATCH = "lease workload changed or cannot be verified"
+# Reasons that mean a workload can be rechecked against its recorded identity.
+SELF_HEALING = frozenset({"runtime check failed", "controller restarted; verify GPU and workload",
+                          "workload status could not be verified", RESTART_INCOMPLETE})
+
+
+class Scheduler:
+    def __init__(self, store, runtime):
+        self.store = store
+        self.runtime = runtime
+        self.warned_drain_lease_id = None
+        self.failing_since = {}
+        self.heal_logged = set()
+
+    def recover_after_restart(self):
+        """Do not assume a persisted state still matches the GPU or containers."""
+        with self.runtime.exclusive(), self.store.transaction() as db:
+            db.execute("""UPDATE leases SET status='recovery_required', reason='controller restarted; verify GPU and workload'
+                          WHERE status IN ('starting','ready','draining','stopping','blocked')""")
+
+    def _update(self, lease_id, expected, state, reason=None, **fields):
+        columns = {"started_at", "expires_at", "ended_at"}
+        if set(fields) - columns:
+            raise ValueError("unsupported state field")
+        assignments = ["status=?", "reason=?"] + [f"{key}=?" for key in fields]
+        with self.store.transaction() as db:
+            result = db.execute(f"UPDATE leases SET {', '.join(assignments)} WHERE id=? AND status=?",
+                                (state, reason, *fields.values(), lease_id, expected))
+            return result.rowcount == 1
+
+    def tick(self, now=None):
+        """Make at most one state transition while holding the shared GPU lock."""
+        realtime = now is None
+        now = now or utcnow()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("scheduler time must be timezone-aware")
+        with self.runtime.exclusive():
+            with closing(self.store.connect()) as db:
+                operation = db.execute("SELECT * FROM gpu_admin_takedowns WHERE finished_at IS NULL ORDER BY id LIMIT 1").fetchone()
+            if operation:
+                # Administrator operations run under the same GPU lock as lease transitions.
+                if operation["operation"] == "restart":
+                    self._restart(operation, now)
+                else:
+                    self._takedown(operation)
+                return
+            with closing(self.store.connect()) as db:
+                active = db.execute("""SELECT l.*, (SELECT min(e.recorded_at) FROM gpu_lease_events e
+                    WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at
+                    FROM leases l WHERE l.status IN ('starting','ready','draining','stopping','blocked','recovery_required')""").fetchone()
+            if active:
+                self._active(active, now)
+                return_state = {"draining": "이전 작업의 안전한 종료를 기다리는 중입니다.",
+                                "stopping": "이전 서비스의 GPU 반환을 확인하는 중입니다.",
+                                "recovery_required": "GPU 복구에 운영진의 확인이 필요합니다.",
+                                "blocked": "GPU 복구에 운영진의 확인이 필요합니다."}
+                self._reservation_tick(now, return_state.get(active["status"], "이전 사용권이 아직 종료되지 않았습니다."))
+            else:
+                self._start_next(now, realtime=realtime)
+
+    def _reservation_tick(self, now, delay=None):
+        reminder = timedelta(minutes=self.store.policy["leases"]["reservations"]["reminder_minutes"])
+        with closing(self.store.connect()) as db:
+            pending = pending_reservations(db)
+        if not pending or datetime.fromisoformat(pending[0]["scheduled_at"]) > now + reminder:
+            return
+        with self.store.transaction() as db:
+            for row in pending_reservations(db):
+                start = datetime.fromisoformat(row["scheduled_at"])
+                if start > now + reminder:
+                    break
+                if reservation_end(row) <= now:
+                    db.execute("UPDATE leases SET status='failed', reason='예약 종료까지 GPU를 할당하지 못했습니다.', ended_at=? WHERE id=?",
+                               (timestamp(now), row["id"]))
+                elif start <= now and delay:
+                    changed = db.execute("UPDATE leases SET reservation_delay=? WHERE id=? AND reservation_delay IS NULL",
+                                         (delay, row["id"])).rowcount
+                    if changed:
+                        reservation_notice(db, row["id"], "reservation_delayed")
+                    else:
+                        db.execute("UPDATE leases SET reservation_delay=? WHERE id=? AND reservation_delay<>?",
+                                   (delay, row["id"], delay))
+                elif start > now:
+                    changed = db.execute("UPDATE leases SET reservation_reminded=1 WHERE id=? AND reservation_reminded=0",
+                                         (row["id"],)).rowcount
+                    if changed:
+                        reservation_notice(db, row["id"], "reservation_upcoming")
+
+    def _current(self, db, lease_id):
+        builtin = db.execute("""SELECT b.service, l.owner_uid, l.service_id FROM builtin_gpu_leases b
+            JOIN leases l ON l.id=b.lease_id WHERE b.lease_id=?""", (lease_id,)).fetchone()
+        if builtin:
+            if builtin["service"] not in getattr(self.runtime, "builtins", {}):
+                return None
+            return {"id": lease_id, "owner_uid": builtin["owner_uid"], "service_id": builtin["service_id"], "builtin": builtin["service"]}
+        row = db.execute("""SELECT l.*, b.revision_id, b.spec AS bound_spec,
+                                   s.status AS service_status, s.deleted_at, s.spec AS service_spec,
+                                   r.status AS revision_status, r.spec AS revision_spec,
+                                   c.checked_by, c.checked_at, c.cpu_evidence, c.gpu_evidence
+                            FROM leases l JOIN gpu_lease_bindings b ON b.lease_id=l.id
+                            JOIN services s ON s.id=l.service_id
+                            JOIN service_revisions r ON r.id=b.revision_id AND r.service_id=l.service_id
+                            LEFT JOIN gpu_compatibility_checks c ON c.revision_id=r.id
+                            WHERE l.id=?""", (lease_id,)).fetchone()
+        try:
+            spec = validate_spec(json.loads(row["bound_spec"]), self.store.policy) if row else None
+            valid = (row and row["service_status"] == "approved" and row["deleted_at"] is None
+                     and row["revision_status"] == "approved" and spec["gpu"]
+                     and all(row[key] for key in ("checked_by", "checked_at", "cpu_evidence", "gpu_evidence"))
+                     and spec["id"] == row["service_id"] and row["gpu_group"] == row["service_id"]
+                     and json.loads(row["service_spec"]) == spec and json.loads(row["revision_spec"]) == spec)
+        except (TypeError, ValueError, KeyError):
+            return None
+        if not valid:
+            return None
+        return {"id": row["id"], "owner_uid": row["owner_uid"], "service_id": row["service_id"],
+                "revision_id": row["revision_id"], "spec": spec}
+
+    def _start_next(self, now, *, realtime):
+        # False and unknown both block; missing telemetry cannot prove the GPU is idle.
+        try:
+            idle = self.runtime.gpu_idle() is True
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, ControlRefused, RuntimeRefused):
+            idle = False
+        now = utcnow() if realtime else now
+        self._reservation_tick(now, None if idle else "GPU가 사용 중이거나 유휴 상태를 확인할 수 없습니다.")
+        if not idle:
+            return
+        startup, shutdown = reservation_padding(self.store.policy)
+        with self.store.transaction() as db:
+            reservation = db.execute("""SELECT * FROM leases WHERE status='queued'
+                AND scheduled_at IS NOT NULL ORDER BY scheduled_at LIMIT 1""").fetchone()
+            start = datetime.fromisoformat(reservation["scheduled_at"]) if reservation else None
+            if start and start <= now:
+                row = reservation
+            else:
+                waiting = db.execute("SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL ORDER BY id")
+                # A skipped request cannot meet its minimum anywhere later in
+                # this shrinking gap, so filling the gap preserves its next slot.
+                row = next((item for item in waiting if allocation_minutes(
+                    item, now + startup, start, shutdown, self.store.policy) is not None), None)
+            if not row:
+                return
+            lease = self._current(db, row["id"])
+            if not lease:
+                db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=? AND status='queued'",
+                           (timestamp(utcnow()), row["id"]))
+                return
+            updated = db.execute("UPDATE leases SET status='starting', reservation_delay=NULL WHERE id=? AND status='queued'", (row["id"],))
+            if updated.rowcount != 1:
+                return
+        try:
+            authorized = self.runtime.is_current_member(lease["owner_uid"]) is True
+            ready = authorized and self.runtime.preflight(lease) is True
+        except Exception:
+            ready = False
+        if not ready:
+            self._update(lease["id"], "starting", "failed", "identity or preflight unverified", ended_at=timestamp(utcnow()))
+            return
+        # A committed starting state survives a crash; the write fence prevents
+        # approval changes while the bounded runtime launch is in progress.
+        with self.store.transaction() as db:
+            current = self._current(db, lease["id"])
+            state = db.execute("SELECT status FROM leases WHERE id=?", (lease["id"],)).fetchone()
+            if not state or state["status"] != "starting":
+                return
+            if current != lease:
+                db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=?",
+                           (timestamp(utcnow()), lease["id"]))
+                return
+            current_time = utcnow() if realtime else now
+            if row["scheduled_at"] and current_time >= reservation_end(row):
+                db.execute("UPDATE leases SET status='failed', reason=?, ended_at=? WHERE id=?",
+                           ("예약 종료까지 서비스를 준비하지 못했습니다.", timestamp(current_time), row["id"]))
+                return
+            upcoming = next_reservation(db)
+            if (not row["scheduled_at"] and allocation_minutes(
+                    row, current_time + startup, upcoming, shutdown, self.store.policy) is None):
+                db.execute("UPDATE leases SET status='queued' WHERE id=?", (row["id"],))
+                return
+            try:
+                proof = self.runtime.start(lease)
+                if "builtin" in lease:
+                    if not proof or not proof.get("targets"):
+                        raise ValueError("invalid built-in workload proof")
+                    db.execute("UPDATE builtin_gpu_leases SET workload=?, work_status='starting' WHERE lease_id=?",
+                               (json.dumps(proof, sort_keys=True), lease["id"]))
+                elif getattr(self.runtime, "requires_persisted_proof", False):
+                    if (not isinstance(proof, dict) or set(proof) != {"container_id", "started_at", "image_id", "gpu_uuid"}
+                            or not isinstance(proof["container_id"], str) or not re.fullmatch(r"[a-f0-9]{64}", proof["container_id"])
+                            or not isinstance(proof["image_id"], str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", proof["image_id"])
+                            or not isinstance(proof["gpu_uuid"], str) or not re.fullmatch(r"GPU-[a-fA-F0-9-]{36}", proof["gpu_uuid"])
+                            or not isinstance(proof["started_at"], str)):
+                        raise ValueError("invalid workload identity")
+                    started = datetime.fromisoformat(proof["started_at"].replace("Z", "+00:00"))
+                    if started.tzinfo is None or started.utcoffset() is None:
+                        raise ValueError("invalid workload start time")
+                    db.execute("INSERT INTO gpu_lease_workloads(lease_id, container_id, started_at, image_id, gpu_uuid) VALUES (?, ?, ?, ?, ?)",
+                               (lease["id"], proof["container_id"], proof["started_at"], proof["image_id"], proof["gpu_uuid"]))
+            except Exception:
+                db.execute("UPDATE leases SET status='recovery_required', reason='start failed; inspect workload and GPU' WHERE id=?",
+                           (lease["id"],))
+
+    def _takedown(self, request):
+        """Stop the lease's workload for an administrator, then end the lease once the GPU is idle."""
+        lease_id = request["lease_id"]
+
+        def finish(result, message):
+            with self.store.transaction() as db:
+                db.execute("""UPDATE gpu_admin_takedowns SET finished_at=?, result=?, message=?
+                              WHERE id=? AND finished_at IS NULL""", (timestamp(utcnow()), result, message[:300], request["id"]))
+
+        with self.store.transaction() as db:
+            db.execute("UPDATE gpu_admin_takedowns SET started_at=coalesce(started_at, ?) WHERE id=?",
+                       (timestamp(utcnow()), request["id"]))
+            lease = db.execute("SELECT status, service_id FROM leases WHERE id=?", (lease_id,)).fetchone()
+        if not lease or lease["status"] not in ACTIVE:
+            finish("refused", "이미 끝난 사용권입니다.")
+            return
+        if not callable(getattr(self.runtime, "takedown", None)):
+            finish("failed", "이 실행기는 서비스 내리기를 지원하지 않습니다. 서버 배포 폴더에서 `sudo python3 scripts/gpu-switch.py takedown --lease 번호`를 실행하세요.")
+            return
+        try:
+            self.runtime.takedown(lease["service_id"], lease_id, force=bool(request["force"]))
+            # The strongest idle check the runtime has: no GPU-capable container and no GPU process.
+            if self.runtime.gpu_idle() is not True:
+                raise TakedownRefused("서비스는 내렸지만 GPU를 쓰는 다른 컨테이너나 프로세스가 남아 있습니다. nvidia-smi와 docker ps를 확인하세요.")
+        except TakedownRefused as error:
+            LOG.warning("GPU lease %d takedown stopped: %s", lease_id, error)
+            finish("refused", str(error))
+            return
+        except Exception as error:
+            LOG.warning("GPU lease %d takedown failed: %s: %s", lease_id, type(error).__name__, str(error)[:300])
+            finish("failed", f"서비스를 내리지 못했습니다({type(error).__name__}). 서버 배포 폴더에서 `sudo python3 scripts/gpu-switch.py takedown --lease {lease_id} --force`를 실행하세요.")
+            return
+        ended = timestamp(utcnow())
+        with self.store.transaction() as db:
+            db.execute(f"""UPDATE leases SET status='failed', reason='admin_takedown', ended_at=?
+                WHERE id=? AND status IN ({','.join('?' * len(ACTIVE))})""", (ended, lease_id, *ACTIVE))
+            db.execute("""UPDATE builtin_gpu_leases SET work_status='failed', checked_at=?, recovered_by=?, recovered_at=?
+                          WHERE lease_id=?""", (ended, request["actor_uid"], ended, lease_id))
+            db.execute("UPDATE gpu_lease_workloads SET work_status='failed', checked_at=? WHERE lease_id=?", (ended, lease_id))
+            db.execute("""UPDATE gpu_admin_takedowns SET finished_at=?, result='done', message='서비스를 내리고 사용권을 끝냈습니다.'
+                          WHERE id=?""", (ended, request["id"]))
+        self.failing_since.pop(lease_id, None)
+        LOG.warning("GPU lease %d was taken down by an administrator", lease_id)
+
+    def _restart(self, request, now):
+        lease_id = request["lease_id"]
+
+        def finish(result, message):
+            with self.store.transaction() as db:
+                db.execute("""UPDATE gpu_admin_takedowns SET finished_at=?, result=?, message=? WHERE id=?""",
+                           (timestamp(utcnow()), result, message, request["id"]))
+
+        def may_start(ready_seconds):
+            with closing(self.store.connect()) as db:
+                lease = db.execute("SELECT status, expires_at FROM leases WHERE id=?", (lease_id,)).fetchone()
+            return bool(lease and lease["status"] == "ready" and lease["expires_at"]
+                        and datetime.fromisoformat(lease["expires_at"]) > utcnow() + timedelta(seconds=ready_seconds))
+
+        if request["started_at"]:
+            with self.store.transaction() as db:
+                db.execute("""UPDATE leases SET status='recovery_required', reason=?
+                    WHERE id=? AND (status='ready' OR (status='recovery_required'
+                    AND reason='controller restarted; verify GPU and workload'))""",
+                    (RESTART_INCOMPLETE, lease_id))
+            finish("failed", "재시작 중 Controller가 중단되었습니다. 현재 사용권의 서비스 상태를 확인하세요.")
+            return
+        with self.store.transaction() as db:
+            lease = db.execute("SELECT status, expires_at FROM leases WHERE id=?", (lease_id,)).fetchone()
+            db.execute("UPDATE gpu_admin_takedowns SET started_at=? WHERE id=?", (timestamp(now), request["id"]))
+        if (not lease or lease["status"] != "ready" or not lease["expires_at"]
+                or datetime.fromisoformat(lease["expires_at"]) <= now):
+            finish("refused", "사용 중인 사용권이 아니어서 재시작하지 않았습니다.")
+            return
+        try:
+            restarted = self.runtime.restart_llamacpp(lease_id, datetime.fromisoformat(lease["expires_at"]), may_start)
+        except TakedownRefused as error:
+            finish("refused", str(error))
+        except Exception:
+            LOG.exception("llama.cpp restart failed for lease %d", lease_id)
+            self._update(lease_id, "ready", "recovery_required", RESTART_INCOMPLETE)
+            finish("failed", "llama.cpp 재시작을 확인할 수 없습니다. 서비스 상태와 Controller 로그를 확인하세요.")
+        else:
+            if restarted is False:
+                ended = timestamp(utcnow())
+                with self.store.transaction() as db:
+                    db.execute("""UPDATE leases SET status='completed', reason='lease ended', ended_at=?
+                        WHERE id=? AND status IN ('ready','draining')""", (ended, lease_id))
+                finish("refused", "서비스는 정상 종료했지만 사용권이 반환 중이거나 종료가 가까워 다시 시작하지 않았습니다.")
+                return
+            finish("done", "llama.cpp를 재시작했습니다. 사용권 종료 시각은 유지됩니다.")
+
+    def _recent_exit(self, lease_id, now):
+        check = getattr(self.runtime, "recent_llamacpp_exit", None)
+        return callable(check) and check(lease_id, now) is True
+
+    def _heal(self, row, now):
+        """Continue a lease whose failed check said nothing about its workload, once that workload is verified again.
+
+        Still running: back to ready (or draining when expired or returned), or back to
+        starting if it never became ready. Exited: closed like a normal stop, but only
+        once the GPU is confirmed idle. Anything unverifiable stays for an administrator.
+        """
+        lease_id = row["id"]
+        try:
+            reconcile = getattr(self.runtime, "reconcile_restart", None)
+            try:
+                matches = row["reason"] != WORKLOAD_MISMATCH and self.runtime.lease_workload_matches(row["service_id"], lease_id) is True
+            except WorkloadChanged:
+                matches = False
+            if not matches and (not callable(reconcile) or reconcile(lease_id) is not True):
+                return
+            result = self.runtime.work_result(row["service_id"], lease_id) if hasattr(self.runtime, "work_result") else "running"
+            idle = (result in {"completed", "failed"} and not self._recent_exit(lease_id, now)
+                    and self.runtime.gpu_idle() is True)
+        except Exception as error:
+            if lease_id not in self.heal_logged:
+                LOG.warning("GPU lease %d is still unverified: %s: %s", lease_id, type(error).__name__, str(error)[:300])
+                self.heal_logged.add(lease_id)
+            return
+        ended = None
+        if result in {"completed", "failed"}:
+            if not idle:
+                return  # The GPU must be seen free before anyone else can have it.
+            target, reason, ended = result, "workload exited", timestamp(now)
+        elif result != "running":
+            return
+        elif not row["expires_at"]:
+            target, reason = "starting", None  # Readiness decides again and sets the expiry.
+        elif datetime.fromisoformat(row["expires_at"]) <= now or row["release_requested_at"]:
+            expired = datetime.fromisoformat(row["expires_at"]) <= now
+            target, reason = "draining", "lease expired" if expired else "released early"
+        else:
+            if row["reason"] == RESTART_INCOMPLETE:
+                try:
+                    if not callable(reconcile) or reconcile(lease_id) is not True:
+                        return
+                except (RuntimeError, OSError, ValueError):
+                    return
+            target, reason = "ready", None
+        with self.store.transaction() as db:
+            changed = db.execute("""UPDATE leases SET status=?, reason=?, ended_at=coalesce(?, ended_at)
+                                    WHERE id=? AND status='recovery_required' AND reason=?""",
+                                 (target, reason, ended, lease_id, row["reason"])).rowcount
+            if changed and target in {"ready", "starting"}:
+                self._quiet_recovery(db, lease_id, now)
+        if changed:
+            self.heal_logged.discard(lease_id)
+            self.failing_since.pop(lease_id, None)
+            LOG.warning("GPU lease %d verified again after '%s'; now %s", lease_id, row["reason"], target)
+
+    @staticmethod
+    def _quiet_recovery(db, lease_id, now):
+        """A hiccup the member never heard about stays silent; one they heard about ends with the update."""
+        unsent = db.execute("""SELECT 1 FROM discord_outbox WHERE category='lease' AND object_id=?
+                               AND event='recovery_required' AND delivered_at IS NULL""", (lease_id,)).fetchone()
+        if unsent:
+            db.execute("""UPDATE discord_outbox SET delivered_at=?, last_error='stale'
+                          WHERE category='lease' AND object_id=? AND delivered_at IS NULL
+                          AND event IN ('recovery_required', 'ready', 'starting')""", (timestamp(now), lease_id))
+
+    def _active(self, row, now):
+        state, lease_id = row["status"], row["id"]
+        if state == "recovery_required" and (row["reason"] in SELF_HEALING or row["reason"] == WORKLOAD_MISMATCH):
+            self._heal(row, now)
+            return
+        if state in {"blocked", "recovery_required"}:
+            return
+        try:
+            self._advance(row, now)
+        except WorkloadChanged as error:
+            # A different container or another GPU workload is never waited out.
+            LOG.warning("GPU lease %d workload changed while %s: %s", lease_id, state, error)
+            self.failing_since.pop(lease_id, None)
+            self._update(lease_id, state, "recovery_required", WORKLOAD_MISMATCH)
+        except Exception as error:
+            LOG.warning("GPU lease %d check failed while %s: %s: %s", lease_id, state, type(error).__name__, str(error)[:300])
+            # One slow docker, nvidia-smi or probe call must not strand a lease in any
+            # step. Nothing moves to the next member while a check is failing.
+            first = self.failing_since.setdefault(lease_id, now)
+            if now - first < TRANSIENT_GRACE:
+                if state == "ready" and datetime.fromisoformat(row["expires_at"]) <= now:
+                    # Expiry needs no runtime call; the drain step re-verifies the workload.
+                    with self.store.transaction() as db:
+                        db.execute("""UPDATE leases SET status='draining', reason='lease expired'
+                                      WHERE id=? AND status='ready' AND expires_at<=?""", (lease_id, timestamp(now)))
+                return
+            self.failing_since.pop(lease_id, None)
+            self._update(lease_id, state, "recovery_required", "runtime check failed")
+        else:
+            self.failing_since.pop(lease_id, None)
+
+    def _advance(self, row, now):
+        """One verified step for an active lease; `_active` judges any exception."""
+        state, lease_id = row["status"], row["id"]
+        # CLI administrators may override leases while holding the same GPU
+        # lock. Before every later transition, positively verify that the
+        # exact lease-bound workload is still the one running. A stale or
+        # unverifiable observation must never drain or stop a replacement.
+        if state in {"ready", "draining", "stopping"}:
+            if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                self._update(lease_id, state, "recovery_required", WORKLOAD_MISMATCH)
+                return
+        if state == "starting":
+            readiness = self.runtime.readiness(row["service_id"], lease_id)
+            if readiness == "ready":
+                if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                    self._update(lease_id, state, "recovery_required", WORKLOAD_MISMATCH)
+                else:
+                    # Recheck the next booking under the same write lock as the expiry.
+                    with self.store.transaction() as db:
+                        upcoming = next_reservation(db)
+                        _, shutdown = reservation_padding(self.store.policy)
+                        if row["scheduled_at"]:
+                            expires = min(reservation_end(row), upcoming - shutdown) if upcoming else reservation_end(row)
+                            minutes = None
+                        else:
+                            minutes = allocation_minutes(row, now, upcoming, shutdown, self.store.policy)
+                            expires = now + timedelta(minutes=minutes or 0)
+                        if expires <= now:
+                            db.execute("""UPDATE leases SET status='draining', reason='allocation window no longer fits', expires_at=?
+                                WHERE id=? AND status='starting'""", (timestamp(expires), lease_id))
+                            if row["scheduled_at"]:
+                                reservation_notice(db, lease_id, "reservation_failed")
+                        else:
+                            db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?, allocated_minutes=?
+                                WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), minutes, lease_id))
+            elif readiness in {"completed", "failed"}:
+                if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                    self._update(lease_id, state, "recovery_required", WORKLOAD_MISMATCH)
+                elif not self._recent_exit(lease_id, now) and self.runtime.gpu_idle() is True:
+                    self._update(lease_id, state, readiness, "workload exited", started_at=timestamp(now), ended_at=timestamp(now))
+            elif readiness != "starting":
+                self._update(lease_id, state, "recovery_required", "readiness uncertain or failed")
+        elif state == "ready":
+            if hasattr(self.runtime, "work_result"):
+                result = self.runtime.work_result(row["service_id"], lease_id)
+                if result in {"completed", "failed"}:
+                    if not self._recent_exit(lease_id, now) and self.runtime.gpu_idle() is True:
+                        self._update(lease_id, state, result, "workload exited", ended_at=timestamp(now))
+                    return
+                if result != "running":
+                    self._update(lease_id, state, "recovery_required", "workload status could not be verified")
+                    return
+            if datetime.fromisoformat(row["expires_at"]) <= now:
+                # A concurrent extension is serialized with this transition;
+                # recheck the current expiry under the same write transaction.
+                with self.store.transaction() as db:
+                    db.execute("UPDATE leases SET status='draining', reason='lease expired' WHERE id=? AND status='ready' AND expires_at<=?",
+                               (lease_id, timestamp(now)))
+        elif state == "draining":
+            # A busy response must leave new submissions blocked across ticks.
+            result = self.runtime.drain(row["service_id"], lease_id)
+            if result == "idle":
+                self._update(lease_id, state, "stopping", row["reason"])
+            elif result != "busy":
+                self._update(lease_id, state, "recovery_required", "drain could not be verified")
+            elif (self.warned_drain_lease_id != lease_id
+                  and gpu_drain_overdue(row, self.store.policy["gpu_jobs"]["drain_warning_seconds"], now)):
+                logging.getLogger("gnuvil.controller").warning(
+                    "GPU lease %d is still draining and requires operator attention", lease_id)
+                self.warned_drain_lease_id = lease_id
+        elif state == "stopping":
+            # stop() must not force kill, and must identify the same lease.
+            if self.runtime.stop(row["service_id"], lease_id) is not True:
+                self._update(lease_id, state, "recovery_required", "graceful stop could not be verified")
+            elif self.runtime.gpu_idle() is True:
+                outcome = self.runtime.work_result(row["service_id"], lease_id) if hasattr(self.runtime, "work_result") else "completed"
+                if outcome not in {"completed", "failed"}:
+                    self._update(lease_id, state, "recovery_required", "workload exit could not be verified")
+                else:
+                    if row["reason"] == "allocation window no longer fits":
+                        self._update(lease_id, state, "failed", row["reason"], ended_at=timestamp(now))
+                    else:
+                        self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
+            else:
+                self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
