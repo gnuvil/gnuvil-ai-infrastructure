@@ -67,6 +67,33 @@ class ReservationTests(unittest.TestCase):
         self.queue.cancel(MEMBER, second)
         self.assertEqual(self.lease(second)["status"], "cancelled")
 
+    def test_eight_hour_reservations_use_overnight_start_times_in_kst(self):
+        day = "2026-12-07"
+        slots = self.queue.availability(MEMBER, day, 480)["slots"]
+        self.assertEqual([slot["start"] for slot in slots],
+                         [f"{day}T{hour:02d}:{minute:02d}" for hour in range(5) for minute in (0, 30)])
+        candidate = {"service_id": "builtin:studio", "minutes": 480}
+        for time in ("05:00", "23:30"):
+            with self.subTest(time=time):
+                scheduled_at = f"{day}T{time}"
+                with self.assertRaisesRegex(ReservationRefused, "8시간 예약"):
+                    self.queue.snapshot(MEMBER, preview={**candidate, "scheduled_at": scheduled_at})
+                with self.assertRaisesRegex(ReservationRefused, "8시간 예약"):
+                    self.queue.request(MEMBER, "builtin:studio", 480, scheduled_at=scheduled_at)
+        scheduled_at = f"{day}T04:30"
+        preview = self.queue.snapshot(MEMBER, preview={**candidate, "scheduled_at": scheduled_at})["preview"]
+        lease_id = self.queue.request(MEMBER, "builtin:studio", 480, scheduled_at=scheduled_at)
+        self.assertEqual(preview["estimated_end_at"], timestamp(datetime(2026, 12, 7, 12, 30, tzinfo=KST)))
+        self.assertEqual(self.lease(lease_id)["scheduled_at"], preview["estimated_start_at"])
+
+    def test_fifteen_minute_reservation_is_available_after_five(self):
+        day = "2026-12-07"
+        start = f"{day}T05:00"
+        slot = {"start": start, "end": f"{day}T05:15"}
+        self.assertIn(slot, self.queue.availability(MEMBER, day, 15)["slots"])
+        lease_id = self.queue.request(MEMBER, "builtin:studio", 15, scheduled_at=start)
+        self.assertEqual(self.lease(lease_id)["requested_minutes"], 15)
+
     def test_gap_fills_with_first_fitting_request_and_scheduled_end_is_fixed(self):
         long = self.queue.request(MEMBER, "builtin:studio", 120)
         short = self.queue.request(OTHER, "builtin:studio", 30)
