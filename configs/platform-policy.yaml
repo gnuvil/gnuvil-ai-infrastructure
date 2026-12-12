@@ -27,7 +27,7 @@ gpu_jobs:
   poll_seconds: 5
   drain_warning_seconds: 900
 leases:
-  durations_minutes: [30, 60, 120, 240, 480]
+  durations_minutes: [15, 30, 60, 120, 240, 480]
   default_minutes: 60
   extension_minutes: 30
   max_extensions: 2

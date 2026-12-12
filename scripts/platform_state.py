@@ -249,8 +249,11 @@ def reservation_block(start, minutes, policy, constraints):
     end = start + timedelta(minutes=minutes)
     if limit:
         return "보유할 수 있는 시간 지정 예약 수를 초과했습니다."
-    if (start.second or start.microsecond
-            or (start.astimezone(KST).hour * 60 + start.minute) % settings["slot_minutes"]):
+    local_start = start.astimezone(KST)
+    if minutes == 8 * 60 and local_start.hour >= 5:
+        return "8시간 예약은 한국시간 00:00부터 05:00 전까지 시작할 수 있습니다."
+    if (local_start.second or local_start.microsecond
+            or (local_start.hour * 60 + local_start.minute) % settings["slot_minutes"]):
         return "예약 정책에 맞는 시작 시각을 선택하세요."
     if minutes <= startup.total_seconds() / 60:
         return "서비스 준비 시간보다 긴 사용 시간을 선택하세요."
