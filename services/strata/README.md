@@ -1,0 +1,156 @@
+# Strata · Tesla V100 운영 준비
+
+2026-12-16 기준 운영 트래픽은 llama.cpp에 유지한다. 이 구성은 운영자 전용이다.
+기존 포털은 별도 release와 GPU 서비스 디렉터리를 사용한다. 이 체크아웃의
+GPU 정책에만 Strata를 등록했다. 포털 메뉴, DNS, Authentik, 라우팅은 변경하지 않는다.
+기본 Compose 실행에 Strata는 포함되지 않는다.
+
+## 빌드와 배치
+
+- [공식 v0.2.32](https://github.com/Niko1221/Strata/releases/tag/v0.2.32),
+  [고정 소스](https://github.com/Niko1221/Strata/tree/5b5df5c206da229f3b68069034b8f85d7eff482b),
+  Engine 0.1.81, Control 0.1.82. 서버 별도 checkout은 /opt/gnuvil-ai-strata.
+- VM에서 Ubuntu 26.04.1 LTS, E5-2680 v2 20 vCPU, NUMA 2개, AVX와 F16C,
+  AVX2·FMA 없음, RAM 약 15 GiB, swap 4 GiB, V100 PCIe 16384 MiB,
+  드라이버 580.196.07을 확인했다. 호스트 nvcc는 PATH에 없다. Proxmox 물리 메모리와
+  ballooning은 게스트에서 확정할 수 없다.
+- 이미지 안에서 Ubuntu 24.04, CUDA 12.9.1 devel, 시스템 Python 3.12, uv sync --locked.
+  [V100 빌드 지침](https://github.com/Niko1221/Strata/blob/v0.2.32/docs/NVIDIA_V100.md)에 따라
+  CMake Release, STRATA_ENABLE_CUDA, STRATA_NATIVE_EXPERTS, STRATA_Q6K_EXPERTS,
+  STRATA_EXPERIMENTAL_SM60은 ON, STRATA_BUILD_TESTS와 STRATA_PORTABLE은 OFF,
+  CMAKE_CUDA_ARCHITECTURES=70, STRATA_ISA_FLOOR=avx.
+  setup.py가 STRATA_NVCC와 STRATA_ISA_FLOOR를 인식하며 Dockerfile은 같은 값을 CMake에 전달한다.
+  setup.sh --build --no-start는 카드 탐색과 모델 취득을 함께 수행할 수 있어
+  GPU 없는 빌드는 strata 타깃만 컴파일하고 파일 준비에는 같은 릴리스의 setup.py 함수를 직접 호출한다.
+  바이너리의 SM70 ELF와 CUDA 12 동적 의존성은 빌드 중 cuobjdump와 readelf로 검사한다.
+  런타임 분기용 AVX2·AVX512 오브젝트도 컴파일되므로 SIGILL 여부는 추후 실기 확인이 필요하다.
+- Ninja 전체 18개, CUDA 동시 6개 상한이다. 다른 작업과 겹치거나 메모리 압력이 높으면
+  STRATA_JOBS를 줄인다. 팬·전력·드라이버 정책은 바꾸지 않는다.
+
+아래는 Ubuntu VM에서 sudo 권한으로 재현할 때의 명령이다. 운영 checkout을 전환하지 않는다.
+최초 설치는 빈 경로에서 수행한다. 배포할 GitHub 커밋 전체 SHA를 REV에 지정한다.
+
+```bash
+cd /opt/gnuvil-ai
+sudo git fetch origin codex/strata-v100
+test "$(sudo git rev-parse FETCH_HEAD)" = "${REV:?set reviewed SHA}" || exit 1
+sudo git clone --no-hardlinks --no-checkout . /opt/gnuvil-ai-strata
+cd /opt/gnuvil-ai-strata
+sudo git checkout --detach "$REV"
+sudo python3 -I scripts/check-controller-files.py "$PWD"
+sudo python3 -B scripts/validate.py
+sudo docker compose -f services/strata/prepare.yaml config -q
+sudo docker compose --profile strata build strata
+sudo python3 -B scripts/strata.py prepare
+```
+
+갱신 시 clone 대신 별도 checkout에서 아래 절차를 사용한다. 변경된 빌드와 준비 단계만 다시 수행한다.
+
+```bash
+cd /opt/gnuvil-ai-strata
+sudo git -C /opt/gnuvil-ai fetch origin codex/strata-v100
+sudo git fetch origin refs/remotes/origin/codex/strata-v100
+test "$(sudo git rev-parse FETCH_HEAD)" = "${REV:?set reviewed SHA}" || exit 1
+sudo git checkout --detach "$REV"
+```
+
+## 원본과 생성 파일
+
+llama.cpp models.ini가 참조하는 /srv/ai-data/models/llamacpp 아래 두 파일만 읽기 전용으로 연결한다.
+GGUF 헤더와 SHA-256으로 확인한 조합이다.
+
+| 파일 | 크기와 내용 | SHA-256 |
+|---|---|---|
+| Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf | 15,537,914,144 B, GGUF v3, qwen4exp, split 0/2, 911 tensors, 41 blocks, 256 experts, context 1048576 | 187f5736fdbb6e5a9446ac3b84f3f161a5c031fb29ebd0d413d62b7ed3d5457d |
+| engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file | 11,520,258,240 B, GGUF v3, 독립 split 0/1, per_layer_token_embd.weight 128 × 160003584, type 20 | da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b |
+
+본체는 [공식 카탈로그](https://github.com/Niko1221/Strata/blob/v0.2.32/terminal/strata_control/qwen4_family.py)의
+ISTA-DASLab GSQ-RCO-IQ3_XXS 이전 해시(mtp_patch.old_sha256)와 일치한다.
+SC117 abliterated는 다른 파일이다. blk.40의 기존 MTP를 그대로 추출한다.
+원본 패치와 별도 MTP 취득은 하지 않는다. 기존 llama.cpp의 LoRA와 mmproj는 적용하지 않는다.
+
+Engram은 제작자를 확인할 수 없는 독립 파일이다. 카탈로그의 GSQ 기본 Q8_0 및
+Unsloth IQ4_NL 샤드 해시와 다르다. 단순 파일명 검색에 의존하지 않고 setup의
+--gguf-file 처리 함수 own_file_map으로 shard1과 shard2 역할을 지정한다.
+두 해시가 모두 맞아야 준비한다. 이 조합의 출력 품질과 엔진 호환성은 미검증이다.
+
+prepare는 네트워크와 GPU 없이 /srv/ai-data/state/strata를 /data로 연결한다.
+prepared/<본체 SHA>/에 trunk, pack/native_experts.txt, pack/tokenizer,
+expert-profile-40x256.bin, mtp-rt-blk40을 둔다. 설정은 setup.write_setup_config가
+/data/strata-qwen4.json에 생성한다. [preset.json](preset.json)은 생성 입력이다.
+[prepare.py](prepare.py)는 고정 릴리스의 내부 Python 인터페이스를 사용하므로 업그레이드할 때 함께 검토한다.
+
+## 증설 후 운영 절차
+
+다음은 아직 실행하지 않은 절차다. VM에 할당한 메모리와 Proxmox·ZFS 여유를 확인한 후
+포털에서 기존 사용권이 끝나고 다른 GPU 서비스가 정상 종료된 경우에만 시작한다.
+운영자 명령은 호스트 GPU 잠금과 사용권 검사를 공유한다. 다른 서비스를 자동 종료하지 않는다.
+256K 설정의 시작 가드로 게스트와 cgroup 가용량 최소 48 GiB를 적용했다.
+이는 임시 안전 여유이며 실제 필요량은 엔진 로그와 RSS를 보고 정한다.
+
+```bash
+cd /opt/gnuvil-ai-strata
+sudo python3 -B scripts/strata.py start
+sudo docker compose --profile strata logs --tail 100 strata
+curl -fsS http://127.0.0.1:8092/health
+# 필요할 때 각각 실행
+sudo python3 -B scripts/strata.py restart
+sudo python3 -B scripts/strata.py stop
+```
+
+컨테이너 진입점은 python -u gateway.py다. 내부 명령은 다음과 같다.
+
+```bash
+python -u serve/server.py --engine strata --config /data/strata-qwen4.json --host 127.0.0.1 --port 8080
+```
+
+API 키는 VM에서 최초 준비 시 /etc/gnuvil-ai/strata/api-key에 생성한다. 컨테이너는
+읽기 전용 파일에서 읽고 자식 프로세스의 STRATA_API_KEY로 넘긴다. 키를 저장소나 로그에 넣지 않는다.
+호스트의 127.0.0.1:8092에서 /health는 로드 상태를 확인하고, /v1/models,
+/v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens는
+Bearer 또는 x-api-key를 Strata에 전달한다. SSE는 스트리밍으로 중계한다.
+정상 종료는 /run/gnuvil-strata/lifecycle.sock을 통해 신규 요청을 차단한 뒤
+진행 중 요청과 /slots를 확인한다. 종료 후 GPU 메모리 반환을 확인한다.
+롤백은 위 stop 후 기존 포털에서 llama.cpp를 다시 선택한다.
+도메인과 Authentik, 모델 별칭 연결은 독립 검증 후 별도로 전환한다.
+
+## 메모리와 추후 검증
+
+- [엔진 옵션](https://github.com/Niko1221/Strata/blob/v0.2.32/engine/src/program/generate.cpp)은
+  --max-context 262144, parallel 1, --kv int8, --kv-resident 20480으로 설정한다.
+  각 QSA 레이어에서 최소 20480개 셀을 VRAM에 유지하고 전체 KV를 pinned RAM에 둔다.
+  [layer.cpp](https://github.com/Niko1221/Strata/blob/v0.2.32/engine/src/core/layer.cpp)의
+  K8V4와 Q4_0 경로도 호스트 풀에 기록한다. K8V4의 스트리밍 속도 저하 사례가 있어 INT8부터 확인한다.
+- --expert-cache auto는 가용 VRAM에 맞춘다. --resident-experts는 CPU 쪽 복사본과
+  페이지 고정을 요청하므로 제외했다. --no-prefill-borrow는 프롬프트 버퍼가 Expert 슬롯을
+  빌리지 않도록 하고 --no-kv-grow는 KV 동적 확장을 끈다. 이 조합은 VRAM 여유를 줄일 수 있다.
+  40 × 256 = 10,240개 전체 상주 여부는 INFO의 expert_slots와 experts, 적중률,
+  CPU 연산 비율로 판단한다. 단일 16 GiB V100에서 MTP를 포함한 전체 상주는 보장되지 않는다.
+- --ple-io ram, --prefill 2048, --vram-reserve-mib 512, --conversation-cache-mib 2048.
+  Vision, Loop, DFlash2를 요청하지 않는다. SM70 최적화는 upstream 기본값을 따른다.
+  JSON의 기본 --spec 2는 일반 디코드용이다. [Control](https://github.com/Niko1221/Strata/blob/v0.2.32/terminal/serve/qwen4_kind.py)이
+  qwen4_mtp_mode=on, qwen4_mtp_spec=3을 적용할 때 --mtp와 --spec 3으로 교체한다.
+  실제 적용은 시작 로그에서 확인한다.
+- 기존 [q4_lite SM70 오류](https://github.com/Niko1221/Strata/issues/8145)와
+  [구형 패키지 이슈](https://github.com/Niko1221/Strata/issues/7932)를 고려해 통합 strata만 빌드한다.
+  [다중 V100 동시 prefill 보고](https://github.com/Niko1221/Strata/issues/9751)는 단일 카드와 조건이 다르다.
+
+증설 후 첫 검증은 설정을 백업하고 128K × 1부터 시작한다. 256K × 1, 256K × 2,
+512K × 2, 1M × 1, 1M × 2 순으로 진행한다. 엔진은 슬롯별로 컨텍스트를 할당한다.
+각 단계에서 /slots의 n_ctx와 로그로 확인한다. 1M × 2는 총 2,097,152 토큰이다.
+Proxmox ballooning, MemAvailable, VmRSS, VmLck, memlock 한도, cgroup memory.current,
+memory.events, swap, OOM 기록이 악화되면 확장을 중단한다. 먼저 SIGILL과 CUDA 오류,
+인증 거부, SSE, reasoning, 도구 호출, 종료 및 재시작을 검증한다.
+
+| 지표 | llama.cpp 사용자 제공 참고치 | Strata 목표 | 이번 측정 |
+|---|---:|---:|---|
+| 에이전트 실효 출력 | 약 25 tok/s | 80~100 tok/s | 미실시 |
+| Prefill | 약 300 tok/s | 2,000 tok/s 이상 | 미실시 |
+
+동일 원본·프롬프트·샘플링·LoRA 조건을 맞추고 cold/warm 로드, TTFT,
+4K/16K/32K/64K/128K prefill, decode, MTP 채택률, ZCode 실효 출력, 캐시 적중과
+재처리 비용, VRAM/RAM 최대치, PCIe 전송량, 전력·온도·GPU 이용률을 기록한다.
+한국어 채팅, 코드 작성·수정, JSON 및 연속 도구 호출, 장문 검색 정확도, 두 세션 교차·동시 처리와
+비활성 세션 복원 여부를 포함한다. MTP off/on, spec 2/3/4, prefill 2048/4096/8192,
+resident 20480/32768, reserve 256/512/768/1024 MiB, KV 형식, PLE ram/mmap,
+NUMA·affinity, 체크포인트와 PCIe 옵션은 한 번에 하나만 바꾼다.
