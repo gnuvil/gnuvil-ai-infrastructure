@@ -1,0 +1,17 @@
+{
+  "family": "qwen4-35b-a3b",
+  "build": "GSQ-RCO-IQ3_XXS",
+  "parallel": 1,
+  "spec": 3,
+  "options": {
+    "--max-context": "262144",
+    "--kv": "int8",
+    "--kv-resident": "20480",
+    "--expert-cache": "auto",
+    "--ple-io": "ram",
+    "--prefill": "2048",
+    "--vram-reserve-mib": "512",
+    "--conversation-cache-mib": "2048"
+  },
+  "flags": ["--no-prefill-borrow", "--no-kv-grow"]
+}

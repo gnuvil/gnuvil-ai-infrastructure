@@ -9,13 +9,16 @@ RUN git init && git remote add origin https://github.com/Niko1221/Strata.git \
     && git fetch --depth 1 origin 5b5df5c206da229f3b68069034b8f85d7eff482b \
     && git checkout --detach FETCH_HEAD
 # Compile only. Full setup needs a visible GPU and can acquire model files.
-ARG STRATA_JOBS=3
-RUN --mount=type=cache,id=strata-0232-sm70,target=/build \
+# Limit memory-heavy nvcc tasks independently of the overall Ninja parallelism.
+ARG STRATA_JOBS=18
+RUN --mount=type=cache,id=strata-0232-sm70,target=/build,sharing=locked \
     cmake -G Ninja -S engine -B /build -DCMAKE_BUILD_TYPE=Release \
       -DSTRATA_BUILD_TESTS=OFF -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON \
       -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_EXPERIMENTAL_SM60=ON \
       -DCMAKE_CUDA_ARCHITECTURES=70 -DCMAKE_CUDA_COMPILER="$STRATA_NVCC" \
       -DSTRATA_ISA_FLOOR="$STRATA_ISA_FLOOR" -DSTRATA_PORTABLE=OFF \
+    && sed -i '/^build .*: CUDA_COMPILER__/a\  pool = cuda_compile' /build/build.ninja \
+    && printf '\npool cuda_compile\n  depth = 6\n' >> /build/CMakeFiles/rules.ninja \
     && cmake --build /build --target strata -j "$STRATA_JOBS" \
     && mkdir -p terminal/engine-cuda12 \
     && cp /build/strata /build/CMakeCache.txt terminal/engine-cuda12/ \
@@ -27,3 +30,6 @@ WORKDIR /opt/Strata/terminal
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --python /usr/bin/python3
 ENV PATH="/opt/Strata/terminal/.venv/bin:${PATH}"
+COPY prepare.py gateway.py preset.json ./
+USER 65534:65534
+ENTRYPOINT ["python", "-u", "gateway.py"]

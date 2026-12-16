@@ -8,6 +8,10 @@ services:
     companion_probe_sockets: [/run/gnuvil-studio/lifecycle.sock]
     # Image AI Studio (CPU-only UI) starts and stops together with ComfyUI
     companions: [studio]
+  strata:
+    mode: service
+    ready_url: http://127.0.0.1:8092/health
+    probe_socket: /run/gnuvil-strata/lifecycle.sock
   llamacpp:
     mode: service
     ready_url: http://127.0.0.1:8081/health

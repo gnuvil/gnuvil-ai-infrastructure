@@ -18,4 +18,5 @@ dependencies = [
   "charset-normalizer==3.5.1",
   "idna==3.20",
   "urllib3==2.8.0",
+  "aiohttp>=3.13,<4",
 ]

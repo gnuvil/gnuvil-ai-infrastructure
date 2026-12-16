@@ -1,0 +1,48 @@
+---
+services:
+  strata:
+    image: gnuvil-ai/strata:0.2.32-cu129-sm70
+    platform: linux/amd64
+    build:
+      context: .
+      args:
+        STRATA_JOBS: ${STRATA_JOBS:-18}
+    profiles: [strata]
+    restart: "no"
+    pull_policy: never
+    gpus: all
+    init: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      memlock: -1
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      HOME: /data
+    ports: ["127.0.0.1:8092:8092"]
+    volumes:
+      - type: bind
+        source: /srv/ai-data/state/strata
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
+        target: /input/ple.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/gnuvil-ai/strata/api-key
+        target: /run/secrets/strata
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/gnuvil-strata
+        target: /run/gnuvil-strata
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8092/health', timeout=2)"]
+      interval: 15s
+      timeout: 4s
+      start_period: 120s
+      retries: 4
