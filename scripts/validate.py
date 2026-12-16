@@ -28,7 +28,7 @@ for path in sorted(yaml_paths):
     with path.open() as stream:
         list(yaml.load_all(stream, Loader=UniqueKeyLoader))
 python_paths = [path for folder in ("scripts", "services/portal", "services/comfyui/gnuvil_lifecycle", "services/llamacpp",
-                                       "services/bitda/app", "services/bitda/pipeline", "tests")
+                                       "services/strata", "services/bitda/app", "services/bitda/pipeline", "tests")
                 for path in (root / folder).glob("*.py")]
 python_paths.extend((root / "services/studio/app/backend/app").rglob("*.py"))
 for path in sorted(python_paths):
