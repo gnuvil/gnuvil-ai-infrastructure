@@ -7,6 +7,7 @@ COPY services/portal/pyproject.toml services/portal/uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
 COPY scripts/service_config.py scripts/platform_state.py scripts/platform_auth.py scripts/platform_ui.py scripts/identity.py ./
 COPY configs/platform-policy.yaml ./platform-policy.yaml
+COPY services/strata/availability.json /services/strata/availability.json
 COPY services/portal/app.py ./
 COPY services/portal/templates ./templates
 COPY services/portal/static ./static

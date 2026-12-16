@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from service_config import load_yaml, portal_spec, validate_portal
+from service_config import load_portal, load_yaml, portal_spec, validate_portal
 from platform_api import Dispatcher
 from platform_update import Mailbox
 from platform_sandbox import RuntimeRefused, legacy_cpu_stopped
@@ -154,7 +154,7 @@ class Controller:
         self.policy = gpu.read_policy()
         self.compose = gpu.compose_config()
         gpu.validate_compose(self.policy, self.compose)
-        self.portal = validate_portal(load_yaml(ROOT / "configs/portal.yaml"), self.policy, self.compose)
+        self.portal = validate_portal(load_portal(ROOT / "configs/portal.yaml"), self.policy, self.compose)
         if os.environ.get("PLATFORM_DISCORD_CLIENT_ID") or os.environ.get("PLATFORM_DISCORD_CLIENT_SECRET"):
             from platform_discord import DiscordOAuth
             try:

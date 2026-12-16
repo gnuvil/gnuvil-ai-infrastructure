@@ -29,6 +29,20 @@ def load_yaml(path):
     return value
 
 
+# Portal images carry the same release metadata as the host and backend.
+STRATA = load_yaml(Path(__file__).resolve().parents[1] / "services/strata/availability.json")
+if type(STRATA["enabled"]) is not bool or not STRATA["reason"].strip() or STRATA["card"]["gpu_service"] != "strata":
+    raise ValueError("Invalid Strata availability policy")
+START_BLOCKS = {} if STRATA["enabled"] else {"strata": STRATA["reason"]}
+
+
+def load_portal(path):
+    # Site-specific portal.yaml stays intact across releases.
+    portal = load_yaml(path)
+    portal["services"]["strata"] = STRATA["card"].copy()
+    return portal
+
+
 def identifier(value):
     return isinstance(value, str) and IDENTIFIER.fullmatch(value) is not None
 

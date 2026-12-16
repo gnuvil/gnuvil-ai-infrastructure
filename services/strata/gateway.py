@@ -1,5 +1,6 @@
 """Expose only inference routes and keep lifecycle commands on the controller socket."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import signal
@@ -75,6 +76,9 @@ class Gateway:
 
 
 async def main():
+    policy = json.loads(Path("availability.json").read_text())
+    if policy.get("enabled") is not True:
+        raise SystemExit(policy["reason"])
     key = Path("/run/secrets/strata").read_text().strip()
     if not key or not CONFIG.is_file():
         raise SystemExit("Prepare Strata and provision a private API key first")

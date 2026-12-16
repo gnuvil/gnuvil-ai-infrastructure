@@ -98,7 +98,7 @@
       <article class="service-card{{ ' is-ready' if service.state == 'ready' and not taken else '' }}" data-device="{{ 'GPU' if service.gpu_service is defined else 'CPU' }}" data-category="{{ service.category }}">
         <div class="card-heading">
           <span class="service-icon">{{ service_logo(service) }}</span>
-          <span class="badge {{ 'busy' if taken else service.state }}">
+          <span class="badge {{ 'badge-warning' if service.state == 'paused' else ('busy' if taken else service.state) }}">
             {% if service.state == 'ready' %}
             {% elif service.state in ['starting', 'stopping'] %}
             <span class="status-spinner" aria-hidden="true"></span>
@@ -114,12 +114,16 @@
         {% if lease %}<p class="service-reason strong">{{ '내 사용권으로 실행 중' if lease.own else (lease.holder_name ~ '님이 사용 중' if lease.holder_name else '다른 회원이 사용 중') }}</p>{% endif %}
         <p class="service-reason" role="status">{{ service.reason or ('GPU 사용권을 신청하면 순서에 맞춰 시작합니다.' if service.state == 'stopped' else '현재 사용권의 공개 범위에 따라 접속할 수 있습니다.') }}</p>
         <div class="card-actions">
-          {% if service.url and lease and (lease.can_access|default(lease.own)) %}
-            {% if service.state in ['ready', 'busy'] %}<a class="btn btn-primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }}서비스 접속</a>{% else %}<button class="btn btn-primary" disabled>서비스 접속</button>{% endif %}
-          {% endif %}
-          {% if service.gpu_service is defined %}
-            {% if lease and lease.own %}<a class="btn btn-secondary" href="/platform/queue">사용권 관리</a>
-            {% else %}<a class="btn btn-secondary" href="/platform/queue?service=builtin:{{ service.gpu_service }}#gpu-request">GPU 사용 신청</a>{% endif %}
+          {% if service.state == 'paused' %}
+            <button class="btn btn-secondary" type="button" disabled>GPU 사용 신청 일시 중지</button>
+          {% else %}
+            {% if service.url and lease and (lease.can_access|default(lease.own)) %}
+              {% if service.state in ['ready', 'busy'] %}<a class="btn btn-primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }}서비스 접속</a>{% else %}<button class="btn btn-primary" disabled>서비스 접속</button>{% endif %}
+            {% endif %}
+            {% if service.gpu_service is defined %}
+              {% if lease and lease.own %}<a class="btn btn-secondary" href="/platform/queue">사용권 관리</a>
+              {% else %}<a class="btn btn-secondary" href="/platform/queue?service=builtin:{{ service.gpu_service }}#gpu-request">GPU 사용 신청</a>{% endif %}
+            {% endif %}
           {% endif %}
         </div>
       </article>

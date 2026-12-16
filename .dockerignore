@@ -17,3 +17,6 @@
 !scripts/platform_state.py
 !scripts/platform_auth.py
 !scripts/platform_ui.py
+
+!services/strata/
+!services/strata/availability.json

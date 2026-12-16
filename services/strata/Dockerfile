@@ -30,6 +30,6 @@ WORKDIR /opt/Strata/terminal
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --python /usr/bin/python3
 ENV PATH="/opt/Strata/terminal/.venv/bin:${PATH}"
-COPY prepare.py gateway.py preset.json ./
+COPY prepare.py gateway.py preset.json availability.json ./
 USER 65534:65534
 ENTRYPOINT ["python", "-u", "gateway.py"]

@@ -9,11 +9,11 @@ from platform_lease_access import can_access
 from platform_sandbox import RuntimeRefused, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
-from service_config import service_spec
+from service_config import START_BLOCKS, STRATA, service_spec
 from service_runtime import (ControlRefused, TakedownRefused, drain_services, hold_drain_services,
                              http_ready, lifecycle_probes, probe)
 
-NAMES = {"comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "bitda": "빚다 (2D → 3D)",
+NAMES = {"strata": STRATA["card"]["name"], "comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "bitda": "빚다 (2D → 3D)",
          "gpu-smoke": "GPU 진단 (gpu-smoke)"}
 # A web page fires many requests at once. Re-inspecting the containers for each one
 # exceeded the portal's 4 s budget while a model loaded, so a confirmed container
@@ -25,12 +25,12 @@ class BuiltinRuntime(GpuDockerRuntime):
     def __init__(self, policy, membership, store, gpu, gpu_policy, *, project, compose, **kwargs):
         super().__init__(policy, membership, store, gpu, gpu_policy, **kwargs)
         self.project, self.compose = project, compose
-        self.builtins = {key: name for key, name in NAMES.items() if key in gpu_policy["services"]}
+        self.builtins = {key: name for key, name in NAMES.items() if key in gpu_policy["services"] and key not in START_BLOCKS}
         self._verified = {}
 
     def authorize_access(self, principal, target):
         """Authorize each new proxy request against the running lease."""
-        if target not in ("comfyui", "studio", "llamacpp", "bitda"):
+        if target in START_BLOCKS or target not in ("comfyui", "studio", "llamacpp", "bitda", "strata"):
             raise PermissionError("내장 GPU 서비스를 확인할 수 없습니다.")
         group = "comfyui" if target == "studio" else target
         # A lease the scheduler could not re-check stays usable within its access scope while

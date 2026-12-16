@@ -303,6 +303,19 @@ class LifecycleTests(unittest.TestCase):
 
 
 class GPUTransitionTests(unittest.TestCase):
+    def test_paused_strata_never_displaces_an_active_service(self):
+        from platform_builtin_gpu import BuiltinRuntime
+        from platform_sandbox import RuntimeRefused
+        policy = gpu.read_policy()
+        runtime_adapter = BuiltinRuntime({}, None, None, gpu, policy, project="test", compose={})
+        self.assertNotIn("strata", runtime_adapter.builtins)
+        self.assertIn("llamacpp", runtime_adapter.builtins)
+        with self.assertRaises(RuntimeRefused):
+            runtime_adapter.start({"builtin": "strata"})
+        with patch.object(gpu, "gpu_lock") as lock, self.assertRaises(runtime.ControlRefused):
+            gpu.transition("test", "strata", policy, {}, confirm_stop=True)
+        lock.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -493,6 +506,7 @@ class ControllerTests(unittest.TestCase):
         portal = load_yaml(ROOT / "configs/portal.yaml")
         targets = {target: {} for name, value in policy["services"].items()
                    for target in service_spec(name, value)["targets"]}
+        targets.update(load_yaml(ROOT / "services/live2d/compose.yaml")["services"])
         with patch.object(controller_module.gpu, "read_policy", return_value=policy), \
              patch.object(controller_module.gpu, "compose_config", return_value={"name": "test", "services": targets}), \
              patch.object(controller_module.gpu, "validate_compose"):
@@ -830,6 +844,16 @@ class WebTests(unittest.TestCase):
         headers = self.csrf_headers() if csrf else self.headers
         return {**headers, "X-Platform-Identity-Token": token, "X-Authentik-Uid": "member",
                 "X-Authentik-Groups": "gnuvil-members"}
+
+    def test_paused_strata_has_no_request_link_even_with_stale_ready_state(self):
+        self.data["services"]["strata"] = {"state": "ready"}
+        for path in ("/services", "/services/strata", "/status?view=services&service_id=strata"):
+            response = self.client.get(path, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Strata", response.text)
+            self.assertIn("서버 메모리 증설", response.text)
+            self.assertIn("disabled>GPU 사용 신청 일시 중지", response.text)
+            self.assertNotIn("service=builtin:strata", response.text)
 
     def test_unauthenticated_rejected_but_liveness_works(self):
         self.assertEqual(self.client.get("/").status_code, 403)

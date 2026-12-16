@@ -8,7 +8,7 @@ from pathlib import Path
 import secrets
 import subprocess
 
-from service_config import service_spec
+from service_config import START_BLOCKS, service_spec
 
 gpu = importlib.import_module("gpu-switch")
 DATA = Path("/srv/ai-data/state/strata")
@@ -34,6 +34,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["prepare", "start", "stop", "restart"])
     action = parser.parse_args().action
+    if action in ("start", "restart") and "strata" in START_BLOCKS:
+        raise SystemExit(START_BLOCKS["strata"])
     os.umask(0o077)
     policy = gpu.read_policy()
     config = gpu.compose_config()

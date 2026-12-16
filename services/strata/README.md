@@ -1,9 +1,11 @@
 # Strata · Tesla V100 운영 준비
 
-2026-12-16 기준 운영 트래픽은 llama.cpp에 유지한다. 이 구성은 운영자 전용이다.
-기존 포털은 별도 release와 GPU 서비스 디렉터리를 사용한다. 이 체크아웃의
-GPU 정책에만 Strata를 등록했다. 포털 메뉴, DNS, Authentik, 라우팅은 변경하지 않는다.
-기본 Compose 실행에 Strata는 포함되지 않는다.
+2026-12-16 기준 운영 트래픽은 llama.cpp에 유지한다. 포털의 서비스 목록과 상세 화면에 Strata를 표시한다.
+[availability.json](availability.json)의 enabled가 false이면 GPU 신청·예약 대상에서 제외하고,
+운영자 start / restart, GPU 전환과 컨테이너의 엔진 실행을 차단한다.
+메모리 증설로 자동 해제되지 않는다. 준비 도구와 정상 종료는 계속 사용할 수 있다.
+기존 포털은 별도 release와 GPU 서비스 디렉터리를 사용하므로 Strata의 Compose는
+현재 release에 포함된 파일을 직접 사용한다. DNS와 Authentik 라우팅은 유지한다.
 
 ## 빌드와 배치
 
@@ -82,7 +84,13 @@ expert-profile-40x256.bin, mtp-rt-blk40을 둔다. 설정은 setup.write_setup_c
 
 ## 증설 후 운영 절차
 
-다음은 아직 실행하지 않은 절차다. VM에 할당한 메모리와 Proxmox·ZFS 여유를 확인한 후
+다음은 아직 실행하지 않은 절차다. 메모리 할당을 확인한 뒤 운영자 단독 검증을 위해
+별도 checkout에서 enabled를 true로 변경하고 Strata 이미지만 다시 빌드한다.
+운영 포털과 컨트롤러는 검증이 끝날 때까지 잠금 상태를 유지한다.
+정식 개방 시에는 동일한 설정을 GitHub에 반영하고 포털과 Strata 이미지를 모두 갱신한다.
+컨트롤러는 사용권이 없는 시간에 갱신하고 API 접속 경로와 인증을 확인한다.
+재부팅 뒤 사라지는 /run/gnuvil-strata는 운영자 start 명령이 다시 생성한다.
+ VM에 할당한 메모리와 Proxmox·ZFS 여유를 확인한 후
 포털에서 기존 사용권이 끝나고 다른 GPU 서비스가 정상 종료된 경우에만 시작한다.
 운영자 명령은 호스트 GPU 잠금과 사용권 검사를 공유한다. 다른 서비스를 자동 종료하지 않는다.
 256K 설정의 시작 가드로 게스트와 cgroup 가용량 최소 48 GiB를 적용했다.

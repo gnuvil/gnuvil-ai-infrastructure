@@ -16,7 +16,7 @@ import time
 
 import yaml
 
-from service_config import load_yaml, service_spec
+from service_config import START_BLOCKS, load_yaml, service_spec
 from service_runtime import (ControlRefused, TakedownRefused, container_state, drain_services,
                              hold_drain_services, lifecycle_probes)
 
@@ -389,6 +389,8 @@ def refuse_lease_conflict(*, starting):
 
 def transition(project, service, policy, config, *, confirm_stop=False, safe=False, confirm_switch=False, guard=None):
     """Maintenance switch under the shared GPU lock. Members use the lease scheduler instead."""
+    if service in START_BLOCKS:
+        raise ControlRefused(START_BLOCKS[service])
     with gpu_lock():
         if guard is not None:
             guard()

@@ -17,14 +17,14 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.datastructures import MutableHeaders
 
-from service_config import load_yaml, validate_portal
+from service_config import START_BLOCKS, load_portal, validate_portal
 import platform_ui
 from platform_ui import configure as configure_platform, humanize_mib, humanize_minutes, nav_state
 from identity import extract_identity, read_identity_token
 
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = Path(os.environ.get("PORTAL_CONFIG", BASE.parent.parent / "configs/portal.yaml"))
-SETTINGS = validate_portal(load_yaml(CONFIG_PATH))
+SETTINGS = validate_portal(load_portal(CONFIG_PATH))
 SOCKET_PATH = os.environ.get("PORTAL_SOCKET", "/run/gnuvil-ai/controller.sock")
 PROXY_TOKEN = os.environ.get("PORTAL_PROXY_TOKEN", "")
 IDENTITY_TOKEN = read_identity_token(os.environ.get("PORTAL_IDENTITY_TOKEN_FILE", "/run/gnuvil-identity/token"))
@@ -34,7 +34,7 @@ COOKIE = "gnuvil_csrf"
 # Pages allowed to show the portal in an iframe (e.g. the club hub). Empty keeps framing disabled.
 EMBED_ORIGINS = SETTINGS.get("embed_origins", [])
 FRAME_ANCESTORS = "'self' " + " ".join(EMBED_ORIGINS) if EMBED_ORIGINS else "'none'"
-STATES = {"stopped": "중지됨", "starting": "시작 중", "ready": "접속 가능", "busy": "작업 중",
+STATES = {"paused": "준비 중", "stopped": "중지됨", "starting": "시작 중", "ready": "접속 가능", "busy": "작업 중",
           "stopping": "종료 중", "error": "오류", "unknown": "확인 불가"}
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -168,6 +168,8 @@ def render(request, template, data, *, message=None, catalog=None, queue=None):
     services = []
     for key, definition in SETTINGS["services"].items():
         state = data["services"].get(key, {"state": "unknown", "reason": "상태를 확인할 수 없습니다."})
+        if reason := START_BLOCKS.get(definition.get("gpu_service")):
+            state = {"state": "paused", "reason": reason}
         uptime = None
         try:
             started = datetime.fromisoformat(state.get("started_at", "").replace("Z", "+00:00"))
