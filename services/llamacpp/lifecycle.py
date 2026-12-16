@@ -143,7 +143,7 @@ class Lifecycle:
             return web.json_response({"error": {"message": "Use the Gnuvil model manager"}}, status=403)
         # Passive model status SSE is not inference and must not prevent a safe switch.
         if request.method == "GET" and request.path == "/models/sse":
-            return await self.relay(request, passive=True)
+            return await self.relay(request)
         self.active += 1
         marker = exchange = None
         recorded = self.chat_log is not None and request.method == "POST" and request.path in chatlog.PATHS
@@ -157,6 +157,10 @@ class Lifecycle:
                 exchange = chatlog.Exchange(request, actor)
         try:
             return await self.relay(request, exchange=exchange)
+        except asyncio.CancelledError:
+            if exchange is not None and not exchange.complete:
+                exchange.client_left = request.transport is None or request.transport.is_closing()
+            raise
         finally:
             try:
                 # Saved before the request stops counting, so a service switch waits for it.
@@ -167,7 +171,7 @@ class Lifecycle:
                     self.requests.pop(marker, None)
                 self.active -= 1
 
-    async def relay(self, request, *, passive=False, exchange=None):
+    async def relay(self, request, *, exchange=None):
         target = URL(self.router + request.rel_url.raw_path_qs, encoded=True)
         headers = forwarded_headers(request.headers)
         data = request.content.iter_chunked(65536) if request.can_read_body else None
@@ -191,41 +195,28 @@ class Lifecycle:
                 exchange.content_type = upstream.headers.get("Content-Type", "")
                 reply_headers.append((chatlog.HEADER, "on"))
             response = web.StreamResponse(status=upstream.status, headers=reply_headers)
-            connected = True
             try:
                 await response.prepare(request)
+                async for chunk in upstream.content.iter_any():
+                    if exchange is not None:
+                        exchange.feed_reply(chunk)
+                    await response.write(chunk)
+                await response.write_eof()
             except ConnectionError:
-                connected = False
-            while True:
-                if passive:
-                    # Unlike generation, a passive subscription has no work to
-                    # finish. Reap disconnected clients even while SSE is silent.
-                    transport = request.transport
-                    if not connected or transport is None or transport.is_closing():
-                        break
-                    try:
-                        async with asyncio.timeout(1):
-                            chunk = await upstream.content.readany()
-                    except TimeoutError:
-                        continue
-                else:
-                    chunk = await upstream.content.readany()
-                if not chunk:
-                    break
+                # A write can fail before aiohttp cancels the request handler.
+                upstream.close()
                 if exchange is not None:
-                    exchange.feed_reply(chunk)
-                if connected:
-                    try:
-                        await response.write(chunk)
-                    except ConnectionError:
-                        # Keep reading model output, but not passive subscriptions.
-                        connected = False
+                    exchange.client_left = True
+                raise
             if exchange is not None:
-                exchange.complete, exchange.client_left = True, not connected
-            if connected:
-                with suppress(ConnectionError):
-                    await response.write_eof()
+                exchange.complete = True
             return response
+
+
+def public_proxy_runner(app):
+    # Cancel the upstream request even while waiting for headers or a silent prefill.
+    # The control socket is separate and backend_busy still checks worker metrics.
+    return web.AppRunner(app, access_log=None, auto_decompress=False, handler_cancellation=True)
 
 
 async def main(args):
@@ -250,8 +241,7 @@ async def main(args):
             control = web.Application(client_max_size=1024)
             control.add_routes([web.get("/state", lifecycle.control), web.post("/drain", lifecycle.control),
                                 web.post("/resume", lifecycle.control)])
-            # Preserve compressed bodies and keep handling requests after client disconnect.
-            public_runner = web.AppRunner(public, access_log=None, auto_decompress=False)
+            public_runner = public_proxy_runner(public)
             control_runner = web.AppRunner(control, access_log=None)
             try:
                 await public_runner.setup()

@@ -6,7 +6,7 @@ Portal과 Studio는 기존 NPM Forward Auth가 전달한 `X-Authentik-Uid`, `X-A
 
 기본 이름 인코딩은 Authentik이 제공하는 raw UTF-8이다. 제공자가 명시적으로 percent 인코딩한다면 각 서비스의 `*_IDENTITY_ENCODING=percent`를 설정한다. 퍼센트 인코딩을 적용하지 않은 원본에 percent 디코딩을 적용하지 않는다. 필요할 때만 [Authentik 공식 커스텀 헤더 문서](https://docs.goauthentik.io/add-secure-apps/providers/proxy/custom_headers)의 Property Mapping을 적용한다.
 
-Portal Controller는 실제 시작된 컨테이너 ID와 시작 시각을 확인한 후 시작 요청자를 메모리에 기록한다. Controller 재시작이나 외부 재시작 이후 사용자를 복원하지 못하면 미확인으로 둔다. 중복 시작은 기록을 바꾸지 않는다. ComfyUI 확장은 고정 버전 PromptQueue의 큐와 실행 집합을 추적하며 중복 prompt ID는 미확인으로 센다. Studio의 대기·후처리 작업은 Studio Lifecycle에서 별도로 추적하며 사용자 정보는 메모리에서 ComfyUI로만 전달한다. llama.cpp의 지정된 추론 엔드포인트만 활성 요청으로 센다. 연결이 끊겨도 Relay가 백엔드 응답을 계속 소비하는 동안 요청을 유지하며, 백엔드가 여전히 바쁘지만 요청을 특정할 수 없으면 미확인 상태로 표시한다.
+Portal Controller는 실제 시작된 컨테이너 ID와 시작 시각을 확인한 후 시작 요청자를 메모리에 기록한다. Controller 재시작이나 외부 재시작 이후 사용자를 복원하지 못하면 미확인으로 둔다. 중복 시작은 기록을 바꾸지 않는다. ComfyUI 확장은 고정 버전 PromptQueue의 큐와 실행 집합을 추적하며 중복 prompt ID는 미확인으로 센다. Studio의 대기·후처리 작업은 Studio Lifecycle에서 별도로 추적하며 사용자 정보는 메모리에서 ComfyUI로만 전달한다. llama.cpp의 지정된 추론 엔드포인트만 활성 요청으로 센다. 클라이언트 연결이 끊기면 프리필 중에도 해당 추론의 라우터 연결을 닫고 활성 요청에서 제거한다. 예약은 유지된다. 서비스 전환 전에는 백엔드의 처리·대기 건수를 별도로 확인하며, 남은 작업의 사용자를 특정할 수 없으면 미확인 상태로 표시한다.
 
 사용자별 GPU 사용률, 사용량 통계 및 결과물 격리는 제공하지 않는다. 추적 정보가 없거나 유효하지 않아도 기존 busy/drain 판정이 느슨해지지 않는다. 이 변경은 NPM 도메인, Authentik 정책, PVE 방화벽 또는 비브라우저 API 인증을 자동 구성하지 않는다. 원격 접근을 켜기 전에 해당 서비스의 실제 프록시 경로와 접근 범위를 확인한다.
 

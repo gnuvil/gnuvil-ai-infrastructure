@@ -1,7 +1,7 @@
 import asyncio
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from pathlib import Path
 
 try:
@@ -23,6 +23,9 @@ if ClientSession is not None:
 class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.stream_end = asyncio.Event()
+        self.received = asyncio.Event()
+        self.upstream_closed = asyncio.Event()
+        self.delay_headers = False
         self.model_event_closed = asyncio.Event()
         self.metrics_check = asyncio.Event()
         self.metrics_end = asyncio.Event()
@@ -48,7 +51,14 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         public = web.Application()
         public.router.add_route("*", "/{path:.*}", self.lifecycle.forward)
-        self.public = await self.start_client(public)
+        # TestServer otherwise enables handler cancellation even if production forgets it.
+        class PublicServer(TestServer):
+            async def _make_runner(self, **kwargs):
+                return llamacpp_lifecycle.public_proxy_runner(self.app)
+
+        self.public = TestClient(PublicServer(public))
+        self.addAsyncCleanup(self.public.close)
+        await self.public.start_server()
         control = web.Application()
         control.add_routes([web.get("/state", self.lifecycle.control), web.post("/drain", self.lifecycle.control),
                             web.post("/resume", self.lifecycle.control)])
@@ -94,11 +104,27 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.upstream_headers = request.headers
         self.assertEqual(await request.json(), {"model": "model / 1", "stream": True})
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        self.received.set()
+        if self.delay_headers:
+            await self.wait_for_disconnect(request)
+            return response
         await response.prepare(request)
         await response.write(b"data: first\n\n")
-        await self.stream_end.wait()
+        await self.wait_for_disconnect(request)
+        if self.upstream_closed.is_set():
+            return response
         await response.write(b"data: [DONE]\n\n")
         return response
+
+    async def wait_for_disconnect(self, request):
+        try:
+            while not self.stream_end.is_set():
+                if request.transport is None or request.transport.is_closing():
+                    return
+                await asyncio.sleep(0.01)
+        finally:
+            if not self.stream_end.is_set():
+                self.upstream_closed.set()
 
     async def drain(self):
         async with self.control.post("/drain", json={}) as response:
@@ -118,25 +144,47 @@ class LlamaLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 activity = (await state_response.json())["activity"]
                 self.assertEqual(activity["active_users"][0]["uid"], "user-1")
                 self.assertEqual(activity["active_users"][0]["active_requests"], 1)
-            response.close()
-            self.assertEqual(len(self.lifecycle.requests), 1)
             self.stream_end.set()
+            self.assertIn(b"data: [DONE]", await response.read())
             async with asyncio.timeout(1):
                 while self.lifecycle.requests:
                     await asyncio.sleep(0.01)
 
-    async def test_stream_and_disconnect_block_drain_until_backend_finishes(self):
+    async def test_disconnect_stops_stream_but_drain_still_checks_worker(self):
+        log = self.lifecycle.chat_log = AsyncMock()
         response = await self.public.post("/v1/chat/completions", json={"model": "model / 1", "stream": True})
-        self.assertEqual(response.status, 200)
         self.assertEqual(await response.content.readline(), b"data: first\n")
-        self.assertEqual(await self.drain(), {"ready": True, "busy": True, "drained": False})
+        self.processing = 1
         response.close()
-        self.assertEqual(await self.drain(), {"ready": True, "busy": True, "drained": False})
-        self.stream_end.set()
-        async with asyncio.timeout(1):
-            while self.lifecycle.active:
-                await asyncio.sleep(0.01)
-        self.assertEqual(await self.drain(), {"ready": True, "busy": False, "drained": True})
+        async with asyncio.timeout(2):
+            await self.upstream_closed.wait()
+        self.assertFalse(self.lifecycle.requests)
+        self.assertEqual(self.lifecycle.active, 0)
+        log.finish.assert_awaited_once()
+        exchange = log.finish.await_args.args[0]
+        self.assertTrue(exchange.client_left)
+        self.assertFalse(exchange.complete)
+        self.assertTrue((await self.drain())["busy"])
+        self.processing = 0
+        self.assertTrue((await self.drain())["drained"])
+
+    async def test_cancel_before_headers_closes_router_connection(self):
+        self.delay_headers = True
+        log = self.lifecycle.chat_log = AsyncMock()
+        pending = asyncio.ensure_future(self.public.post(
+            "/v1/chat/completions", json={"model": "model / 1", "stream": True}))
+        async with asyncio.timeout(2):
+            await self.received.wait()
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            await self.upstream_closed.wait()
+        self.assertFalse(self.lifecycle.requests)
+        self.assertEqual(self.lifecycle.active, 0)
+        log.finish.assert_awaited_once()
+        exchange = log.finish.await_args.args[0]
+        self.assertTrue(exchange.client_left)
+        self.assertFalse(exchange.complete)
 
     async def test_held_drain_blocks_new_requests_while_stream_finishes(self):
         active = await self.public.post("/v1/chat/completions", json={"model": "model / 1", "stream": True})
