@@ -23,3 +23,7 @@ Source: https://github.com/lucide-icons/lucide ; licence: LUCIDE-LICENSE.txt
 
 app.css is generated with Tailwind CSS 4.3.5 from services/portal/ui/app.css.
 Source: https://github.com/tailwindlabs/tailwindcss ; licence: TAILWINDCSS-LICENSE.txt
+
+Strata v0.2.32 web favicon (strata-logo.svg)
+Source: https://github.com/Niko1221/Strata/blob/5b5df5c206da229f3b68069034b8f85d7eff482b/app/host/public/favicon.svg
+MIT licence: STRATA-LICENSE.txt
