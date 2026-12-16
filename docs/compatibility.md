@@ -55,3 +55,22 @@ Qwen4 Lazy Loading, 동적 Expert Cache 및 128K 프리셋은 후보 설정이�
 ## Live2D Studio 기준선 (2026-12-11)
 
 빌드 단계 이미지 `node:24-bookworm-slim`의 manifest 다이제스트 `115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8`(linux/amd64 설정의 `NODE_VERSION=24.24.0`)를 Docker Hub 레지스트리 API로 확인해 고정했다. 실행 이미지는 portal-proxy와 같은 nginx stable-alpine `8eb04fe3…`이다. 앱 소스는 포크 커밋 `0e39ff8dfb6cbd2b573742d3edd8df8ecb5da83f`이고 npm 의존성은 그 커밋의 `package-lock.json`으로 고정된다. 같은 커밋을 Windows의 Node 24.22.3에서 `npm run build`로 빌드하고 결과물을 정적 서버로 띄워 동작을 확인했다. 대상 VM에서의 이미지 빌드·실행과 Ivy Bridge에서 빌드 도구(esbuild, Rollup, Lightning CSS 네이티브 바이너리)가 도는지는 운영자 검증이 필요하다. 런타임은 정적 파일만 제공하므로 CPU 확장 의존성이 없다.
+
+## Strata v0.2.32 · 2026-12-16 VM 빌드 기록
+
+[배포 절차 및 보류한 검증](../services/strata/README.md). 공식 5b5df5c206da229f3b68069034b8f85d7eff482b,
+Engine 0.1.81, Control 0.1.82. Ubuntu 26.04.1 게스트에서 CUDA 12.9.1 컨테이너 이미지
+gnuvil-ai/strata:0.2.32-cu129-sm70 빌드를 완료했다.
+당시 로컬 이미지 ID는 sha256:c0e973553a88e286a08d69d326d2e446926672129971705813a1a2c19b042e13이다.
+처음 -j3으로 만든 49개를 재사용해 -j18로 완료했다. 동시 nvcc는 6개로 제한했다.
+cuobjdump의 sm_70 ELF 검사와 readelf의 libcudart.so.12, libcublas.so.12,
+libcublasLt.so.12 의존성을 확인했다. 최종 빌드 로그는 /var/log/gnuvil-strata-build-18.log에 있다.
+
+GPU 장치 요청 없이 network_mode none, 두 GGUF 읽기 전용으로 준비를 마쳤다.
+생성물은 약 17 GiB다. trunk 15,051,128,128 B, profile 81,944 B, tokenizer 어휘 248,320개,
+MTP experts.bin 452,984,832 B 및 dense.bin 67,713,024 B를 확인했다.
+준비 도구는 호환 변환 321개 중 241개에 반올림을 보고했다. Expert와 PLE 바이트는 유지했다.
+로그는 /var/log/gnuvil-strata-prepare.log에 있다. 생성 JSON의 arch 필드 qwen4exp_q4_lite는
+Control의 family 식별값이다. exe는 통합 /opt/Strata/terminal/engine-cuda12/strata다.
+준비 중 VM 전체 swap 사용량 2.3 GiB가 관측됐다. 추론 시 필요한 RAM은 아직 측정하지 않았다.
+메모리 증설 전이므로 Strata 실행, SIGILL, GPU 적재, API, 종료, 성능, 품질은 검증하지 않았다.
