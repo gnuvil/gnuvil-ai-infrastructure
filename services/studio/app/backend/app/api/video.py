@@ -60,6 +60,9 @@ CONTROL_MAX_BYTES = 200 * 1024 * 1024
 # "고해상도" for the 14B motion models: 704x704 (or the same area in the image's shape). On the V100 a 3 s
 # SCAIL-2 clip took ~510 s instead of ~300 s and came out clearly sharper (finer lines, cleaner hands).
 MOTION_HD_PIXELS = 704 * 704
+# 704x704 with 81 frames did not fit: ComfyUI moved the whole 10.5 GB SCAIL-2 model off the GPU for the
+# activations and no sampling step finished in 10 minutes. So 고해상도 covers clips up to 49 frames (3 s).
+MOTION_HD_MAX_FRAMES = 49
 
 
 def motion_ref_path(generation_id: int) -> Path:
@@ -645,7 +648,8 @@ async def create_video_job(
             if source_size is None:  # no character image: keep the reference video's shape
                 source_size = (info["width"], info["height"])
 
-        pixel_budget = MOTION_HD_PIXELS if hd and big else MAX_PIXELS
+        hd_fits = normalize_length(length, HQ_MAX_FRAMES) <= MOTION_HD_MAX_FRAMES
+        pixel_budget = MOTION_HD_PIXELS if hd and big and hd_fits else MAX_PIXELS
         w, h = fit_size(width, height, source_size, tune.get("max_pixels", pixel_budget))
         frames = normalize_length(length, HQ_MAX_FRAMES if use_hq or big else MAX_FRAMES)
 

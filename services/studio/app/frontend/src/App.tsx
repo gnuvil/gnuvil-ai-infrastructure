@@ -829,7 +829,7 @@ function App() {
           controlFile: videoControl ?? undefined,
           controlType: videoControlType,
           controlStart: videoControlStart,
-          hd: videoAnimate && videoControlHd,
+          hd: videoAnimate && videoControlHd && videoLength <= 49,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
@@ -2335,8 +2335,11 @@ function App() {
                     초
                   </label>
                   {videoAnimate && (
-                    <label className="flex items-center gap-1 text-neutral-400" title="704px로 만들어 선과 손이 더 또렷해요. 대신 1.7배쯤 오래 걸려요 (3초 영상 약 8~9분)">
-                      <input type="checkbox" checked={videoControlHd} onChange={(e) => setVideoControlHd(e.target.checked)} />
+                    <label
+                      className={`flex items-center gap-1 ${videoLength > 49 ? 'text-neutral-600' : 'text-neutral-400'}`}
+                      title={videoLength > 49 ? '고해상도는 3초까지만 돼요 (5초는 GPU 메모리가 모자라요)' : '704px로 만들어 선과 손이 더 또렷해요. 대신 1.7배쯤 오래 걸려요 (3초 영상 약 8분)'}
+                    >
+                      <input type="checkbox" checked={videoControlHd && videoLength <= 49} disabled={videoLength > 49} onChange={(e) => setVideoControlHd(e.target.checked)} />
                       고해상도
                     </label>
                   )}
