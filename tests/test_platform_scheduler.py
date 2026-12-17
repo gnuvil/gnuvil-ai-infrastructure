@@ -148,7 +148,17 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(self.row(self.first)["status"], "recovery_required")
         self.assertEqual(self.row(self.second)["status"], "queued")
 
-    def test_restart_requires_manual_recovery(self):
+    def test_restart_resumes_verified_start_without_dispatching_next(self):
+        self.tick()
+        self.scheduler.recover_after_restart()
+        self.assertEqual(self.row(self.first)["status"], "recovery_required")
+        self.tick()
+        self.assertEqual(self.row(self.first)["status"], "starting")
+        self.assertEqual(self.row(self.second)["status"], "queued")
+        self.assertEqual(len([call for call in self.runtime.calls if call[0] == "start"]), 1)
+
+    def test_restart_requires_manual_recovery_for_mismatched_workload(self):
+        self.runtime.matches = False
         self.tick()
         self.scheduler.recover_after_restart()
         self.runtime.ready = "ready"

@@ -6,7 +6,7 @@ import ipaddress
 import time
 
 from platform_lease_access import can_access
-from platform_sandbox import RuntimeRefused, WorkloadChanged
+from platform_sandbox import RuntimeRefused, StartDeferred, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
 from service_config import strata_memory_block, START_BLOCKS, STRATA, POLYSTRATA, service_spec
@@ -110,12 +110,15 @@ class BuiltinRuntime(GpuDockerRuntime):
             raise WorkloadChanged("another GPU workload appeared")
         return proof
 
+    def start_delay(self, service):
+        if service in {"strata", "polystrata"}:
+            return strata_memory_block(service)
+        return None
+
     def preflight(self, lease):
         if "builtin" not in lease:
             return super().preflight(lease)
         spec = self._spec(lease["builtin"])
-        if lease["builtin"] in {"strata", "polystrata"} and strata_memory_block(lease["builtin"]):
-            return False
         self.gpu.check_images(self.compose, spec)
         return not self.gpu.active_containers(self.project, spec["targets"])
 
@@ -123,8 +126,8 @@ class BuiltinRuntime(GpuDockerRuntime):
         if "builtin" not in lease:
             return super().start(lease)
         spec = self._spec(lease["builtin"])
-        if lease["builtin"] in {"strata", "polystrata"} and (reason := strata_memory_block(lease["builtin"])):
-            raise RuntimeRefused(reason)
+        if reason := self.start_delay(lease["builtin"]):
+            raise StartDeferred(reason)
         if self.gpu_idle() is not True or self.gpu.active_containers(self.project, spec["targets"]):
             raise RuntimeRefused("built-in start would overlap another workload")
         command = (*self.gpu.COMPOSE, "up", "--detach", "--no-deps", "--no-build", "--pull", "never")

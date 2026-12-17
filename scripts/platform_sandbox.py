@@ -31,6 +31,10 @@ class RuntimeRefused(Exception):
     """The runtime cannot prove that the next action is safe."""
 
 
+class StartDeferred(RuntimeRefused):
+    """A temporary resource shortage detected before any launch side effects."""
+
+
 class WorkloadChanged(RuntimeRefused):
     """The lease's recorded workload is positively not the one running: never a transient failure."""
 

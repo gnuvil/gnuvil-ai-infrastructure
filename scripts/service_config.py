@@ -47,7 +47,7 @@ for key in legacy:
 
 
 def strata_memory_block(service="strata"):
-    """Check free RAM only at admission and startup, never to revoke an existing lease."""
+    """Check free RAM only when dispatching or starting a workload, never to revoke an existing lease."""
     try:
         available = next(int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()
                          if line.startswith("MemAvailable:"))
