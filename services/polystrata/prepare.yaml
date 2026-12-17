@@ -2,7 +2,7 @@
 name: gnuvil-polystrata-prepare
 services:
   prepare:
-    image: gnuvil-ai/polystrata:013e729-cu129-sm70-avx
+    image: gnuvil-ai/polystrata:610521a-cu129-sm70-avx-vision1
     platform: linux/amd64
     pull_policy: never
     restart: "no"
@@ -13,9 +13,40 @@ services:
     environment:
       HOME: /data
       NVIDIA_VISIBLE_DEVICES: void
-    mem_limit: 10g
+      OPENBLAS_NUM_THREADS: "16"
+    mem_limit: 14g
     entrypoint: [python, -u, prepare.py]
     volumes:
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
+        target: /input/qwen-vision.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/mmproj/mmproj-Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-BF16.gguf
+        target: /input/gemma-vision.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
+        target: /input/ple.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/private/qwen4-abliterated
+        target: /input/sc117
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/private/qwen4-cyber
+        target: /input/cyber
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/loras/qwen4-35b-a3b-multilingual-fix.gguf
+        target: /input/multilingual.gguf
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: /srv/ai-data/state/polystrata
         target: /data
@@ -28,5 +59,15 @@ services:
       - type: bind
         source: ./preset.json
         target: /opt/PolyStrata/terminal/preset.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./prepare.py
+        target: /opt/PolyStrata/terminal/prepare.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./model.sha256
+        target: /opt/PolyStrata/terminal/model.sha256
         read_only: true
         bind: {create_host_path: false}

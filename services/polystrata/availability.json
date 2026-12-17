@@ -1,13 +1,14 @@
 {
   "enabled": true,
-  "min_available_gib": 32,
+  "min_available_gib": 42,
   "reason": "운영자가 PolyStrata 사용 신청을 일시 중지했습니다.",
   "card": {
-    "name": "PolyStrata · Gemma 4",
-    "description": "Gemma 4 26B-A4B QAT · 실험적 추론",
+    "name": "PolyStrata",
+    "description": "Qwen4와 Gemma 4를 선택해 사용하는 고속 언어 모델 서비스",
     "category": "언어 모델",
     "icon": "chip",
     "gpu_service": "polystrata",
     "url": null
-  }
+  },
+  "disabled_legacy": []
 }

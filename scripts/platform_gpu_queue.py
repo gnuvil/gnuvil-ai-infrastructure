@@ -22,6 +22,8 @@ class GpuQueue:
         self.builtins = dict(builtins or {})
         if "strata" in self.builtins and strata_memory_block():
             del self.builtins["strata"]
+        if "polystrata" in self.builtins and strata_memory_block("polystrata"):
+            del self.builtins["polystrata"]
         self.web_services = tuple(sorted(web_services))
 
     def snapshot(self, principal, preview=None):

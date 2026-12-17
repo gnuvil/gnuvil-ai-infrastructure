@@ -1,6 +1,7 @@
 """Expose only inference routes and keep lifecycle commands on the controller socket."""
 import asyncio
 import json
+import hmac
 import os
 from pathlib import Path
 import signal
@@ -10,7 +11,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 BACKEND = "http://127.0.0.1:8080"
 SOCKET = Path("/run/gnuvil-polystrata/lifecycle.sock")
-CONFIG = Path("/data/polystrata-gemma4.json")
+REGISTRY = Path("/data/current")
 
 
 class Gateway:
@@ -18,10 +19,99 @@ class Gateway:
         self.session = session
         self.auth = {"Authorization": "Bearer " + key}
         self.active = 0
+        self.started = False
+        self.switching = None
+        self.switch_task = None
+        self.failed = None
+        self.catalog = None
         self.drained = False
         self.lock = asyncio.Lock()
+        self.allowed = {p["id"] for p in json.loads(Path(__file__).with_name("preset.json").read_text())["models"].values()}
+
+    def authenticate(self, request):
+        supplied = request.headers.get("Authorization", "")
+        if supplied[:7].lower() == "bearer ":
+            supplied = "Bearer " + supplied[7:]
+        if not hmac.compare_digest(supplied.encode(), self.auth["Authorization"].encode()):
+            raise web.HTTPUnauthorized()
+
+    async def registry(self):
+        async with self.session.get(BACKEND + "/api/models", headers=self.auth, timeout=5) as response:
+            response.raise_for_status()
+            doc = await response.json(content_type=None)
+        # Registry paths, engine options and raw backend errors are server-only.
+        rows = [{k: item[k] for k in ("id", "display_name", "backend", "context", "status", "multimodal")}
+                for item in doc["models"]]
+        if len(rows) != 3 or {m["id"] for m in rows} != self.allowed or doc["current"] not in self.allowed:
+            raise ValueError("Unexpected registry")
+        self.catalog = {"models": rows, "current": doc["current"]}
+        return self.catalog
+
+    async def models(self, request):
+        self.authenticate(request)
+        if self.drained:
+            raise web.HTTPServiceUnavailable()
+        try:
+            doc = self.catalog if self.switching and self.catalog else await self.registry()
+        except (ClientError, TimeoutError, KeyError, ValueError, TypeError):
+            raise web.HTTPServiceUnavailable()
+        return web.json_response({**doc, "switching": self.switching, "failed": self.failed,
+                                  "active": bool(self.active)}, headers={"Cache-Control": "no-store"})
+
+    async def switch(self, target, previous):
+        # Even a disconnected browser cannot release the lifecycle guard mid-load.
+        try:
+            async with self.session.post(BACKEND + "/api/models/load", headers=self.auth,
+                                         json={"model": target}, allow_redirects=False, timeout=1800) as result:
+                ok = result.status == 200
+                await result.read()
+            current = await self.registry()
+            loaded = next(row["id"] for row in current["models"] if row["status"] == "loaded")
+            if not ok or loaded != target or current["current"] != target:
+                self.failed = "restored" if loaded == previous else "unverified"
+        except (ClientError, TimeoutError, KeyError, ValueError, TypeError, StopIteration):
+            self.failed = "unverified"
+        finally:
+            self.switching = None
+
+    async def load(self, request):
+        self.authenticate(request)
+        if request.content_type != "application/json" or request.content_length is None or request.content_length > 1024:
+            raise web.HTTPBadRequest()
+        try:
+            body = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest()
+        if (not isinstance(body, dict) or set(body) != {"model"}
+                or not isinstance(body["model"], str) or body["model"] not in self.allowed):
+            raise web.HTTPBadRequest()
+        target = body["model"]
+        async with self.lock:
+            if self.drained:
+                raise web.HTTPServiceUnavailable()
+            if self.active or self.switching:
+                raise web.HTTPConflict()
+            ready, busy = await self.status()
+            if busy or not ready:
+                raise web.HTTPConflict()
+            try:
+                doc = await self.registry()
+            except (ClientError, TimeoutError, KeyError, ValueError, TypeError):
+                raise web.HTTPServiceUnavailable()
+            if not any(m["id"] == target and m["status"] in ("loaded", "available") for m in doc["models"]):
+                raise web.HTTPConflict()
+            self.failed = None
+            if target == doc["current"]:
+                return web.json_response({"current": target})
+            self.switching = target
+            self.switch_task = asyncio.create_task(self.switch(target, doc["current"]))
+            return web.json_response({"switching": target}, status=202)
 
     async def status(self):
+        # An authenticated /v1 request can itself be switching engines. During
+        # that interval the old process exits before the new one reports ready.
+        if self.switching or (self.started and self.active):
+            return True, True
         try:
             async with self.session.get(BACKEND + "/health", timeout=1) as response:
                 health = await response.json(content_type=None)
@@ -31,7 +121,8 @@ class Gateway:
                 slots = await response.json(content_type=None)
                 if response.status != 200 or not isinstance(slots, list) or not slots:
                     return False, True
-                return True, any(slot.get("is_processing") is not False for slot in slots)
+                self.started = True
+                return True, bool(self.active) or any(slot.get("is_processing") is not False or slot.get("queued_requests", 0) for slot in slots)
         except (ClientError, TimeoutError, ValueError, AttributeError):
             return False, True
 
@@ -54,13 +145,23 @@ class Gateway:
                                       "drained": self.drained})
 
     async def relay(self, request):
-        if self.drained:
-            raise web.HTTPServiceUnavailable()
-        self.active += 1
+        if not hmac.compare_digest(request.headers.get("x-api-key", "").encode(),
+                                   self.auth["Authorization"][7:].encode()):
+            self.authenticate(request)
+        body = await request.read()
+        async with self.lock:
+            if self.drained:
+                raise web.HTTPServiceUnavailable()
+            if self.switching:
+                return web.json_response({"error": {"message": "Model switch in progress"}}, status=409)
+            counted = request.method == "POST"
+            self.active += int(counted)
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() in {
                 "content-type", "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "accept"}}
-            body = await request.read()
+            # Upstream refuses local file references for foreign origins. Offline mode
+            # blocks HTTP image fetches, leaving inline data URLs for API and chat.
+            headers["Origin"] = "https://portal.invalid"
             async with self.session.request(request.method, BACKEND + request.path,
                                             data=body, headers=headers, allow_redirects=False) as result:
                 response = web.StreamResponse(status=result.status, headers={
@@ -72,7 +173,7 @@ class Gateway:
                 await response.write_eof()
                 return response
         finally:
-            self.active -= 1
+            self.active -= int(counted)
 
 
 async def main():
@@ -80,7 +181,9 @@ async def main():
     if policy.get("enabled") is not True:
         raise SystemExit(policy["reason"])
     key = Path("/run/secrets/polystrata").read_text().strip()
-    if not key or not CONFIG.is_file():
+    default = (REGISTRY / "default").read_text().strip()
+    config = REGISTRY / f"strata-{default}.json"
+    if not key or default not in {"sc117", "cyber", "gemma"} or not config.is_file():
         raise SystemExit("Prepare PolyStrata and provision a private API key first")
     available = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0])
     limit = Path("/sys/fs/cgroup/memory.max")
@@ -88,7 +191,7 @@ async def main():
         used = int(limit.with_name("memory.current").read_text())
         available = min(available, (int(cap) - used) // 1024)
     if available < policy["min_available_gib"] * 1024**2:
-        raise SystemExit("Insufficient available memory for the Gemma preset")
+        raise SystemExit("Insufficient available memory for the PolyStrata presets")
     stopped = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
@@ -96,6 +199,8 @@ async def main():
         gateway = Gateway(session, key)
         public = web.Application(client_max_size=32 * 1024**2)
         public.router.add_get("/health", gateway.health)
+        public.router.add_get("/api/models", gateway.models)
+        public.router.add_post("/api/models/load", gateway.load)
         public.router.add_get("/v1/models", gateway.relay)
         for path in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/messages/count_tokens"):
             public.router.add_post(path, gateway.relay)
@@ -112,7 +217,7 @@ async def main():
         SOCKET.chmod(0o600)
         await web.TCPSite(api, "0.0.0.0", 8093).start()
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "serve/server.py", "--engine", "strata", "--config", str(CONFIG),
+            sys.executable, "-u", "serve/server.py", "--engine", "strata", "--offline", "--config", str(config),
             "--host", "127.0.0.1", "--port", "8080", env={**os.environ, "STRATA_API_KEY": key})
         await asyncio.wait([asyncio.create_task(proc.wait()), asyncio.create_task(stopped.wait())],
                            return_when=asyncio.FIRST_COMPLETED)

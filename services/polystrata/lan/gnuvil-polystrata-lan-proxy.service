@@ -1,0 +1,28 @@
+[Unit]
+Description=Gnuvil PolyStrata private LAN inference API
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+RuntimeDirectory=gnuvil-polystrata-lan-proxy
+RuntimeDirectoryMode=0700
+CacheDirectory=gnuvil-polystrata-lan-proxy
+ExecStartPre=/bin/sh /etc/gnuvil-ai/polystrata/lan-auth.sh
+ExecStartPre=/usr/sbin/nginx -t -c /etc/gnuvil-ai/polystrata-lan-proxy.conf
+ExecStart=/usr/sbin/nginx -c /etc/gnuvil-ai/polystrata-lan-proxy.conf -g "daemon off;"
+KillSignal=SIGQUIT
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

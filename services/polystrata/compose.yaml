@@ -1,12 +1,12 @@
 ---
 services:
   polystrata:
-    image: gnuvil-ai/polystrata:013e729-cu129-sm70-avx
+    image: gnuvil-ai/polystrata:610521a-cu129-sm70-avx-vision1
     platform: linux/amd64
     build:
       context: .
       args:
-        POLYSTRATA_JOBS: ${POLYSTRATA_JOBS:-12}
+        POLYSTRATA_JOBS: ${POLYSTRATA_JOBS:-18}
     profiles: [polystrata]
     restart: "no"
     pull_policy: never
@@ -22,6 +22,21 @@ services:
       HOME: /data
     ports: ["127.0.0.1:8093:8093"]
     volumes:
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
+        target: /input/qwen-vision.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/mmproj/mmproj-Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-BF16.gguf
+        target: /input/gemma-vision.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
+        target: /input/ple.gguf
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: /srv/ai-data/state/polystrata
         target: /data
