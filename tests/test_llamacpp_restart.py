@@ -137,7 +137,20 @@ class LlamaRestartTests(unittest.TestCase):
                        (json.dumps(proof), self.lease))
         self.gpu.stop_targets.side_effect = lambda *args, **kwargs: self.state.update(Status="exited")
         self.gpu.run.side_effect = lambda cmd: self.state.update(Status="running", StartedAt=timestamp(self.now))
-        self.gpu.wait_until.side_effect = lambda predicate, seconds, message: self.assertTrue(predicate(), message)
+        def wait(predicate, seconds, message):
+            if seconds == 600:
+                from platform_sandbox import RuntimeRefused
+                self.http_ready.return_value = False
+                self.runtime._running_gpu_containers.reset_mock()
+                self.assertFalse(predicate())
+                self.runtime._running_gpu_containers.assert_not_called()
+                self.http_ready.return_value = True
+                self.runtime._running_gpu_containers.side_effect = RuntimeRefused("container state unavailable")
+                self.assertFalse(predicate())
+                self.runtime._running_gpu_containers.side_effect = None
+            self.assertTrue(predicate(), message)
+
+        self.gpu.wait_until.side_effect = wait
         switched = Mock(side_effect=lambda: self.assertEqual(self.state["Status"], "exited"))
         self.assertTrue(self.runtime.restart_bound_service(
             "strata", self.lease, self.now + timedelta(minutes=25), lambda seconds: seconds == 600,

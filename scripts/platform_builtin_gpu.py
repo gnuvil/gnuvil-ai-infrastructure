@@ -222,7 +222,21 @@ class BuiltinRuntime(GpuDockerRuntime):
         if before_start is not None:
             before_start()
         self.gpu.run((*self.gpu.DOCKER, "start", "--", container_id))
-        self.gpu.wait_until(lambda: self.reconcile_restart(lease_id, service=service), ready_seconds, "GPU 서비스의 준비 상태를 확인할 수 없습니다.")
+
+        def restarted():
+            # Strata spends minutes reading weights. Avoid an inventory scan for each
+            # poll while it loads, then require the full proof before rebinding.
+            if service == "strata" and not http_ready(spec):
+                return False
+            try:
+                return self.reconcile_restart(lease_id, service=service)
+            except RuntimeRefused as error:
+                # A CPU container may have exited between docker ps and inspect.
+                if service == "strata" and str(error) == "container state unavailable":
+                    return False
+                raise
+
+        self.gpu.wait_until(restarted, ready_seconds, "GPU 서비스의 준비 상태를 확인할 수 없습니다.")
         return True
 
     def _record(self, lease_id, status, code=None):
