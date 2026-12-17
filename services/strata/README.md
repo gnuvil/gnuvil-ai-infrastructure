@@ -117,6 +117,21 @@ Bearer 또는 x-api-key를 Strata에 전달한다. SSE는 스트리밍으로 중
 롤백은 위 stop 후 기존 포털에서 llama.cpp를 다시 선택한다.
 도메인과 Authentik, 모델 별칭 연결은 독립 검증 후 별도로 전환한다.
 
+## 포털 채팅
+
+포털의 /strata/는 엔진과 같은 커밋의 공식 웹 클라이언트를 빌드 시 가져온다.
+서비스 카드 또는 사용권 화면의 ‘Strata 채팅 열기’로 접속한다. 채팅 기록은 브라우저에
+저장될 수 있으므로 공용 기기에서는 대화를 삭제한다. 모든 요청은 Controller에서 현재
+Strata 사용권과 실행 중인 컨테이너를 확인한다. 모델 제어, 서버 설정과 전체 요청 기록은
+공유하지 않는다. 채팅은 기존 strata:8092 게이트웨이를 거쳐 스트리밍한다.
+
+VM 운영자는 /etc/gnuvil-ai/portal.env에 STRATA_PORTAL_KEY=/etc/gnuvil-ai/strata/api-key를
+지정하고 portal을 빌드한 뒤 portal과 portal-proxy만 재생성한다. 키 파일은 root:65534,
+0440으로 유지하고 교체하면 바인드 마운트를 다시 생성한다. 미설정 시 /dev/null을 연결해
+추론을 차단한다. 외부 프록시도 /strata/v1/chat/completions에서 SSE를 허용해야 한다.
+VM에서 sudo 권한으로 docker compose --env-file /etc/gnuvil-ai/portal.env --profile portal-access
+config -q를 실행해 설정을 검증하고, 로그인한 사용권 소유자가 /strata/health에서 loaded 값을 확인한다.
+
 ## 메모리와 추후 검증
 
 - [엔진 옵션](https://github.com/Niko1221/Strata/blob/v0.2.32/engine/src/program/generate.cpp)은

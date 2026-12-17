@@ -9,7 +9,7 @@ services:
     pull_policy: never
     restart: unless-stopped
     user: "10001:10001"
-    group_add: ["${PORTAL_SOCKET_GID:-10001}"]
+    group_add: ["${PORTAL_SOCKET_GID:-10001}", "65534"]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -27,6 +27,11 @@ services:
       PORTAL_IDENTITY_ENCODING: ${PORTAL_IDENTITY_ENCODING:-raw}
       PORTAL_TRUST_FORWARDED_IDENTITY: ${PORTAL_TRUST_FORWARDED_IDENTITY:-true}
     volumes:
+      - type: bind
+        source: ${STRATA_PORTAL_KEY:-/dev/null}
+        target: /run/secrets/strata
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: /etc/gnuvil-ai/portal-identity-token
         target: /run/gnuvil-identity/token

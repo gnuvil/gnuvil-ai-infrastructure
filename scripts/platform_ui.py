@@ -18,6 +18,7 @@ from identity import proxy_profile_field
 from platform_auth import authenticate
 from platform_state import SERVICE_ID, role as principal_role, validate_policy, validate_spec
 from service_config import load_yaml
+from strata_ui import configure_strata
 
 POLICY_PATH = Path(__file__).parent / "platform-policy.yaml"
 if not POLICY_PATH.exists():
@@ -187,6 +188,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     async def call(request, action, data, *, gateway=False):
         assertion = identity(request, gateway=gateway)
         return await controller_request({"action": action, "identity": assertion, "data": data})
+
+    configure_strata(app, call, COOKIE)
 
     async def page(request, *, message="", review=None, values=None, inspection=None, gpu_logs=None, status=200, section=None):
         try:

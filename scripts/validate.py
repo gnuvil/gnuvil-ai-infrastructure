@@ -64,14 +64,18 @@ if docker:
                                 "published": "8080", "protocol": "tcp"}]:
         raise ValueError("Portal must only publish 127.0.0.1:8080")
     mounts = service.get("volumes", [])
-    if len(mounts) != 3 or any(not mount.get("read_only") for mount in mounts):
+    if len(mounts) != 4 or any(not mount.get("read_only") for mount in mounts):
         raise ValueError("Portal mounts must be restricted and read-only")
+    key = next((m["source"] for m in mounts if m["target"] == "/run/secrets/strata"), "")
+    if key not in ("/dev/null", "/etc/gnuvil-ai/strata/api-key"):
+        raise ValueError("Invalid Strata secret mount")
     expected_sources = {
+        "/run/secrets/strata": Path(key),
         "/etc/gnuvil-ai/portal.yaml": root / "configs/portal.yaml",
         "/run/gnuvil-ai": Path("/run/gnuvil-ai"), "/run/gnuvil-identity/token": Path("/etc/gnuvil-ai/portal-identity-token"),
     }
     if {mount["target"] for mount in mounts} != set(expected_sources):
-        raise ValueError("Portal may only mount its configuration, identity token and controller socket directory")
+        raise ValueError("Portal may only mount its configuration, identity token, Strata secret and controller socket directory")
     if any(Path(mount.get("source", "")).resolve() != expected_sources[mount["target"]].resolve() for mount in mounts):
         raise ValueError("Portal mount sources must match their declared paths")
     proxy = config["services"].get("portal-proxy")

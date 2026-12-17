@@ -859,6 +859,38 @@ class WebTests(unittest.TestCase):
         return {**headers, "X-Platform-Identity-Token": token, "X-Authentik-Uid": "member",
                 "X-Authentik-Groups": "gnuvil-members"}
 
+    def test_strata_routes_require_lease_and_block_server_controls(self):
+        headers = self.model_headers(csrf=True)
+        self.request.side_effect = None
+        self.request.return_value = {"ok": False}
+        for path in ("", "health", "web/app.js"):
+            self.assertEqual(self.client.get("/strata/" + path, headers=headers).status_code, 403)
+        self.assertEqual(self.client.post("/strata/v1/chat/completions", headers=headers, json={}).status_code, 403)
+        self.assertEqual(self.request.call_args.args[0]["data"], {"id": "strata"})
+        self.assertEqual(self.request.call_args.args[0]["action"], "platform-builtin-gpu-access")
+        self.request.return_value = {"ok": True}
+        for path in ("unload", "config", "settings", "resume", "drain"):
+            self.assertEqual(self.client.post("/strata/" + path, headers=headers, json={}).status_code, 404)
+        self.assertEqual(self.client.get("/strata/web/index.html", headers=headers).status_code, 404)
+
+    def test_strata_chat_stream_does_not_forward_browser_credentials(self):
+        import httpx
+        import strata_ui
+        headers = self.model_headers(csrf=True)
+        def relay(request):
+            self.assertEqual(str(request.url), "http://strata:8092/v1/chat/completions")
+            self.assertEqual(request.headers["authorization"], "Bearer server-only")
+            for key in ("cookie", "x-portal-token", "x-authentik-uid", "x-csrf-token"):
+                self.assertNotIn(key, request.headers)
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=b"data: [DONE]\n\n")
+        client = httpx.AsyncClient(transport=httpx.MockTransport(relay))
+        with patch.object(strata_ui, "KEY") as key, patch.object(httpx, "AsyncClient", return_value=client):
+            key.read_text.return_value = "server-only"
+            response = self.client.post("/strata/v1/chat/completions", headers=headers, json={"stream": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.text, "data: [DONE]\n\n")
+        self.assertTrue(client.is_closed)
+
     def test_strata_request_available_after_memory_upgrade(self):
         self.data["services"]["strata"] = {"state": "stopped"}
         response = self.client.get("/services/strata", headers=self.headers)

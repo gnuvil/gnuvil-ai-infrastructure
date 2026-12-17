@@ -129,6 +129,11 @@ class SecurityMiddleware:
                     "Referrer-Policy": "no-referrer" if request.url.path == "/platform/discord/callback" else "same-origin",
                     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://0.gravatar.com; connect-src 'self'; frame-ancestors " + FRAME_ANCESTORS + "; base-uri 'none'; form-action 'self'",
                 })
+                if request.url.path == "/strata/" and not denied:
+                    MutableHeaders(scope=message)["Content-Security-Policy"] = (
+                        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                        "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; "
+                        "base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'self'")
             await send(message)
 
         if denied:
