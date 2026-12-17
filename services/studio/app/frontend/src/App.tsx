@@ -2200,7 +2200,7 @@ function App() {
                 hqAvailable && (
                   <label
                     className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
-                    title="끝 이미지를 정하면 그 장면에서 끝나도록 이어 만듭니다 (고화질 14B, 약 15분). 기록의 🏁 버튼으로도 고를 수 있어요"
+                    title="끝 이미지를 정하면 그 장면에서 끝나도록 이어 만듭니다 (고화질 14B, 약 5분). 기록의 🏁 버튼으로도 고를 수 있어요"
                   >
                     🏁 끝 이미지
                     <input
@@ -2221,10 +2221,10 @@ function App() {
                 value={videoEnd ? 'high' : videoQuality}
                 disabled={videoEnd !== null}
                 onChange={(e) => setVideoQuality(e.target.value as 'fast' | 'high')}
-                title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 15분이 걸리고 서버 메모리를 많이 씁니다"
+                title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 5분이 걸리고 서버 메모리를 많이 씁니다"
               >
                 <option value="fast">빠름 (5B, 약 2~3분)</option>
-                <option value="high" disabled={!hqAvailable}>고화질 (14B, 약 15분)</option>
+                <option value="high" disabled={!hqAvailable}>고화질 (14B, 약 5분)</option>
               </select>
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
@@ -2260,7 +2260,7 @@ function App() {
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoSegments}
                 onChange={(e) => setVideoSegments(Number(e.target.value))}
-                title={`이어 붙이기: 앞 구간의 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 ${videoHq ? '약 9~15분' : '약 2~3분'}, 인물이 조금씩 변할 수 있습니다`}
+                title={`이어 붙이기: 앞 구간의 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 ${videoHq ? '약 5분' : '약 2~3분'}, 인물이 조금씩 변할 수 있습니다`}
               >
                 {Array.from({ length: videoHq ? 3 : 5 }, (_, i) => i + 1).map((n) => {
                   const seconds = Math.round(((videoLength - 1) / (videoHq ? 16 : 24)) * n)
