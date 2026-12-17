@@ -247,6 +247,7 @@ function App() {
   const [videoControl, setVideoControl] = useState<File | null>(null)
   const [videoControlType, setVideoControlType] = useState<VideoControlType>('pose')
   const [videoControlStart, setVideoControlStart] = useState(0)
+  const [videoControlHd, setVideoControlHd] = useState(false)
   const [controlAvailable, setControlAvailable] = useState(false)
   const [animateAvailable, setAnimateAvailable] = useState(false)
   const [scailAvailable, setScailAvailable] = useState(false)
@@ -817,6 +818,7 @@ function App() {
           controlFile: videoControl ?? undefined,
           controlType: videoControlType,
           controlStart: videoControlStart,
+          hd: videoAnimate && videoControlHd,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
@@ -2316,6 +2318,12 @@ function App() {
                     />
                     초
                   </label>
+                  {videoAnimate && (
+                    <label className="flex items-center gap-1 text-neutral-400" title="704px로 만들어 선과 손이 더 또렷해요. 대신 1.7배쯤 오래 걸려요 (3초 영상 약 8~9분)">
+                      <input type="checkbox" checked={videoControlHd} onChange={(e) => setVideoControlHd(e.target.checked)} />
+                      고해상도
+                    </label>
+                  )}
                   <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoControl(null)}>✕</button>
                 </span>
               ) : (

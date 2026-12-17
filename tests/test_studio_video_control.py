@@ -427,6 +427,16 @@ class ControlJobTests(unittest.TestCase):
         made = video.db.create_generation.call_args.kwargs
         self.assertEqual((made["steps"], made["sampler"], made["width"]), (8, "uni_pc", 640))
 
+    def test_hd_renders_the_14b_motion_models_at_704(self):
+        self.run_job(control_type="scail", file=FakeUpload("girl.png", png()), hd=True)
+        wf = self.enqueued[0][0]
+        self.assertEqual((wf["14"]["inputs"]["width"], wf["14"]["inputs"]["height"]), (704, 704))
+        self.assertEqual((self.prepared["width"], self.prepared["height"]), (704, 704))
+        # the 5B control model keeps its measured budget
+        self.enqueued.clear()
+        self.run_job(control_type="pose", file=FakeUpload("girl.png", png()), hd=True)
+        self.assertEqual(self.enqueued[0][0]["14"]["inputs"]["width"], 576)
+
     def test_tuning_is_operator_only_and_checked(self):
         with mock.patch.object(video, "is_gpu_admin", return_value=False):
             with self.assertRaises(HTTPException) as caught:
