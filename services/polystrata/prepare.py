@@ -23,7 +23,7 @@ def checked_files():
     files = {}
     for line in (ROOT / "model.sha256").read_text().splitlines():
         expected, name = line.split()
-        folder = "/input" if name in {"sc117.gguf", "cyber.gguf", PLE.name, ADAPTER.name} else "/models"
+        folder = "/input" if name in {"sc117.gguf", "cyber.gguf", PLE.name, ADAPTER.name, "qwen-vision.gguf", "gemma-vision.gguf"} else "/models"
         path = Path(folder) / name
         if digest(path) != expected:
             raise ValueError(f"Checksum mismatch: {name}")
@@ -111,13 +111,17 @@ def config(key, p, body, draft, pack):
     gemma = key == "gemma"
     ctx = p["context"]
     if (ctx not in (32768, 131072, 262144) or not 1 <= p["threads"] <= 20
+            or not 0 <= p["expert_swaps"] <= 256
             or not 256 <= p["reserve_mib"] <= 4096 or not 0 <= p["conversation_mib"] <= 4096
             or type(p["mtp"]) is not bool or p["kv"] not in (("int8", "fp16") if gemma else ("q8_0", "fp16"))
             or not 0 <= p["resident"] < ctx or (gemma and p["resident"])):
         raise ValueError(f"Invalid preset: {key}")
     args = ["--model", str(body), "--max-context", str(ctx), "--expert-profile", str(pack / "expert-profile.txt"),
             "--conversation-cache-mib", str(p["conversation_mib"]), "--vram-reserve-mib", str(p["reserve_mib"]),
-            "--kv", p["kv"], "--threads", str(p["threads"])]
+            "--kv", p["kv"], "--threads", str(p["threads"]),
+            # Prompt misses are staged to the GPU. Decode promotes hot experts dynamically.
+            "--cpu-share", "0", "--stage-ahead", "1024", "--stage-ring", "1",
+            "--stage-next", "1", "--expert-swaps", str(p["expert_swaps"])]
     if not gemma:
         args += ["--ple-gguf", str(PLE)]
         if p["resident"]:
@@ -127,10 +131,15 @@ def config(key, p, body, draft, pack):
         args.append("--no-draft")
     elif gemma:
         args += ["--draft-model", str(draft)]
+    vision = {"exe": str(ROOT / "engine-poly/strata-vision"), "model": str(body),
+              "mmproj": "/input/gemma-vision.gguf" if gemma else "/input/qwen-vision.gguf",
+              "gpu": True, "max_tokens": 1024, "elastic": True, "elastic_idle_s": 60,
+              "elastic_mib": 2560 if gemma else 2048}
     return {"exe": str(ROOT / "engine-poly/strata-poly"), "cwd": str(ROOT), "args": args,
             "tokenizer": str(pack / "tokenizer"), "model_name": p["id"], "display_name": p["display_name"],
             "aliases": p["aliases"], "log": str(DATA / f"{key}.log"), "lib_dirs": ["/usr/local/cuda/lib64"],
             "arch": "gemma4" if gemma else "qwen4exp", "port": 8080, "cuda": 12, "parallel": 1,
+            "vision": vision, "vram_elastic": True,
             "mtp": mtp, "open_browser": False, "switch_on_request": True}
 
 
@@ -140,6 +149,8 @@ def main():
     preset = json.loads((ROOT / "preset.json").read_text())
     if set(preset["models"]) != {"sc117", "cyber", "gemma"} or preset["default"] not in preset["models"]:
         raise ValueError("Unexpected registry members or default")
+    if not os.access(ROOT / "engine-poly/strata-vision", os.X_OK):
+        raise ValueError("Missing vision encoder")
     files = checked_files()
     gemma, draft = (path for path, _ in files.values() if path.parent == Path("/models"))
     verify_metadata(files["sc117.gguf"][0], files["cyber.gguf"][0], gemma, draft)
@@ -171,7 +182,8 @@ def main():
         (registry / f"strata-{key}.json").write_text(json.dumps(cfg, indent=2))
     entries = models.discover(registry)
     if (len(entries) != 3 or {e["id"] for e in entries} != {p["id"] for p in preset["models"].values()}
-            or any(e["status"] != "available" or e["mtp"] != json.loads(Path(e["config"]).read_text())["mtp"]
+            or any(e["status"] != "available" or not e["multimodal"]
+                   or e["mtp"] != json.loads(Path(e["config"]).read_text())["mtp"]
                    for e in entries)):
         raise ValueError([(e["id"], e["problem"]) for e in entries])
     (registry / "default").write_text(preset["default"])

@@ -18,6 +18,14 @@ RUN --mount=type=cache,id=polystrata-610521a-sm70-avx,target=/build,sharing=lock
     && cp /build/strata-poly terminal/engine-poly/ \
     && cuobjdump --list-elf terminal/engine-poly/strata-poly | grep 'sm_70' > /opt/polystrata-sm70.txt \
     && readelf -d terminal/engine-poly/strata-poly | grep -E 'lib(cudart|cublas).*so\.12'
+RUN --mount=type=cache,id=polystrata-vision-610521a-sm70-avx,target=/vision,sharing=locked \
+    cmake -G Ninja -S terminal/tools/vision -B /vision -DCMAKE_BUILD_TYPE=Release \
+      -DSTRATA_VISION_CUDA=ON -DSTRATA_PORTABLE=OFF -DSTRATA_ISA_FLOOR=avx \
+      -DCMAKE_CUDA_ARCHITECTURES=70 -DCMAKE_CUDA_COMPILER="$STRATA_NVCC" \
+    && cmake --build /vision --target strata-vision -j "$POLYSTRATA_JOBS" \
+    && cp /vision/bin/strata-vision terminal/engine-poly/ \
+    && cuobjdump --list-elf terminal/engine-poly/strata-vision | grep 'sm_70' > /opt/vision-sm70.txt \
+    && readelf -d terminal/engine-poly/strata-vision | grep -E 'libcublas.*so\.12'
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /opt/PolyStrata/terminal
 COPY pyproject.toml uv.lock ./

@@ -40,7 +40,7 @@ class Gateway:
             response.raise_for_status()
             doc = await response.json(content_type=None)
         # Registry paths, engine options and raw backend errors are server-only.
-        rows = [{k: item[k] for k in ("id", "display_name", "backend", "context", "status")}
+        rows = [{k: item[k] for k in ("id", "display_name", "backend", "context", "status", "multimodal")}
                 for item in doc["models"]]
         if len(rows) != 3 or {m["id"] for m in rows} != self.allowed or doc["current"] not in self.allowed:
             raise ValueError("Unexpected registry")
@@ -159,6 +159,9 @@ class Gateway:
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() in {
                 "content-type", "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "accept"}}
+            # Upstream refuses local file references for foreign origins. Offline mode
+            # blocks HTTP image fetches, leaving inline data URLs for API and chat.
+            headers["Origin"] = "https://portal.invalid"
             async with self.session.request(request.method, BACKEND + request.path,
                                             data=body, headers=headers, allow_redirects=False) as result:
                 response = web.StreamResponse(status=result.status, headers={
@@ -214,7 +217,7 @@ async def main():
         SOCKET.chmod(0o600)
         await web.TCPSite(api, "0.0.0.0", 8093).start()
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "serve/server.py", "--engine", "strata", "--config", str(config),
+            sys.executable, "-u", "serve/server.py", "--engine", "strata", "--offline", "--config", str(config),
             "--host", "127.0.0.1", "--port", "8080", env={**os.environ, "STRATA_API_KEY": key})
         await asyncio.wait([asyncio.create_task(proc.wait()), asyncio.create_task(stopped.wait())],
                            return_when=asyncio.FIRST_COMPLETED)

@@ -95,7 +95,7 @@ def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max
             doc = await registry()
             row = next(m for m in doc["models"] if m["id"] == doc["current"])
             return {"model": row["id"], "family": "gemma4" if row["backend"] == "gemma4" else "qwen4",
-                    "images": False, "max_context": row["context"], "loaded": row["status"] == "loaded",
+                    "images": row["multimodal"], "max_context": row["context"], "loaded": row["status"] == "loaded",
                     "busy": bool(doc["switching"] or doc["active"])}
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=4) as client:

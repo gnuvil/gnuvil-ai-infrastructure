@@ -16,7 +16,7 @@ FIRST, SECOND, THIRD = [p["id"] for p in PRESETS.values()]
 
 def registry(current):
     return {"current": current, "models": [
-        dict(id=p["id"], display_name=p["display_name"], config="/private", backend=k,
+        dict(id=p["id"], display_name=p["display_name"], config="/private", multimodal=True, backend=k,
              context=p["context"], status="loaded" if current == p["id"] else "available")
         for k, p in PRESETS.items()]}
 
@@ -114,6 +114,11 @@ class Profiles(TestCase):
             for ctx in (131072, 262144):
                 cfg = prepare.config(k, dict(p, context=ctx), "body", "assistant", Path(k))
                 self.assertTrue(cfg["switch_on_request"])
+                self.assertTrue(cfg["vision"]["gpu"] and cfg["vision"]["elastic"])
+                self.assertEqual(cfg["vision"]["model"], "body")
+                self.assertEqual(cfg["vision"]["mmproj"], "/input/" + ("gemma" if k == "gemma" else "qwen") + "-vision.gguf")
+                self.assertEqual(cfg["args"][cfg["args"].index("--cpu-share") + 1], "0")
+                self.assertEqual(cfg["args"][cfg["args"].index("--expert-swaps") + 1], "128")
                 self.assertEqual("--kv-resident" in cfg["args"], k != "gemma")
                 self.assertEqual("--draft-model" in cfg["args"], k == "gemma" and ctx == 131072)
                 self.assertEqual("--no-draft" in cfg["args"], k == "gemma" and ctx > 131072)
