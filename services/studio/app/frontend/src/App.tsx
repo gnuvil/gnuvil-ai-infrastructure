@@ -2356,8 +2356,11 @@ function App() {
                   />
                 </label>
               )}
-              <span className="text-[11px] text-neutral-500">
-                예: Put the outfit from Picture 2 on the character in Picture 1
+              <span
+                className="text-[11px] text-neutral-500"
+                title="2번 그림에 사람이 있으면 그 사람까지 그려 넣는 경우가 있어서, 사람은 1번 그림의 한 명뿐이라고 적어 주면 잘 됩니다. 사람 없이 옷만 있는 그림이면 더 좋습니다."
+              >
+                예: Replace the outfit of the girl in Picture 1 with the outfit from Picture 2. Only one person: do not add the person from Picture 2.
               </span>
             </div>
           )}
