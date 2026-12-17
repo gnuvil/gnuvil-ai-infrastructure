@@ -5,9 +5,11 @@ accumulate from segment to segment, so the number of segments is capped by the c
 """
 import asyncio
 import io
+import re
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 from PIL import Image, ImageStat
 
@@ -79,6 +81,67 @@ async def extract_last_frame(video: Path) -> bytes:
         out = Path(tmp) / "last.png"
         await _run(ffmpeg, "-v", "error", "-y", "-sseof", "-0.2", *_input(video), "-update", "1", "-q:v", "1", str(out))
         return out.read_bytes()
+
+
+def parse_ffmpeg_video_info(stderr: str) -> Optional[dict]:
+    """Width, height (as displayed: phone clips stored sideways with a 90-degree rotation are swapped),
+    fps and duration of the first video stream from `ffmpeg -i` output; None when there is no video stream.
+    The Studio image has ffmpeg but no ffprobe."""
+    stream = re.search(r"Stream #[^\n]*?Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b", stderr)
+    if not stream:
+        return None
+    width, height = int(stream.group(1)), int(stream.group(2))
+    if re.search(r"rotation of -?(?:90|270)\.|rotate\s*:\s*-?(?:90|270)\b", stderr):
+        width, height = height, width
+    fps = re.search(r"(\d+(?:\.\d+)?) fps", stderr)
+    duration = re.search(r"Duration: (\d+):(\d{2}):(\d{2}(?:\.\d+)?)", stderr)
+    seconds = None
+    if duration:
+        seconds = int(duration.group(1)) * 3600 + int(duration.group(2)) * 60 + float(duration.group(3))
+    return {"width": width, "height": height, "fps": float(fps.group(1)) if fps else None, "duration": seconds}
+
+
+async def read_video_info(path: Path) -> Optional[dict]:
+    ffmpeg = require_ffmpeg()
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg, "-hide_banner", "-nostdin", "-i", str(path), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    _, err = await proc.communicate()  # exits 1 ("no output file"), the stream list is still printed
+    return parse_ffmpeg_video_info(err.decode(errors="ignore"))
+
+
+def control_video_args(src: Path, out: Path, *, start: float, fps: float, width: int, height: int, max_frames: int) -> list[str]:
+    """ffmpeg arguments that cut a reference clip down to what a Fun Control job reads: `max_frames` frames
+    from `start` seconds at the clip's fps, scaled to cover width x height and centre-cropped (the way
+    Wan22FunControlToVideo would crop it), no audio. ComfyUI decodes the whole file into RAM as float frames,
+    so a long phone video must never reach it as it is. `-progress` reports the real frame count."""
+    vf = (
+        f"fps={fps:g},scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,"
+        f"crop={width}:{height},setsar=1"
+    )
+    return [
+        "-hide_banner", "-nostdin", "-nostats", "-y", "-ss", f"{max(0.0, start):g}", *_input(src),
+        "-an", "-sn", "-dn", "-vf", vf, "-frames:v", str(max_frames),
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", ENCODE_THREADS,
+        "-progress", "pipe:1", str(out),
+    ]
+
+
+def parse_progress_frames(progress: str) -> int:
+    found = re.findall(r"^frame=(\d+)", progress, re.MULTILINE)
+    return int(found[-1]) if found else 0
+
+
+async def prepare_control_video(src: Path, out: Path, **kwargs) -> int:
+    """Writes the trimmed reference clip to `out` and returns how many frames it has."""
+    ffmpeg = require_ffmpeg()
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg, *control_video_args(src, out, **kwargs), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    stdout, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg 실패: {err.decode(errors='ignore')[-400:]}")
+    return parse_progress_frames(stdout.decode(errors="ignore"))
 
 
 async def join_segments(segments: list[Path], name: str) -> Path:

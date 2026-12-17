@@ -2,12 +2,21 @@
 # Downloads the Wan 2.2 TI2V 5B video models used by Image AI Studio's fast video mode (text->video and
 # image->video) plus the RIFE frame-interpolation model, pinned to a repository revision and checked by
 # SHA-256, into the read-only ComfyUI model folders.
-#   sudo sh services/studio/fetch-wan-video.sh
-# Resumes partial downloads. ~11 GB in total. Requires services/studio/setup-data.sh first.
+#   sudo sh services/studio/fetch-wan-video.sh [--control]
+# Resumes partial downloads. ~11 GB in total (+5.4 GB with --control). Requires services/studio/setup-data.sh first.
+# --control adds Wan 2.2 Fun 5B Control (motion from a reference video: pose, depth or edges). Its name has
+# "wan" and "5b" too, so only install it with a Studio that keeps Fun/VACE variants out of the fast-mode pick.
 # GGUF weights: the fp16 5B model (10 GB) plus the fp8 encoder (6.7 GB) pushed the AI VM (15 GB RAM) into
 # swap while loading; Q8_0 (5.4 GB) and Q5_K_M (4.1 GB) fit on the V100 together. Studio prefers them.
 # The 14B high-quality path (GGUF experts + Lightning LoRAs) is not fetched.
 set -eu
+control=0
+for arg in "$@"; do
+    case $arg in
+        --control) control=1 ;;
+        *) echo "Unknown option: $arg" >&2; exit 1 ;;
+    esac
+done
 [ "$(id -u)" -eq 0 ] || { echo 'Run with sudo' >&2; exit 1; }
 models=/srv/ai-data/models/comfyui
 staging=/srv/ai-data/.model-download/wan-video
@@ -20,6 +29,8 @@ install -d -m 0750 -o root -g root "$staging"
 # city96/umt5-xxl-encoder-gguf @ b535255b (Apache-2.0): Q5_K_M text encoder for CLIPLoaderGGUF.
 # Comfy-Org/Wan-2.2 @ 5df3a4a3 (Apache-2.0): the Wan 2.2 VAE.
 # Comfy-Org/Frame-Interpolation @ aa7009be (MIT, Practical-RIFE): RIFE 4.26 for 2-4x frame interpolation.
+# QuantStack/Wan2.2-Fun-5B-Control-GGUF @ f994aab7 (Apache-2.0, from alibaba-pai/Wan2.2-Fun-5B-Control): Q8_0;
+#   uses the same umt5 encoder and Wan 2.2 VAE (its repo's VAE has the same SHA-256 as the one above).
 fetch() {
     folder=$1 name=$2 url=$3 sum=$4
     target="$models/$folder/$name"
@@ -53,4 +64,9 @@ fetch vae wan2.2_vae.safetensors \
 fetch frame_interpolation rife_v4.26.safetensors \
     https://huggingface.co/Comfy-Org/Frame-Interpolation/resolve/aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc/frame_interpolation/rife_v4.26.safetensors \
     151874592c877740e5db11522f4514df569eeafb0a0fcb2696f16e9e8d317c94
+if [ "$control" -eq 1 ]; then
+    fetch diffusion_models Wan2.2-Fun-5B-Control-Q8_0.gguf \
+        https://huggingface.co/QuantStack/Wan2.2-Fun-5B-Control-GGUF/resolve/f994aab7895ba843a404688bdd7f422b33d9fd9b/Wan2.2-Fun-5B-Control-Q8_0.gguf \
+        4f1e79318fef3e5405c6a5c0de1cfc5582d56aafcd4e32cd94832e59dd1f7918
+fi
 echo "Done. ComfyUI lists new files on its next model scan; restart it (portal or make switch) if they are missing."

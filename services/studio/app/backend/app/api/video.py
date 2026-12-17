@@ -1,4 +1,6 @@
 import io
+import re
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -13,9 +15,11 @@ from app.services import db, output_files, queue_service, video_extend
 from app.services.generation_service import run_workflow_and_save
 from app.services.request_logging import log_generation_request
 from app.services.workflow_service import (
+    VIDEO_CONTROL_TYPES,
     apply_interpolation,
     build_interpolation_workflow,
     build_seedvr2_upscale_workflow,
+    build_video_control_workflow,
     build_video_hq_workflow,
     build_video_workflow,
 )
@@ -42,10 +46,29 @@ DEFAULT_NEGATIVE = (
 VIDEO_MODEL_HINT = "wan"
 TEXT_ENCODER_HINT = "umt5"
 FAST_GGUF_HINTS = ("wan", "5b")  # Wan 2.2 TI2V 5B GGUF (e.g. Wan2.2-TI2V-5B-Q8_0.gguf)
+# Fine-tuned Wan variants (Fun Control/InP, VACE, camera, Animate) have "wan" and "5b"/"i2v" in their names too,
+# but they need their own conditioning nodes: never use them as the plain fast or 14B model.
+_WAN_VARIANT = re.compile(r"(^|[-_. /])(fun|vace|control|camera|animate|s2v)([-_. ]|$)")
+CONTROL_LABELS = {"pose": "포즈", "depth": "깊이", "canny": "윤곽선", "none": "그대로"}
+CONTROL_MAX_BYTES = 200 * 1024 * 1024
+CONTROL_STAGE_NAMES = {"3": "샘플링", "14": "동작 조건 준비 중 (참고 영상 인코딩)", "17": "참고 영상에서 동작 추출 중"}
 
 
 def _is_gguf(name: str) -> bool:
     return name.lower().endswith(".gguf")
+
+
+def is_wan_variant(name: str) -> bool:
+    return bool(_WAN_VARIANT.search(name.lower()))
+
+
+def pick_control_model(gguf_unets: list[str], unets: list[str]) -> Optional[str]:
+    """Wan 2.2 Fun 5B Control (GGUF first), e.g. Wan2.2-Fun-5B-Control-Q8_0.gguf; not the Control-Camera one."""
+    for name in [n for n in gguf_unets if _is_gguf(n)] + list(unets):
+        low = name.lower()
+        if all(w in low for w in ("wan", "fun", "5b", "control")) and "camera" not in low:
+            return name
+    return None
 
 
 def wants_hq(quality: str, has_image: bool, hq_ready: bool) -> bool:
@@ -116,8 +139,10 @@ def fast_model_choices(
     On the AI VM (V100 16 GB, 15 GB RAM) the fp16 5B model plus the fp8 encoder pushed ComfyUI into swap
     while loading; a Q8 model and a Q5 encoder fit on the GPU together, so they are preferred when present.
     """
-    gguf_models = [n for n in gguf_unets if _is_gguf(n) and all(h in n.lower() for h in FAST_GGUF_HINTS)]
-    return gguf_models + list(unets), text_encoder_choices(gguf_encoders, encoders)
+    gguf_models = [
+        n for n in gguf_unets if _is_gguf(n) and all(h in n.lower() for h in FAST_GGUF_HINTS) and not is_wan_variant(n)
+    ]
+    return gguf_models + [n for n in unets if not is_wan_variant(n)], text_encoder_choices(gguf_encoders, encoders)
 
 
 def pick_fast_models(
@@ -154,8 +179,9 @@ def _hq_models(unets: list[str], loras: list[str]) -> dict:
                 return n
         return None
 
-    high = first(unets, "i2v", "high")
-    low = first(unets, "i2v", "low")
+    plain = [n for n in unets if not is_wan_variant(n)]
+    high = first(plain, "i2v", "high")
+    low = first(plain, "i2v", "low")
     high_lora = first(loras, "lightning", "high")
     low_lora = first(loras, "lightning", "low")
     return {
@@ -178,10 +204,13 @@ def fit_size(width: Optional[int], height: Optional[int], source: Optional[tuple
     w, h = _snap(int(w), 32), _snap(int(h), 32)
     w, h = max(MIN_SIDE, min(MAX_SIDE, w)), max(MIN_SIDE, min(MAX_SIDE, h))
     while w * h > MAX_PIXELS:
+        # round down: rounding to the nearest 32 gave 16:9 and 9:16 sources (448x768) back unchanged forever,
+        # which froze the whole Studio process (this loop runs on the event loop)
         scale = (MAX_PIXELS / (w * h)) ** 0.5
-        w, h = max(MIN_SIDE, _snap(int(w * scale), 32)), max(MIN_SIDE, _snap(int(h * scale) , 32))
-        if w == MIN_SIDE and h == MIN_SIDE:
+        nw, nh = max(MIN_SIDE, int(w * scale) // 32 * 32), max(MIN_SIDE, int(h * scale) // 32 * 32)
+        if (nw, nh) == (w, h):
             break
+        w, h = nw, nh
     return w, h
 
 
@@ -225,6 +254,7 @@ async def video_models():
     )
     vaes = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
     hq = _hq_models(gguf_unets, await comfyui_client.get_loras())
+    control = pick_control_model(gguf_unets, await comfyui_client.get_unets())
     return {
         "models": models,
         "text_encoders": text,
@@ -233,6 +263,10 @@ async def video_models():
         "hq_available": bool(hq["available"] and text and any("2.1" in v for v in vaes)),
         "interpolation_available": bool(await comfyui_client.get_interpolation_models()),
         "upscale_available": all(pick_seedvr2(await comfyui_client.get_unets(), await comfyui_client.get_vaes())),
+        # motion from a reference video (Wan 2.2 Fun 5B Control): pose skeletons, depth maps or edges
+        "control_available": bool(control and text and any("2.2" in v for v in vaes)),
+        "control_model": control,
+        "control_types": list(VIDEO_CONTROL_TYPES),
         "limits": {
             "max_pixels": MAX_PIXELS,
             "max_frames": MAX_FRAMES,
@@ -263,10 +297,15 @@ async def create_video_job(
     file: Optional[UploadFile] = None,
     end_file: Optional[UploadFile] = None,
     end_generation_id: Optional[int] = None,
+    control_file: Optional[UploadFile] = None,
+    control_type: str = "pose",
+    control_start: float = 0.0,
 ) -> GenerateResponse:
     """Image-to-video when a file or source_generation_id is given, text-to-video otherwise.
 
     An end image (end_file or end_generation_id) pins the last frame too: first-last-frame on the 14B models.
+    A reference video (control_file) makes the clip follow its motion with Wan 2.2 Fun 5B Control; the start
+    image, if any, then is the character/scene reference.
     """
     if not await comfyui_client.is_available():
         raise HTTPException(
@@ -299,6 +338,27 @@ async def create_video_job(
         raise HTTPException(status_code=400, detail="끝 프레임 지정은 고화질(14B) 모델이 있어야 합니다.")
     if has_end and segments != 1:
         raise HTTPException(status_code=400, detail="끝 이미지를 지정하면 구간은 1개만 만들 수 있습니다.")
+    control_model = None
+    if control_file is not None:
+        if control_type not in VIDEO_CONTROL_TYPES:
+            raise HTTPException(status_code=400, detail=f"동작 추출 방식은 {', '.join(VIDEO_CONTROL_TYPES)} 중 하나여야 합니다.")
+        if not 0 <= control_start <= 3600:
+            raise HTTPException(status_code=400, detail="참고 영상 시작 시각은 0~3600초 사이여야 합니다.")
+        if quality == "high" or has_end or segments != 1:
+            raise HTTPException(
+                status_code=400,
+                detail="동작 참고 영상은 빠른(5B) 모드의 1구간 영상에만 쓸 수 있고, 끝 이미지와 함께 쓸 수 없습니다.",
+            )
+        control_model = pick_control_model(await comfyui_client.get_gguf_unets(), await comfyui_client.get_unets())
+        if control_model is None:
+            raise HTTPException(
+                status_code=400,
+                detail="동작 제어 모델(Wan2.2-Fun-5B-Control)이 없습니다. services/studio/fetch-wan-video.sh --control로 받으세요.",
+            )
+        try:
+            video_extend.require_ffmpeg()
+        except video_extend.FfmpegMissingError as e:
+            raise HTTPException(status_code=400, detail=str(e))
     use_hq = wants_hq(quality, has_image, hq["available"]) or has_end  # first-last-frame exists only for 14B
     if interpolate not in (1, 2, 3, 4):
         raise HTTPException(status_code=400, detail="보간 배수는 1(끄기), 2, 3, 4 중 하나여야 합니다.")
@@ -320,6 +380,12 @@ async def create_video_job(
             TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders",
         )
         unet = hq["high"]
+    elif control_model is not None:
+        unet = control_model
+        encoder = _pick(
+            text_encoder_choices(await comfyui_client.get_gguf_text_encoders(), await comfyui_client.get_text_encoders()),
+            TEXT_ENCODER_HINT, text_encoder, "텍스트 인코더", "models/text_encoders",
+        )
     else:
         unet, encoder = pick_fast_models(
             await comfyui_client.get_gguf_unets(),
@@ -369,10 +435,66 @@ async def create_video_job(
         end_content, end_filename = await _read_input_image(end_file, end_generation_id, "끝")
         end_image_name = (await comfyui_client.upload_image(f"end_{end_filename}", end_content))["name"]
 
-    w, h = fit_size(width, height, source_size)
-    frames = normalize_length(length, HQ_MAX_FRAMES if use_hq else MAX_FRAMES)
+    control_name = None
+    with tempfile.TemporaryDirectory() as tmp:
+        control_src = None
+        if control_file is not None:
+            data = await control_file.read(CONTROL_MAX_BYTES + 1)
+            if len(data) > CONTROL_MAX_BYTES:
+                raise HTTPException(status_code=400, detail="참고 영상이 너무 큽니다 (200 MB까지).")
+            control_src = Path(tmp) / ("reference" + (Path(control_file.filename or "").suffix.lower()[:8] or ".mp4"))
+            control_src.write_bytes(data)
+            del data
+            info = await video_extend.read_video_info(control_src)
+            if info is None:
+                raise HTTPException(status_code=400, detail="참고 영상을 읽을 수 없습니다. mp4, mov, webm 같은 영상 파일을 올려 주세요.")
+            if info["duration"] is not None and control_start >= info["duration"]:
+                raise HTTPException(
+                    status_code=400, detail=f"시작 시각({control_start:g}초)이 참고 영상 길이({info['duration']:.1f}초)보다 깁니다."
+                )
+            if source_size is None:  # no character image: keep the reference video's shape
+                source_size = (info["width"], info["height"])
 
-    if use_hq:
+        w, h = fit_size(width, height, source_size)
+        frames = normalize_length(length, HQ_MAX_FRAMES if use_hq else MAX_FRAMES)
+
+        if control_src is not None:
+            fps = fps or 24.0
+            trimmed = Path(tmp) / "control.mp4"
+            try:
+                got = await video_extend.prepare_control_video(
+                    control_src, trimmed, start=control_start, fps=fps, width=w, height=h, max_frames=frames
+                )
+            except RuntimeError:
+                raise HTTPException(status_code=400, detail="참고 영상을 변환하지 못했습니다. 다른 영상 파일로 해 보세요.")
+            if got < MIN_FRAMES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"시작 시각 뒤로 참고 영상이 너무 짧습니다 (최소 {MIN_FRAMES}프레임, {fps:g}fps 기준 {MIN_FRAMES / fps:.1f}초).",
+                )
+            frames = normalize_length(got, frames)  # a shorter clip makes a shorter video
+            stem = Path(control_file.filename or "reference").stem[:40] or "reference"
+            control_name = (await comfyui_client.upload_image(f"control_{stem}.mp4", trimmed.read_bytes()))["name"]
+
+    if control_name is not None:
+        workflow, seed_used = build_video_control_workflow(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            unet=unet,
+            text_encoder=encoder,
+            vae=vae,
+            width=w,
+            height=h,
+            length=frames,
+            steps=steps,
+            cfg=cfg,
+            seed=seed,
+            fps=fps,
+            control_video_name=control_name,
+            control_type=control_type,
+            image_name=image_name,
+        )
+    elif use_hq:
         fps = fps or HQ_FPS
         steps, cfg = 4, 1.0  # fixed by the 4-step Lightning LoRAs
         workflow, seed_used = build_video_hq_workflow(
@@ -505,7 +627,7 @@ async def create_video_job(
         dimensions=(w, h),
         free_before=True,
         progress_nodes=("15", "3") if use_hq else ("3",),
-        stage_names=HQ_STAGE_NAMES if use_hq else {"3": "샘플링"},
+        stage_names=HQ_STAGE_NAMES if use_hq else CONTROL_STAGE_NAMES if control_name else {"3": "샘플링"},
         segment=(1, segments) if segments > 1 else None,
     )
     return GenerateResponse(generation_id=generation_id, prompt_id="", status="queued")
@@ -533,8 +655,12 @@ async def video_generate(
     file: Optional[UploadFile] = None,
     end_file: Optional[UploadFile] = None,
     end_generation_id: Optional[int] = Form(None),
+    control_file: Optional[UploadFile] = None,
+    control_type: str = Form("pose"),
+    control_start: float = Form(0.0),
 ):
-    """Image-to-video when a file or source_generation_id is given, text-to-video otherwise."""
+    """Image-to-video when a file or source_generation_id is given, text-to-video otherwise; with control_file
+    the clip follows the reference video's motion (pose, depth, canny or none = already a control video)."""
     log_generation_request(
         "/api/video_generate",
         {
@@ -558,12 +684,15 @@ async def video_generate(
             "uploaded_file": file.filename if file else None,
             "end_generation_id": end_generation_id,
             "end_file": end_file.filename if end_file else None,
+            "control_file": control_file.filename if control_file else None,
+            "control_type": control_type if control_file else None,
+            "control_start": control_start if control_file else None,
         },
     )
     return await create_video_job(
         prompt, negative_prompt, seed, steps, cfg, width, height, length, fps, quality, segments, interpolate,
         video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file, end_file,
-        end_generation_id,
+        end_generation_id, control_file, control_type, control_start,
     )
 
 

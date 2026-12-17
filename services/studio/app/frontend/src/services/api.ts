@@ -363,13 +363,22 @@ export interface VideoParams {
   /** last frame (first-last-frame on the 14B models): an image generation or an uploaded file */
   endGenerationId?: number
   endFile?: File
+  /** reference video whose motion the clip follows (Wan 2.2 Fun 5B Control); fast mode, one segment */
+  controlFile?: File
+  controlType?: VideoControlType
+  /** seconds into the reference video where the motion starts */
+  controlStart?: number
 }
+
+export type VideoControlType = 'pose' | 'depth' | 'canny' | 'none'
 
 export interface VideoModelsInfo {
   available: boolean
   hq_available: boolean
   interpolation_available?: boolean
   upscale_available?: boolean
+  control_available?: boolean
+  control_model?: string | null
 }
 
 export async function videoUpscale(generationId: number, scale = 2): Promise<GenerateResponse> {
@@ -436,6 +445,11 @@ export async function videoGenerate(params: VideoParams): Promise<GenerateRespon
   else if (params.sourceGenerationId !== undefined) form.set('source_generation_id', String(params.sourceGenerationId))
   if (params.endFile) form.set('end_file', params.endFile)
   else if (params.endGenerationId !== undefined) form.set('end_generation_id', String(params.endGenerationId))
+  if (params.controlFile) {
+    form.set('control_file', params.controlFile)
+    form.set('control_type', params.controlType ?? 'pose')
+    form.set('control_start', String(params.controlStart ?? 0))
+  }
   const res = await fetch('/api/video_generate', { method: 'POST', body: form })
   return handleJson<GenerateResponse>(res)
 }

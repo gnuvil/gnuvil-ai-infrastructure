@@ -529,6 +529,70 @@ def build_video_hq_workflow(
     return workflow, seed
 
 
+VIDEO_CONTROL_TYPES = ("pose", "depth", "canny", "none")
+VIDEO_CONTROL_RESOLUTION = 512  # per-frame detection size; the frames themselves are at most 832 px
+VIDEO_CANNY = (0.1, 0.6)  # ComfyUI's Wan 2.2 5B Fun Control template
+
+
+def build_video_control_workflow(
+    *,
+    prompt: str,
+    negative_prompt: str,
+    unet: str,
+    text_encoder: str,
+    vae: str,
+    width: int,
+    height: int,
+    length: int,
+    steps: int,
+    cfg: float,
+    seed: int | None,
+    fps: float,
+    control_video_name: str,
+    control_type: str,
+    image_name: str | None = None,
+) -> tuple[dict, int]:
+    """Wan 2.2 Fun 5B Control: the clip follows the motion of a reference video (already trimmed, resampled
+    and cropped to width x height by Studio) turned into pose skeletons, depth maps or edges, or used as it is
+    when it already is such a video. `image_name` is the character/scene reference (ref_image).
+
+    Same loaders, sampler and shift as the fast 5B graph; only the latent node becomes Wan22FunControlToVideo.
+    """
+    if control_type not in VIDEO_CONTROL_TYPES:
+        raise ValueError(f"unknown control type: {control_type}")
+    workflow, seed = build_video_workflow(
+        prompt=prompt, negative_prompt=negative_prompt, unet=unet, text_encoder=text_encoder, vae=vae,
+        width=width, height=height, length=length, steps=steps, cfg=cfg, seed=seed, fps=fps, image_name=image_name,
+    )
+    workflow["15"] = {"class_type": "LoadVideo", "inputs": {"file": control_video_name}}
+    workflow["16"] = {"class_type": "GetVideoComponents", "inputs": {"video": ["15", 0]}}
+    frames = ["16", 0]
+    if control_type == "pose":
+        workflow["17"] = build_pose_preprocess_node(frames, VIDEO_CONTROL_RESOLUTION, thick_sticks=False)
+    elif control_type == "depth":
+        workflow["17"] = build_depth_preprocess_node(frames, VIDEO_CONTROL_RESOLUTION)
+    elif control_type == "canny":
+        low, high = VIDEO_CANNY
+        workflow["17"] = {"class_type": "Canny", "inputs": {"image": frames, "low_threshold": low, "high_threshold": high}}
+    control = ["17", 0] if "17" in workflow else frames
+
+    latent = {
+        "positive": ["6", 0],
+        "negative": ["7", 0],
+        "vae": ["13", 0],
+        "width": width,
+        "height": height,
+        "length": length,
+        "batch_size": 1,
+        "control_video": control,
+    }
+    if image_name:
+        latent["ref_image"] = ["12", 0]
+    workflow["14"] = {"class_type": "Wan22FunControlToVideo", "inputs": latent}
+    workflow["3"]["inputs"].update(positive=["14", 0], negative=["14", 1], latent_image=["14", 2])
+    return workflow, seed
+
+
 def apply_qwen_loras(workflow: dict, loras: list[LoRAConfig], model_ref: list) -> list:
     """Chains LoraLoaderModelOnly nodes onto a Qwen-Image MODEL ref (these community LoRAs only
     target the diffusion transformer, not the text encoder). Returns the final MODEL ref."""
@@ -606,8 +670,10 @@ def build_qwen_edit_workflow(
     return workflow, seed
 
 
-def build_pose_preprocess_node(image_ref: list) -> dict:
-    """DWPose (comfyui_controlnet_aux) node that renders an OpenPose skeleton image."""
+def build_pose_preprocess_node(image_ref: list, resolution: int = 1024, thick_sticks: bool = True) -> dict:
+    """DWPose (comfyui_controlnet_aux) node that renders an OpenPose skeleton image.
+
+    thick_sticks widens the limbs for xinsr's SDXL ControlNet; Wan Fun Control was trained on plain skeletons."""
     return {
         "class_type": "DWPreprocessor",
         "inputs": {
@@ -615,10 +681,10 @@ def build_pose_preprocess_node(image_ref: list) -> dict:
             "detect_hand": "enable",
             "detect_body": "enable",
             "detect_face": "enable",
-            "resolution": 1024,
+            "resolution": resolution,
             "bbox_detector": "None",
             "pose_estimator": "dw-ll_ucoco_384_bs5.torchscript.pt",
-            "scale_stick_for_xinsr_cn": "enable",
+            "scale_stick_for_xinsr_cn": "enable" if thick_sticks else "disable",
         },
     }
 
@@ -626,14 +692,14 @@ def build_pose_preprocess_node(image_ref: list) -> dict:
 DEPTH_CKPT = "depth_anything_v2_vitl.pth"
 
 
-def build_depth_preprocess_node(image_ref: list) -> dict:
+def build_depth_preprocess_node(image_ref: list, resolution: int = 1024) -> dict:
     """Depth Anything V2 (comfyui_controlnet_aux) depth map: near is bright, far is dark.
 
     The checkpoint (~1.3 GB) is downloaded into state/comfyui/controlnet_aux on first use, like DWPose's.
     """
     return {
         "class_type": "DepthAnythingV2Preprocessor",
-        "inputs": {"image": image_ref, "ckpt_name": DEPTH_CKPT, "resolution": 1024},
+        "inputs": {"image": image_ref, "ckpt_name": DEPTH_CKPT, "resolution": resolution},
     }
 
 
