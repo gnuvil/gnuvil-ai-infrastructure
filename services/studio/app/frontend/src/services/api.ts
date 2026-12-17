@@ -444,6 +444,9 @@ export interface QwenModelsInfo {
   t2i_available: boolean
   edit_available: boolean
   loras: string[]
+  // Lightning LoRA that /api/qwen_edit applies when `fast` is on, and its step count
+  edit_fast_lora?: string | null
+  edit_fast_steps?: number | null
 }
 
 export interface QwenGenerateParams {
@@ -463,6 +466,8 @@ export interface QwenEditParams {
   steps: number
   cfg: number
   loras: LoRAConfig[]
+  // on (the server default): Lightning LoRA, its step count and cfg 1 replace steps/cfg
+  fast?: boolean
 }
 
 export async function getQwenModels(): Promise<QwenModelsInfo> {
@@ -488,6 +493,7 @@ export async function qwenEdit(
   form.set('steps', String(params.steps))
   form.set('cfg', String(params.cfg))
   form.set('loras', JSON.stringify(params.loras))
+  if (params.fast !== undefined) form.set('fast', params.fast ? 'true' : 'false')
   if ('file' in source) {
     form.set('file', source.file)
   } else {

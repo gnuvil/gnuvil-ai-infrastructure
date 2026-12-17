@@ -1,5 +1,6 @@
 import io
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -18,6 +19,9 @@ router = APIRouter()
 # First load of the 20B GGUF model (dequantizing ~13GB on a 12GB card) can take a while before any
 # ComfyUI progress message arrives; this is "seconds without a message", not total job time.
 WAIT_TIMEOUT_SECONDS = 900
+
+# Lightning LoRAs are distilled to run without classifier-free guidance.
+FAST_EDIT_CFG = 1.0
 
 
 def _pick(available: list[str], hint: str, label: str, folder: str) -> str:
@@ -60,6 +64,40 @@ async def _qwen_loras() -> list[str]:
     return [n for n in await comfyui_client.get_loras() if "qwen" in n.lower()]
 
 
+def fast_edit_lora(available: list[str]) -> Optional[tuple[str, int]]:
+    """The installed Lightning LoRA for Qwen-Image-Edit and the step count it was distilled for.
+
+    The step count comes from the file name (Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16 -> 4);
+    a 4-step file is preferred over an 8-step one. None when no such LoRA is installed.
+    """
+    found = sorted(
+        (n for n in available if "edit" in n.lower() and "lightning" in n.lower()),
+        key=lambda n: ("4step" not in n.lower(), n),
+    )
+    if not found:
+        return None
+    match = re.search(r"(\d+)-?steps?", found[0].lower())
+    steps = int(match.group(1)) if match else 4
+    return found[0], max(1, min(16, steps))
+
+
+def apply_fast_edit(
+    loras: list[LoRAConfig], steps: int, cfg: float, available: list[str], fast: bool
+) -> tuple[list[LoRAConfig], int, float]:
+    """With `fast`, an edit runs on the Lightning LoRA: its step count, cfg 1, the LoRA at weight 1.
+
+    On the V100 a 20-step, cfg 4 edit takes over 10 minutes; Lightning takes about 2. Without the
+    LoRA installed, or with `fast` off, the request's own steps, cfg and LoRAs are used unchanged.
+    """
+    picked = fast_edit_lora(available) if fast else None
+    if picked is None:
+        return loras, steps, cfg
+    name, fast_steps = picked
+    if not any(l.name == name for l in loras):
+        loras = [*loras, LoRAConfig(name=name, weight=1.0)]
+    return loras, fast_steps, FAST_EDIT_CFG
+
+
 def _validate_loras(loras: list[LoRAConfig], available: list[str]) -> None:
     missing = [l.name for l in loras if l.name not in available]
     if missing:
@@ -75,10 +113,14 @@ async def qwen_models():
     edit_models = [n for n in unets if "qwen" in n.lower() and "edit" in n.lower()]
     encoders = [n for n in await comfyui_client.get_text_encoders() if "qwen" in n.lower()]
     vaes = [n for n in await comfyui_client.get_vaes() if "qwen" in n.lower()]
+    loras = await _qwen_loras()
+    fast = fast_edit_lora(loras)
     return {
         "t2i_available": bool(t2i_models and encoders and vaes),
         "edit_available": bool(edit_models and encoders and vaes),
-        "loras": await _qwen_loras(),
+        "loras": loras,
+        "edit_fast_lora": fast[0] if fast else None,
+        "edit_fast_steps": fast[1] if fast else None,
     }
 
 
@@ -130,6 +172,7 @@ async def qwen_edit(
     loras: str = Form("[]"),
     parent_image_id: Optional[int] = Form(None),
     source_generation_id: Optional[int] = Form(None),
+    fast: bool = Form(True),
     file: Optional[UploadFile] = None,
 ):
     if not await comfyui_client.is_available():
@@ -168,8 +211,10 @@ async def qwen_edit(
     except (json.JSONDecodeError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="loras 필드는 [{name, weight}] 형식의 JSON이어야 합니다.")
 
+    available_loras = await _qwen_loras()
+    lora_list, steps, cfg = apply_fast_edit(lora_list, steps, cfg, available_loras, fast)
     params = QwenEditParams(prompt=prompt, seed=seed, steps=steps, cfg=cfg, loras=lora_list, parent_image_id=parent_image_id)
-    _validate_loras(params.loras, await _qwen_loras())
+    _validate_loras(params.loras, available_loras)
     unet, encoder, vae = await _pick_models(edit=True)
 
     upload_result = await comfyui_client.upload_image(filename, content)
