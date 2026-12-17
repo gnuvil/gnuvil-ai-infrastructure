@@ -28,6 +28,11 @@ services:
       PORTAL_TRUST_FORWARDED_IDENTITY: ${PORTAL_TRUST_FORWARDED_IDENTITY:-true}
     volumes:
       - type: bind
+        source: ${POLYSTRATA_PORTAL_KEY:-/dev/null}
+        target: /run/secrets/polystrata
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
         source: ${STRATA_PORTAL_KEY:-/dev/null}
         target: /run/secrets/strata
         read_only: true

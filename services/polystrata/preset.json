@@ -1,0 +1,8 @@
+{
+  "context": 32768,
+  "parallel": 1,
+  "threads": 8,
+  "vram_reserve_mib": 700,
+  "conversation_cache_mib": 2048,
+  "mtp": false
+}

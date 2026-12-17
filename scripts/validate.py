@@ -28,7 +28,7 @@ for path in sorted(yaml_paths):
     with path.open() as stream:
         list(yaml.load_all(stream, Loader=UniqueKeyLoader))
 python_paths = [path for folder in ("scripts", "services/portal", "services/comfyui/gnuvil_lifecycle", "services/llamacpp",
-                                       "services/strata", "services/bitda/app", "services/bitda/pipeline", "tests")
+                                       "services/strata", "services/polystrata", "services/bitda/app", "services/bitda/pipeline", "tests")
                 for path in (root / folder).glob("*.py")]
 python_paths.extend((root / "services/studio/app/backend/app").rglob("*.py"))
 for path in sorted(python_paths):
@@ -64,12 +64,16 @@ if docker:
                                 "published": "8080", "protocol": "tcp"}]:
         raise ValueError("Portal must only publish 127.0.0.1:8080")
     mounts = service.get("volumes", [])
-    if len(mounts) != 4 or any(not mount.get("read_only") for mount in mounts):
+    if len(mounts) != 5 or any(not mount.get("read_only") for mount in mounts):
         raise ValueError("Portal mounts must be restricted and read-only")
     key = next((m["source"] for m in mounts if m["target"] == "/run/secrets/strata"), "")
     if key not in ("/dev/null", "/etc/gnuvil-ai/strata/api-key"):
         raise ValueError("Invalid Strata secret mount")
+    poly_key = next((m["source"] for m in mounts if m["target"] == "/run/secrets/polystrata"), "")
+    if poly_key not in ("/dev/null", "/etc/gnuvil-ai/polystrata/api-key"):
+        raise ValueError("Invalid PolyStrata secret mount")
     expected_sources = {
+        "/run/secrets/polystrata": Path(poly_key),
         "/run/secrets/strata": Path(key),
         "/etc/gnuvil-ai/portal.yaml": root / "configs/portal.yaml",
         "/run/gnuvil-ai": Path("/run/gnuvil-ai"), "/run/gnuvil-identity/token": Path("/etc/gnuvil-ai/portal-identity-token"),

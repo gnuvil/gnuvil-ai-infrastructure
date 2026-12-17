@@ -1,0 +1,48 @@
+---
+services:
+  polystrata:
+    image: gnuvil-ai/polystrata:013e729-cu129-sm70-avx
+    platform: linux/amd64
+    build:
+      context: .
+      args:
+        POLYSTRATA_JOBS: ${POLYSTRATA_JOBS:-12}
+    profiles: [polystrata]
+    restart: "no"
+    pull_policy: never
+    gpus: all
+    init: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      memlock: -1
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      HOME: /data
+    ports: ["127.0.0.1:8093:8093"]
+    volumes:
+      - type: bind
+        source: /srv/ai-data/state/polystrata
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/private/gemma4-uncensored
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/gnuvil-ai/polystrata/api-key
+        target: /run/secrets/polystrata
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/gnuvil-polystrata
+        target: /run/gnuvil-polystrata
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8093/health', timeout=2)"]
+      interval: 15s
+      timeout: 4s
+      start_period: 600s
+      retries: 4

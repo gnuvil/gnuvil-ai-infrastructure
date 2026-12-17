@@ -224,8 +224,9 @@ class Controller:
             except (OSError, RuntimeError, RuntimeRefused, ValueError, sqlite3.Error, subprocess.SubprocessError):
                 pass  # Missing inventory must never be presented as an idle GPU.
         external_gpu = external_gpu_containers(registered_ids, assigned if assigned is not None else ())
-        if states.get("strata", {}).get("state") == "stopped" and (reason := strata_memory_block()):
-            states["strata"] = {"state": "paused", "reason": reason, "can_stop": False}
+        for service in ("strata", "polystrata"):
+            if states.get(service, {}).get("state") == "stopped" and (reason := strata_memory_block(service)):
+                states[service] = {"state": "paused", "reason": reason, "can_stop": False}
         metrics, self.cpu_sample = system_metrics(self.cpu_sample)
         host_gpu = host_gpu_state(active_gpu, external_gpu, (metrics.get("gpu") or {}).get("memory_used"),
                                   self.policy["idle_memory_mib"], assigned)

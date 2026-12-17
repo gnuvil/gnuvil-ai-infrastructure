@@ -190,6 +190,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         return await controller_request({"action": action, "identity": assertion, "data": data})
 
     configure_strata(app, call, COOKIE)
+    configure_strata(app, call, COOKIE, service="polystrata", family="gemma4", max_context=32768)
 
     async def page(request, *, message="", review=None, values=None, inspection=None, gpu_logs=None, status=200, section=None):
         try:
