@@ -1,10 +1,11 @@
 import io
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from PIL import Image
 
 from app.api.admin import is_gpu_admin
@@ -23,6 +24,8 @@ WAIT_TIMEOUT_SECONDS = 900
 
 # Lightning LoRAs are distilled to run without classifier-free guidance.
 FAST_EDIT_CFG = 1.0
+# TextEncodeQwenImageEditPlus takes three pictures: the one being edited plus two references.
+MAX_EDIT_REFS = 2
 
 
 def _pick(available: list[str], hint: str, label: str, folder: str) -> str:
@@ -111,6 +114,39 @@ def apply_fast_edit(
     return loras, fast_steps, FAST_EDIT_CFG
 
 
+def parse_generation_ids(text: str) -> list[int]:
+    """'12, 34' -> [12, 34]; anything that is not a list of positive whole numbers is a 400."""
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if not all(p.isdigit() and int(p) > 0 for p in parts):
+        raise HTTPException(status_code=400, detail="ref_generation_ids는 쉼표로 구분한 생성 번호여야 합니다.")
+    return [int(p) for p in parts]
+
+
+def _generation_image(generation_id: int) -> tuple[str, bytes]:
+    source = db.get_generation(generation_id)
+    if source is None or not source["image_path"]:
+        raise HTTPException(status_code=404, detail=f"생성 기록 {generation_id}을(를) 찾을 수 없습니다.")
+    path = OUTPUTS_DIR / Path(source["image_path"]).name
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"생성 기록 {generation_id}의 이미지 파일을 찾을 수 없습니다.")
+    return path.name, path.read_bytes()
+
+
+async def _edit_refs(files: Optional[list[UploadFile]], generation_ids: str) -> list[tuple[str, bytes]]:
+    """Picture 2 and 3 of an edit, from uploads first, then gallery generations; each must be a readable image."""
+    refs = [(f.filename or "ref.png", await f.read()) for f in files or []]
+    refs += [_generation_image(gid) for gid in parse_generation_ids(generation_ids)]
+    if len(refs) > MAX_EDIT_REFS:
+        raise HTTPException(status_code=400, detail=f"추가 그림은 {MAX_EDIT_REFS}장까지 넣을 수 있습니다 (편집할 그림 포함 3장).")
+    for slot, (_, content) in enumerate(refs, start=2):
+        try:
+            with Image.open(io.BytesIO(content)) as im:
+                im.verify()
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"{slot}번 그림을 읽을 수 없습니다.")
+    return refs
+
+
 def _validate_loras(loras: list[LoRAConfig], available: list[str]) -> None:
     missing = [l.name for l in loras if l.name not in available]
     if missing:
@@ -186,8 +222,12 @@ async def qwen_edit(
     parent_image_id: Optional[int] = Form(None),
     source_generation_id: Optional[int] = Form(None),
     fast: bool = Form(True),
+    ref_generation_ids: str = Form(""),
     file: Optional[UploadFile] = None,
+    refs: Optional[list[UploadFile]] = File(None),
 ):
+    """Edits Picture 1 (`file` or `source_generation_id`). Up to two more pictures (`refs` uploads, then
+    `ref_generation_ids`) become Picture 2 and 3, e.g. "put the outfit from Picture 2 on the character in Picture 1"."""
     if not await comfyui_client.is_available():
         raise HTTPException(
             status_code=503,
@@ -195,6 +235,7 @@ async def qwen_edit(
         )
     if file is None and source_generation_id is None:
         raise HTTPException(status_code=400, detail="파일 업로드 또는 source_generation_id 중 하나가 필요합니다.")
+    ref_images = await _edit_refs(refs, ref_generation_ids)
 
     if file is not None:
         content = await file.read()
@@ -231,6 +272,11 @@ async def qwen_edit(
     unet, encoder, vae = await _pick_models(edit=True)
 
     upload_result = await comfyui_client.upload_image(filename, content)
+    # ComfyUI's upload overwrites by name, and pasted pictures are often all "image.png": give each reference its own
+    ref_names = []
+    for slot, (name, ref_content) in enumerate(ref_images, start=2):
+        stored = f"qwen_ref{slot}_{uuid.uuid4().hex[:12]}{Path(name).suffix.lower() or '.png'}"
+        ref_names.append((await comfyui_client.upload_image(stored, ref_content))["name"])
     width, height = _fit_edit_size(source_size)
     log_generation_request(
         "/api/qwen_edit",
@@ -240,11 +286,14 @@ async def qwen_edit(
         vae=vae,
         source_generation_id=source_generation_id,
         uploaded_file=filename if file is not None else None,
+        reference_pictures=len(ref_names),
         width=width,
         height=height,
     )
 
-    workflow, seed_used = build_qwen_edit_workflow(params, unet, encoder, vae, upload_result["name"], width, height)
+    workflow, seed_used = build_qwen_edit_workflow(
+        params, unet, encoder, vae, upload_result["name"], width, height, ref_names=ref_names
+    )
 
     generation_id = db.create_generation(
         prompt=params.prompt,
