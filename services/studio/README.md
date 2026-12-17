@@ -66,6 +66,8 @@ Qwen-Image 카드에서 **Qwen-Image 사용**을 켜고 이미지를 첨부하�
 
 2026-12-08 AI VM(V100 16GB, RAM 15GB)에서 fp16 5B(10GB)와 fp8 인코더(6.7GB)로 704×480 49프레임을 만들었을 때 샘플링은 2분이었지만 가중치를 올리는 동안 RAM이 스왑까지 차서 전체 24분이 걸렸고, 그동안 ComfyUI가 응답하지 않아 사용권 점검이 몇 분간 실패했다. GGUF 두 파일은 합쳐 9.5GB라 GPU에 함께 올라간다. `video.py`와 `workflow_service.py`는 이미지를 다시 빌드하지 않고 바꾸도록 `compose.yaml`에서 읽기 전용으로 덮어쓴다.
 
+**동작 참고 영상(Wan 2.2 Fun 5B Control)**: `fetch-wan-video.sh --control`이 `Wan2.2-Fun-5B-Control-Q8_0.gguf`(5.4GB, 같은 umt5 인코더·Wan 2.2 VAE 사용)를 받는다. 영상 바의 **🕺 동작 참고 영상**에 영상을 올리면(200MB까지) Studio가 ffmpeg로 시작 시각부터 영상 길이만큼(최대 49프레임)만 잘라 같은 fps·크기로 맞춘 뒤 ComfyUI에 넘기고, 프레임마다 포즈(DWPose)·깊이(Depth Anything V2)·윤곽선(Canny)을 뽑아 `Wan22FunControlToVideo`에 넣는다. 선택한 이미지는 캐릭터 참고(`ref_image`)로 쓴다. 빠른 모드 1구간만 되고 끝 이미지와 같이 쓸 수 없다. ComfyUI는 영상 전체를 프레임으로 RAM에 올리므로 원본을 그대로 넘기지 않는다. 이 모델 이름에도 `wan`과 `5b`가 있어, Studio는 이름에 fun·vace·control·camera·animate가 든 Wan 변형을 빠른/14B 모델 후보에서 뺀다. 이 코드보다 먼저 설치하면 빠른 모드가 이 모델을 고르니 순서를 지킨다.
+
 ## 데이터 경로
 
 | 호스트 | 컨테이너 | 용도 |

@@ -33,7 +33,7 @@ import {
   watchProgress,
 } from './services/api'
 import type { AppliedCharacter, Character, GenerationRecord, GpuStatus, LoRAConfig } from './types'
-import type { LoraInfo } from './services/api'
+import type { LoraInfo, VideoControlType } from './services/api'
 import MaskEditor from './components/MaskEditor'
 import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
@@ -241,6 +241,11 @@ function App() {
   const [videoSource, setVideoSource] = useState<{ generationId: number; imageUrl: string } | null>(null)
   // optional last frame: the clip ends on this image (first-last-frame, 14B only)
   const [videoEnd, setVideoEnd] = useState<{ generationId?: number; file?: File; imageUrl: string } | null>(null)
+  // optional reference video: the clip follows its motion (Wan 2.2 Fun 5B Control)
+  const [videoControl, setVideoControl] = useState<File | null>(null)
+  const [videoControlType, setVideoControlType] = useState<VideoControlType>('pose')
+  const [videoControlStart, setVideoControlStart] = useState(0)
+  const [controlAvailable, setControlAvailable] = useState(false)
   const [videoLength, setVideoLength] = useState(49)
   const [videoQuality, setVideoQuality] = useState<'fast' | 'high'>('fast')
   const [hqAvailable, setHqAvailable] = useState(false)
@@ -375,17 +380,26 @@ function App() {
   }, [anyRunning])
 
   // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
-  const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable
+  const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable && !videoControl
 
   useEffect(() => {
-    if (!videoSource) setVideoEnd(null)
+    if (!videoSource) {
+      setVideoEnd(null)
+      setVideoControl(null)
+    }
   }, [videoSource])
+
+  useEffect(() => {
+    // an end image (14B) and a reference video (5B control) are different models
+    if (videoEnd) setVideoControl(null)
+  }, [videoEnd])
 
   useEffect(() => {
     if (!videoSource) return
     getVideoModels()
       .then((m) => {
         setHqAvailable(m.hq_available)
+        setControlAvailable(!!m.control_available)
         setInterpAvailable(!!m.interpolation_available)
         setVideoUpscaleAvailable(!!m.upscale_available)
       })
@@ -774,11 +788,14 @@ function App() {
           length: videoLength,
           steps: videoSteps,
           quality: videoHq ? 'high' : 'fast',
-          segments: videoEnd ? 1 : videoSegments,
+          segments: videoEnd || videoControl ? 1 : videoSegments,
           interpolate: videoInterp,
           seed: seedValue,
           endGenerationId: videoEnd?.generationId,
           endFile: videoEnd?.file,
+          controlFile: videoControl ?? undefined,
+          controlType: videoControlType,
+          controlStart: videoControlStart,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
@@ -2217,10 +2234,67 @@ function App() {
         <div className="relative px-6 pb-5 pt-2">
           <div className="max-w-3xl mx-auto space-y-2">
           {videoSource && (
-            <div className="flex items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
+            <div className="flex flex-wrap items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
               <img src={videoSource.imageUrl} alt="video source" className="w-10 h-10 object-cover rounded" />
-              <span className="text-xs text-neutral-400">🎬 이 이미지를 영상으로 (원하는 움직임을 입력)</span>
-              {videoEnd ? (
+              <span className="text-xs text-neutral-400">
+                {videoControl ? '🎬 이 캐릭터가 참고 영상의 동작을 따라 합니다' : '🎬 이 이미지를 영상으로 (원하는 움직임을 입력)'}
+              </span>
+              {videoControl ? (
+                <span className="flex items-center gap-1 text-xs text-sky-300" title={videoControl.name}>
+                  🕺 {videoControl.name.length > 18 ? `${videoControl.name.slice(0, 15)}…` : videoControl.name}
+                  <select
+                    className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs text-neutral-200"
+                    value={videoControlType}
+                    onChange={(e) => setVideoControlType(e.target.value as VideoControlType)}
+                    title="참고 영상에서 무엇을 따라 할지: 포즈(뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
+                  >
+                    <option value="pose">포즈</option>
+                    <option value="depth">깊이</option>
+                    <option value="canny">윤곽선</option>
+                    <option value="none">그대로</option>
+                  </select>
+                  <label className="text-neutral-500" title="참고 영상의 몇 초부터 쓸지 (그 뒤로 영상 길이만큼만 씁니다)">
+                    시작{' '}
+                    <input
+                      type="number"
+                      min={0}
+                      max={3600}
+                      step={0.5}
+                      className="w-12 bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs text-neutral-200"
+                      value={videoControlStart}
+                      onChange={(e) => setVideoControlStart(Math.max(0, Math.min(3600, Number(e.target.value) || 0)))}
+                    />
+                    초
+                  </label>
+                  <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoControl(null)}>✕</button>
+                </span>
+              ) : (
+                controlAvailable &&
+                !videoEnd && (
+                  <label
+                    className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
+                    title="참고 영상(춤, 동작 등)을 올리면 이 이미지의 캐릭터가 그 움직임을 따라 합니다 (빠름 5B 동작 제어, 약 3분). 앞부분 1~2초만 씁니다"
+                  >
+                    🕺 동작 참고 영상
+                    <input
+                      type="file"
+                      accept="video/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f && f.size > 200 * 1024 * 1024) {
+                          alert('참고 영상은 200 MB까지 올릴 수 있어요.')
+                        } else if (f) {
+                          setVideoControl(f)
+                          setVideoControlStart(0)
+                        }
+                        e.target.value = ''
+                      }}
+                    />
+                  </label>
+                )
+              )}
+              {videoControl ? null : videoEnd ? (
                 <span className="flex items-center gap-1 text-xs text-neutral-400" title="이 장면에서 끝나도록 만듭니다 (고화질 14B)">
                   🏁 <img src={videoEnd.imageUrl} alt="video end" className="w-10 h-10 object-cover rounded" />
                   <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoEnd(null)}>✕</button>
@@ -2247,8 +2321,8 @@ function App() {
               )}
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
-                value={videoEnd ? 'high' : videoQuality}
-                disabled={videoEnd !== null}
+                value={videoControl ? 'fast' : videoEnd ? 'high' : videoQuality}
+                disabled={videoEnd !== null || videoControl !== null}
                 onChange={(e) => setVideoQuality(e.target.value as 'fast' | 'high')}
                 title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 5분이 걸리고 서버 메모리를 많이 씁니다"
               >
@@ -2284,7 +2358,7 @@ function App() {
                   <option value={2}>부드럽게 2배</option>
                 </select>
               )}
-              {!videoEnd && (
+              {!videoEnd && !videoControl && (
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoSegments}

@@ -1,0 +1,281 @@
+"""Studio's motion-from-a-reference-video mode (Wan 2.2 Fun 5B Control): model choice, graph and endpoint."""
+import asyncio
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
+sys.path.insert(0, str(ROOT / "scripts"))
+try:
+    from fastapi import HTTPException
+    from app.api import video
+    from app.services import video_extend
+    from app.services.workflow_service import apply_interpolation, build_video_control_workflow
+except ModuleNotFoundError as error:
+    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
+        raise
+    video = None
+
+Q8 = "Wan2.2-TI2V-5B-Q8_0.gguf"
+FUN = "Wan2.2-Fun-5B-Control-Q8_0.gguf"  # has "wan" and "5b" and sorts before the TI2V model
+FUN_BF16 = "wan2.2_fun_control_5B_bf16.safetensors"
+CAMERA = "Wan2.2-Fun-5B-Control-Camera-Q8_0.gguf"
+TE = "umt5-xxl-encoder-Q5_K_M.gguf"
+HQ = ["Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf", "Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf"]
+LIGHTNING = ["wan22_i2v_lightning_high_noise.safetensors", "wan22_i2v_lightning_low_noise.safetensors"]
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class ControlModelChoiceTests(unittest.TestCase):
+    def test_fun_models_are_never_the_fast_model(self):
+        models, _ = video.fast_model_choices([FUN, CAMERA, Q8], [FUN_BF16], [TE], [])
+        self.assertEqual(models, [Q8])
+        self.assertEqual(video.pick_fast_models([FUN, Q8], [FUN_BF16], [TE], []), (Q8, TE))
+
+    def test_control_model_is_found_but_not_the_camera_one(self):
+        self.assertEqual(video.pick_control_model([CAMERA, FUN, Q8], []), FUN)
+        self.assertEqual(video.pick_control_model([Q8], [FUN_BF16]), FUN_BF16)
+        self.assertIsNone(video.pick_control_model([CAMERA, Q8], []))
+
+    def test_variants_are_recognised_by_name(self):
+        for name in (FUN, FUN_BF16, CAMERA, "Wan2.2-VACE-Fun-A14B-high-noise-Q4_K_S.gguf", "Wan2.2-Animate-14B-Q4.gguf"):
+            self.assertTrue(video.is_wan_variant(name), name)
+        for name in (Q8, *HQ, "wan2.2_ti2v_5B_fp16.safetensors"):
+            self.assertFalse(video.is_wan_variant(name), name)
+
+    def test_models_endpoint_reports_control(self):
+        client = video.comfyui_client
+        with mock.patch.multiple(
+            client,
+            is_available=mock.AsyncMock(return_value=True),
+            get_unets=mock.AsyncMock(return_value=[]),
+            get_gguf_unets=mock.AsyncMock(return_value=[FUN, Q8]),
+            get_text_encoders=mock.AsyncMock(return_value=[]),
+            get_gguf_text_encoders=mock.AsyncMock(return_value=[TE]),
+            get_vaes=mock.AsyncMock(return_value=["wan2.2_vae.safetensors"]),
+            get_loras=mock.AsyncMock(return_value=[]),
+            get_interpolation_models=mock.AsyncMock(return_value=[]),
+        ):
+            result = asyncio.run(video.video_models())
+        self.assertTrue(result["control_available"])
+        self.assertEqual(result["control_model"], FUN)
+        self.assertEqual(result["models"], [Q8])
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class ControlWorkflowTests(unittest.TestCase):
+    def build(self, control_type="pose", image_name="start.png"):
+        workflow, _ = build_video_control_workflow(
+            prompt="dance", negative_prompt="blurry", unet=FUN, text_encoder=TE, vae="wan2.2_vae.safetensors",
+            width=480, height=704, length=49, steps=20, cfg=5.0, seed=7, fps=24.0,
+            control_video_name="control_ref.mp4", control_type=control_type, image_name=image_name,
+        )
+        return workflow
+
+    def test_pose_graph_follows_the_reference_video(self):
+        wf = self.build()
+        self.assertEqual(wf["4"]["class_type"], "UnetLoaderGGUF")
+        self.assertEqual(wf["4"]["inputs"]["unet_name"], FUN)
+        self.assertEqual(wf["15"], {"class_type": "LoadVideo", "inputs": {"file": "control_ref.mp4"}})
+        self.assertEqual(wf["16"]["class_type"], "GetVideoComponents")
+        self.assertEqual(wf["17"]["class_type"], "DWPreprocessor")
+        self.assertEqual(wf["17"]["inputs"]["image"], ["16", 0])
+        self.assertEqual(wf["17"]["inputs"]["resolution"], 512)
+        self.assertEqual(wf["17"]["inputs"]["scale_stick_for_xinsr_cn"], "disable")
+        latent = wf["14"]
+        self.assertEqual(latent["class_type"], "Wan22FunControlToVideo")
+        self.assertEqual(latent["inputs"]["control_video"], ["17", 0])
+        self.assertEqual(latent["inputs"]["ref_image"], ["12", 0])
+        self.assertNotIn("start_image", latent["inputs"])
+        self.assertEqual((latent["inputs"]["width"], latent["inputs"]["height"], latent["inputs"]["length"]), (480, 704, 49))
+        sampler = wf["3"]["inputs"]
+        self.assertEqual((sampler["positive"], sampler["negative"], sampler["latent_image"]), (["14", 0], ["14", 1], ["14", 2]))
+        self.assertEqual((sampler["steps"], sampler["cfg"], sampler["sampler_name"]), (20, 5.0, "uni_pc"))
+        self.assertEqual(wf["10"]["inputs"]["shift"], 8.0)
+
+    def test_other_extractors(self):
+        self.assertEqual(self.build("depth")["17"]["class_type"], "DepthAnythingV2Preprocessor")
+        canny = self.build("canny")["17"]
+        self.assertEqual((canny["class_type"], canny["inputs"]["low_threshold"], canny["inputs"]["high_threshold"]), ("Canny", 0.1, 0.6))
+        plain = self.build("none")
+        self.assertNotIn("17", plain)
+        self.assertEqual(plain["14"]["inputs"]["control_video"], ["16", 0])
+        with self.assertRaises(ValueError):
+            self.build("blur")
+
+    def test_without_a_character_image(self):
+        wf = self.build(image_name=None)
+        self.assertNotIn("12", wf)
+        self.assertNotIn("ref_image", wf["14"]["inputs"])
+
+    def test_interpolation_still_attaches(self):
+        wf = apply_interpolation(self.build(), 2, "rife_v4.26.safetensors")
+        self.assertEqual(wf["11"]["inputs"]["images"], ["21", 0])
+        self.assertEqual(wf["11"]["inputs"]["fps"], 48.0)
+
+
+class FakeUpload:
+    def __init__(self, name="dance.mp4", data=b"not really a video"):
+        self.filename, self.data = name, data
+
+    async def read(self, size=-1):
+        return self.data if size < 0 else self.data[:size]
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class ControlJobTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.enqueued = []
+        self.prepared = {}
+
+        async def enqueue(gid, workflow, post_process=None, **kwargs):
+            self.enqueued.append((workflow, post_process, kwargs))
+
+        async def prepare(src, out, **kwargs):
+            self.prepared.update(kwargs)
+            out.write_bytes(b"trimmed")
+            return self.frames_in_clip
+
+        self.frames_in_clip = 49
+        self.info = {"width": 1080, "height": 1920, "fps": 29.97, "duration": 12.5}
+        client = mock.MagicMock()
+        client.is_available = mock.AsyncMock(return_value=True)
+        client.get_gguf_unets = mock.AsyncMock(return_value=[FUN, Q8, *HQ])
+        client.get_unets = mock.AsyncMock(return_value=[])
+        client.get_loras = mock.AsyncMock(return_value=LIGHTNING)
+        client.get_gguf_text_encoders = mock.AsyncMock(return_value=[TE])
+        client.get_text_encoders = mock.AsyncMock(return_value=[])
+        client.get_vaes = mock.AsyncMock(return_value=["wan2.2_vae.safetensors", "wan_2.1_vae.safetensors"])
+        client.upload_image = mock.AsyncMock(side_effect=lambda name, content: {"name": name})
+        self.client = client
+        self.patches = [
+            mock.patch.object(video, "comfyui_client", client),
+            mock.patch.object(video, "UPLOADS_DIR", Path(self.tmp.name)),
+            mock.patch.object(video.queue_service, "enqueue", enqueue),
+            mock.patch.object(video.db, "create_generation", return_value=88),
+            mock.patch.object(video_extend, "require_ffmpeg", return_value="ffmpeg"),
+            mock.patch.object(video_extend, "read_video_info", mock.AsyncMock(side_effect=lambda path: self.info)),
+            mock.patch.object(video_extend, "prepare_control_video", prepare),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def run_job(self, **kwargs):
+        kwargs.setdefault("control_file", FakeUpload())
+        return asyncio.run(video.create_video_job("dance like the video", **kwargs))
+
+    def test_reference_video_drives_a_fast_control_job(self):
+        self.run_job(control_type="depth", control_start=2.5)
+        workflow, post_process, kwargs = self.enqueued[0]
+        self.assertIsNone(post_process)
+        self.assertEqual(workflow["4"]["inputs"]["unet_name"], FUN)
+        self.assertEqual(workflow["14"]["class_type"], "Wan22FunControlToVideo")
+        self.assertEqual(workflow["17"]["class_type"], "DepthAnythingV2Preprocessor")
+        self.assertEqual(workflow["15"]["inputs"]["file"], "control_dance.mp4")
+        # no character image: the portrait phone clip sets the shape
+        w, h = workflow["14"]["inputs"]["width"], workflow["14"]["inputs"]["height"]
+        self.assertLess(w, h)
+        self.assertEqual(self.prepared, {"start": 2.5, "fps": 24.0, "width": w, "height": h, "max_frames": 49})
+        self.assertEqual(kwargs["stage_names"], video.CONTROL_STAGE_NAMES)
+        self.assertEqual(video.db.create_generation.call_args.kwargs["model"], FUN)
+
+    def test_a_short_reference_makes_a_shorter_clip(self):
+        self.frames_in_clip = 40
+        self.run_job()
+        self.assertEqual(self.enqueued[0][0]["14"]["inputs"]["length"], 37)
+        self.assertEqual(video.db.create_generation.call_args.kwargs["frames"], 37)
+
+    def test_too_short_or_unreadable_references_are_refused(self):
+        self.frames_in_clip = 5
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job()
+        self.assertEqual(caught.exception.status_code, 400)
+        self.info = None
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job()
+        self.assertIn("읽을 수 없습니다", caught.exception.detail)
+        self.info = {"width": 640, "height": 360, "fps": 24.0, "duration": 3.0}
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job(control_start=5)
+        self.assertIn("길이", caught.exception.detail)
+        self.assertEqual(self.enqueued, [])
+
+    def test_control_only_combines_with_fast_single_segments(self):
+        cases = (
+            {"quality": "high", "source_generation_id": 1},
+            {"end_generation_id": 5, "source_generation_id": 1},
+            {"segments": 2},
+            {"control_type": "blur"},
+        )
+        for extra in cases:
+            with self.assertRaises(HTTPException) as caught:
+                self.run_job(**extra)
+            self.assertEqual(caught.exception.status_code, 400, extra)
+            self.assertIn("동작", caught.exception.detail, extra)
+        self.assertEqual(self.enqueued, [])
+
+    def test_missing_control_model_is_reported(self):
+        self.client.get_gguf_unets = mock.AsyncMock(return_value=[Q8])
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job()
+        self.assertIn("Fun-5B-Control", caught.exception.detail)
+
+    def test_too_big_reference_is_refused(self):
+        with mock.patch.object(video, "CONTROL_MAX_BYTES", 4):
+            with self.assertRaises(HTTPException) as caught:
+                self.run_job()
+        self.assertIn("200 MB", caught.exception.detail)
+
+
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class ReferenceClipTests(unittest.TestCase):
+    PHONE = (
+        "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'IMG_1234.MOV':\n"
+        "  Duration: 00:00:12.53, start: 0.000000, bitrate: 15925 kb/s\n"
+        "  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 1920x1080, "
+        "15837 kb/s, 29.97 fps, 30 tbr, 600 tbn (default)\n"
+        "    Side data:\n      displaymatrix: rotation of -90.00 degrees\n"
+        "  Stream #0:1[0x2](und): Audio: aac (LC), 44100 Hz, stereo, fltp, 125 kb/s (default)\n"
+    )
+
+    def test_phone_clip_is_read_upright(self):
+        info = video_extend.parse_ffmpeg_video_info(self.PHONE)
+        self.assertEqual(info, {"width": 1080, "height": 1920, "fps": 29.97, "duration": 12.53})
+
+    def test_phone_shapes_fit_the_pixel_budget(self):
+        # 16:9 and 9:16 used to loop forever in fit_size (rounding to the nearest 32 never shrank 448x768)
+        for source, expected in (((1080, 1920), (416, 736)), ((1920, 1080), (736, 416)), ((832, 1216), (480, 704))):
+            self.assertEqual(video.fit_size(None, None, source), expected)
+
+    def test_audio_only_file_has_no_video(self):
+        self.assertIsNone(video_extend.parse_ffmpeg_video_info("Stream #0:0: Audio: mp3, 44100 Hz\n"))
+
+    def test_frame_count_comes_from_progress_output(self):
+        self.assertEqual(video_extend.parse_progress_frames("frame=12\nprogress=continue\nframe=49\nprogress=end\n"), 49)
+        self.assertEqual(video_extend.parse_progress_frames(""), 0)
+
+    def test_trim_arguments_cap_frames_threads_and_crop(self):
+        args = video_extend.control_video_args(
+            Path("in.mov"), Path("out.mp4"), start=1.5, fps=24.0, width=480, height=704, max_frames=49
+        )
+        self.assertEqual(args[args.index("-ss") + 1], "1.5")
+        self.assertLess(args.index("-ss"), args.index("-i"))  # input seeking: long clips are not decoded from 0
+        self.assertEqual(args[args.index("-frames:v") + 1], "49")
+        self.assertIn("crop=480:704", args[args.index("-vf") + 1])
+        self.assertIn("fps=24,", args[args.index("-vf") + 1])
+        self.assertIn("-an", args)
+        self.assertEqual(args[args.index("-i") - 1], video_extend.DECODE_THREADS)
+        self.assertEqual(args[args.index("-threads", args.index("-i")) + 1], video_extend.ENCODE_THREADS)
+
+
+if __name__ == "__main__":
+    unittest.main()
