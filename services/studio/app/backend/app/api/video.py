@@ -19,6 +19,8 @@ from app.services.workflow_service import (
     apply_interpolation,
     build_interpolation_workflow,
     build_seedvr2_upscale_workflow,
+    ANIMATE_STEPS,
+    build_video_animate_workflow,
     build_video_control_workflow,
     build_video_hq_workflow,
     build_video_workflow,
@@ -51,6 +53,10 @@ FAST_GGUF_HINTS = ("wan", "5b")  # Wan 2.2 TI2V 5B GGUF (e.g. Wan2.2-TI2V-5B-Q8_
 _WAN_VARIANT = re.compile(r"(^|[-_. /])(fun|vace|control|camera|animate|s2v)([-_. ]|$)")
 CONTROL_LABELS = {"pose": "포즈", "depth": "깊이", "canny": "윤곽선", "none": "그대로"}
 CONTROL_MAX_BYTES = 200 * 1024 * 1024
+ANIMATE = "animate"  # control_type for Wan 2.2 Animate 14B (pose + face expression) instead of Fun 5B Control
+ANIMATE_STAGE_NAMES = {
+    "3": "샘플링", "14": "동작·표정 조건 준비 중", "22": "참고 영상에서 포즈 추출 중", "23": "참고 영상에서 얼굴 찾는 중",
+}
 CONTROL_STAGE_NAMES = {"3": "샘플링", "14": "동작 조건 준비 중 (참고 영상 인코딩)", "17": "참고 영상에서 동작 추출 중"}
 
 
@@ -60,6 +66,20 @@ def _is_gguf(name: str) -> bool:
 
 def is_wan_variant(name: str) -> bool:
     return bool(_WAN_VARIANT.search(name.lower()))
+
+
+def pick_animate_models(gguf_unets: list[str], unets: list[str], loras: list[str], clip_visions: list[str]) -> dict:
+    """Wan 2.2 Animate 14B (GGUF first), the lightx2v I2V distill LoRA that makes it a 6-step model, and CLIP
+    vision H. Wan Animate 2 is another architecture with its own nodes, so "animate-2" names are skipped."""
+    model = None
+    for name in [n for n in gguf_unets if _is_gguf(n)] + list(unets):
+        low = name.lower()
+        if "wan" in low and "animate" in low and not re.search(r"animate[-_ ]?2", low):
+            model = name
+            break
+    lora = next((n for n in loras if "lightx2v" in n.lower() and "i2v" in n.lower()), None)
+    vision = next((n for n in clip_visions if "clip_vision_h" in n.lower()), None)
+    return {"model": model, "lora": lora, "clip_vision": vision, "available": bool(model and lora and vision)}
 
 
 def pick_control_model(gguf_unets: list[str], unets: list[str]) -> Optional[str]:
@@ -255,6 +275,9 @@ async def video_models():
     vaes = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
     hq = _hq_models(gguf_unets, await comfyui_client.get_loras())
     control = pick_control_model(gguf_unets, await comfyui_client.get_unets())
+    animate = pick_animate_models(
+        gguf_unets, await comfyui_client.get_unets(), await comfyui_client.get_loras(), await comfyui_client.get_clip_visions()
+    )
     return {
         "models": models,
         "text_encoders": text,
@@ -267,6 +290,9 @@ async def video_models():
         "control_available": bool(control and text and any("2.2" in v for v in vaes)),
         "control_model": control,
         "control_types": list(VIDEO_CONTROL_TYPES),
+        # Wan 2.2 Animate 14B: the start image's character performs the reference clip, expression included
+        "animate_available": bool(animate["available"] and text and any("2.1" in v for v in vaes)),
+        "animate_model": animate["model"],
         "limits": {
             "max_pixels": MAX_PIXELS,
             "max_frames": MAX_FRAMES,
@@ -339,9 +365,12 @@ async def create_video_job(
     if has_end and segments != 1:
         raise HTTPException(status_code=400, detail="끝 이미지를 지정하면 구간은 1개만 만들 수 있습니다.")
     control_model = None
+    animate = None
     if control_file is not None:
-        if control_type not in VIDEO_CONTROL_TYPES:
-            raise HTTPException(status_code=400, detail=f"동작 추출 방식은 {', '.join(VIDEO_CONTROL_TYPES)} 중 하나여야 합니다.")
+        if control_type not in (*VIDEO_CONTROL_TYPES, ANIMATE):
+            raise HTTPException(
+                status_code=400, detail=f"동작 추출 방식은 {', '.join((*VIDEO_CONTROL_TYPES, ANIMATE))} 중 하나여야 합니다."
+            )
         if not 0 <= control_start <= 3600:
             raise HTTPException(status_code=400, detail="참고 영상 시작 시각은 0~3600초 사이여야 합니다.")
         if quality == "high" or has_end or segments != 1:
@@ -349,7 +378,22 @@ async def create_video_job(
                 status_code=400,
                 detail="동작 참고 영상은 빠른(5B) 모드의 1구간 영상에만 쓸 수 있고, 끝 이미지와 함께 쓸 수 없습니다.",
             )
-        control_model = pick_control_model(await comfyui_client.get_gguf_unets(), await comfyui_client.get_unets())
+        if control_type == ANIMATE:
+            if not has_image:
+                raise HTTPException(status_code=400, detail="동작 애니메이트는 움직일 캐릭터 이미지(시작 이미지)가 필요합니다.")
+            animate = pick_animate_models(
+                await comfyui_client.get_gguf_unets(), await comfyui_client.get_unets(),
+                await comfyui_client.get_loras(), await comfyui_client.get_clip_visions(),
+            )
+            if not animate["available"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail="동작 애니메이트 모델(Wan2.2-Animate-14B, lightx2v I2V LoRA, clip_vision_h)이 없습니다. "
+                    "services/studio/fetch-wan-video.sh --animate로 받으세요.",
+                )
+            control_model = animate["model"]
+        else:
+            control_model = pick_control_model(await comfyui_client.get_gguf_unets(), await comfyui_client.get_unets())
         if control_model is None:
             raise HTTPException(
                 status_code=400,
@@ -396,7 +440,7 @@ async def create_video_job(
             text_encoder,
         )
     vae_names = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
-    vae = _pick(vae_names, "2.1" if use_hq else "2.2", video_vae, "영상 VAE", "models/vae")
+    vae = _pick(vae_names, "2.1" if use_hq or animate else "2.2", video_vae, "영상 VAE", "models/vae")
 
     content: Optional[bytes] = None
     filename = "video_source.png"
@@ -457,10 +501,10 @@ async def create_video_job(
                 source_size = (info["width"], info["height"])
 
         w, h = fit_size(width, height, source_size)
-        frames = normalize_length(length, HQ_MAX_FRAMES if use_hq else MAX_FRAMES)
+        frames = normalize_length(length, HQ_MAX_FRAMES if use_hq or animate else MAX_FRAMES)
 
         if control_src is not None:
-            fps = fps or 24.0
+            fps = fps or (HQ_FPS if animate else 24.0)
             trimmed = Path(tmp) / "control.mp4"
             try:
                 got = await video_extend.prepare_control_video(
@@ -478,7 +522,25 @@ async def create_video_job(
             stem = Path(control_file.filename or "reference").stem[:40] or "reference"
             control_name = (await comfyui_client.upload_image(f"control_{stem}.mp4", trimmed.read_bytes()))["name"]
 
-    if control_name is not None:
+    if control_name is not None and animate:
+        steps, cfg = ANIMATE_STEPS, 1.0  # fixed by the distill LoRA
+        workflow, seed_used = build_video_animate_workflow(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            unet=unet,
+            lora=animate["lora"],
+            clip_vision=animate["clip_vision"],
+            text_encoder=encoder,
+            vae=vae,
+            width=w,
+            height=h,
+            length=frames,
+            seed=seed,
+            fps=fps,
+            control_video_name=control_name,
+            image_name=image_name,
+        )
+    elif control_name is not None:
         workflow, seed_used = build_video_control_workflow(
             prompt=prompt,
             negative_prompt=negative_prompt,
@@ -614,7 +676,7 @@ async def create_video_job(
         cfg=cfg,
         width=w,
         height=h,
-        sampler="euler" if use_hq else "uni_pc",
+        sampler="euler" if use_hq or animate else "uni_pc",
         parent_image_id=parent_image_id,
         status="queued",
         media_type="video",
@@ -629,7 +691,8 @@ async def create_video_job(
         dimensions=(w, h),
         free_before=True,
         progress_nodes=("15", "3") if use_hq else ("3",),
-        stage_names=HQ_STAGE_NAMES if use_hq else CONTROL_STAGE_NAMES if control_name else {"3": "샘플링"},
+        stage_names=HQ_STAGE_NAMES if use_hq else ANIMATE_STAGE_NAMES if animate
+        else CONTROL_STAGE_NAMES if control_name else {"3": "샘플링"},
         segment=(1, segments) if segments > 1 else None,
     )
     return GenerateResponse(generation_id=generation_id, prompt_id="", status="queued")
