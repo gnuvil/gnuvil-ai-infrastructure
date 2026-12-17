@@ -68,6 +68,8 @@ Qwen-Image 카드에서 **Qwen-Image 사용**을 켜고 이미지를 첨부하�
 
 **동작 참고 영상(Wan 2.2 Fun 5B Control)**: `fetch-wan-video.sh --control`이 `Wan2.2-Fun-5B-Control-Q8_0.gguf`(5.4GB, 같은 umt5 인코더·Wan 2.2 VAE 사용)를 받는다. 영상 바의 **🕺 동작 참고 영상**에 영상을 올리면(200MB까지) Studio가 ffmpeg로 시작 시각부터 영상 길이만큼(최대 49프레임)만 잘라 같은 fps·크기로 맞춘 뒤 ComfyUI에 넘기고, 프레임마다 포즈(DWPose)·깊이(Depth Anything V2)·윤곽선(Canny)을 뽑아 `Wan22FunControlToVideo`에 넣는다. 선택한 이미지는 캐릭터 참고(`ref_image`)로 쓴다. 빠른 모드 1구간만 되고 끝 이미지와 같이 쓸 수 없다. ComfyUI는 영상 전체를 프레임으로 RAM에 올리므로 원본을 그대로 넘기지 않는다. 이 모델 이름에도 `wan`과 `5b`가 있어, Studio는 이름에 fun·vace·control·camera·animate가 든 Wan 변형을 빠른/14B 모델 후보에서 뺀다. 이 코드보다 먼저 설치하면 빠른 모드가 이 모델을 고르니 순서를 지킨다.
 
+**동작 애니메이트(Wan 2.2 Animate 14B)**: `fetch-wan-video.sh --animate`가 `Wan2.2-Animate-14B-Q4_K_S.gguf`(10.6GB)·lightx2v I2V distill LoRA(0.74GB)·`clip_vision_h`(1.26GB)를 받는다(Wan 2.1 VAE는 고화질 모드 것을 쓴다). 참고 영상 종류에서 **애니메이트**를 고르면 선택한 이미지의 캐릭터가 참고 영상의 몸동작과 표정을 따라 한다. 프레임마다 DWPose 뼈대(몸·손)를 `pose_video`로, DWPose 얼굴 랜드마크로 잡은 정사각형 얼굴 영역(`SDPoseFaceBBoxes`→`CropByBBoxes`, 512px)을 `face_video`로 `WanAnimateToVideo`에 넣는다. 16fps, 최대 81프레임, 6스텝·CFG 1 고정이고 시작 이미지가 꼭 필요하다. Wan Animate 2(`animate-2` 이름)는 노드가 달라 고르지 않는다.
+
 ## 데이터 경로
 
 | 호스트 | 컨테이너 | 용도 |

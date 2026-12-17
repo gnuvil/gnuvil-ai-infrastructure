@@ -370,7 +370,8 @@ export interface VideoParams {
   controlStart?: number
 }
 
-export type VideoControlType = 'pose' | 'depth' | 'canny' | 'none'
+// 'animate' = Wan 2.2 Animate 14B (pose and facial expression); the others drive Wan 2.2 Fun 5B Control
+export type VideoControlType = 'animate' | 'pose' | 'depth' | 'canny' | 'none'
 
 export interface VideoModelsInfo {
   available: boolean
@@ -379,6 +380,8 @@ export interface VideoModelsInfo {
   upscale_available?: boolean
   control_available?: boolean
   control_model?: string | null
+  animate_available?: boolean
+  animate_model?: string | null
 }
 
 export async function videoUpscale(generationId: number, scale = 2): Promise<GenerateResponse> {

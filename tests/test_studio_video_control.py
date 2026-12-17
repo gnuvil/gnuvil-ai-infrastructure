@@ -1,5 +1,6 @@
 """Studio's motion-from-a-reference-video mode (Wan 2.2 Fun 5B Control): model choice, graph and endpoint."""
 import asyncio
+import io
 import sys
 import tempfile
 from pathlib import Path
@@ -13,7 +14,12 @@ try:
     from fastapi import HTTPException
     from app.api import video
     from app.services import video_extend
-    from app.services.workflow_service import apply_interpolation, build_video_control_workflow
+    from PIL import Image
+    from app.services.workflow_service import (
+        apply_interpolation,
+        build_video_animate_workflow,
+        build_video_control_workflow,
+    )
 except ModuleNotFoundError as error:
     if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
         raise
@@ -26,6 +32,9 @@ CAMERA = "Wan2.2-Fun-5B-Control-Camera-Q8_0.gguf"
 TE = "umt5-xxl-encoder-Q5_K_M.gguf"
 HQ = ["Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf", "Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf"]
 LIGHTNING = ["wan22_i2v_lightning_high_noise.safetensors", "wan22_i2v_lightning_low_noise.safetensors"]
+ANIMATE = "Wan2.2-Animate-14B-Q4_K_S.gguf"
+DISTILL = "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
+VISION = "clip_vision_h.safetensors"
 
 
 @unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
@@ -57,9 +66,11 @@ class ControlModelChoiceTests(unittest.TestCase):
             get_gguf_text_encoders=mock.AsyncMock(return_value=[TE]),
             get_vaes=mock.AsyncMock(return_value=["wan2.2_vae.safetensors"]),
             get_loras=mock.AsyncMock(return_value=[]),
+            get_clip_visions=mock.AsyncMock(return_value=[]),
             get_interpolation_models=mock.AsyncMock(return_value=[]),
         ):
             result = asyncio.run(video.video_models())
+        self.assertFalse(result["animate_available"])
         self.assertTrue(result["control_available"])
         self.assertEqual(result["control_model"], FUN)
         self.assertEqual(result["models"], [Q8])
@@ -117,6 +128,58 @@ class ControlWorkflowTests(unittest.TestCase):
         self.assertEqual(wf["11"]["inputs"]["fps"], 48.0)
 
 
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class AnimateTests(unittest.TestCase):
+    def test_models_are_found_by_name(self):
+        found = video.pick_animate_models([FUN, ANIMATE, Q8], [], [*LIGHTNING, DISTILL], [VISION])
+        self.assertEqual(found, {"model": ANIMATE, "lora": DISTILL, "clip_vision": VISION, "available": True})
+        # the 14B Lightning LoRAs are for the plain I2V experts, and Animate 2 needs other nodes
+        self.assertFalse(video.pick_animate_models([ANIMATE], [], LIGHTNING, [VISION])["available"])
+        self.assertIsNone(video.pick_animate_models([], ["wan_animate_2_int8_convrot.safetensors"], [DISTILL], [VISION])["model"])
+        self.assertFalse(video.pick_animate_models([ANIMATE], [], [DISTILL], [])["available"])
+
+    def test_animate_is_never_a_plain_video_model(self):
+        self.assertEqual(video.fast_model_choices([ANIMATE, Q8], [], [TE], [])[0], [Q8])
+        self.assertFalse(video._hq_models([ANIMATE, *HQ], [DISTILL])["available"])  # no Lightning pair
+
+    def test_graph_reads_pose_and_face_from_the_clip(self):
+        wf, seed = build_video_animate_workflow(
+            prompt="laughing", negative_prompt="blurry", unet=ANIMATE, lora=DISTILL, clip_vision=VISION,
+            text_encoder=TE, vae="wan_2.1_vae.safetensors", width=576, height=576, length=49, seed=3, fps=16.0,
+            control_video_name="control_ref.mp4", image_name="girl.png",
+        )
+        self.assertEqual(seed, 3)
+        self.assertEqual(wf["4"], {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": ANIMATE}})
+        self.assertEqual(wf["5"]["class_type"], "CLIPLoaderGGUF")
+        self.assertEqual(wf["17"]["inputs"], {"model": ["4", 0], "lora_name": DISTILL, "strength_model": 1.0})
+        self.assertEqual(wf["10"]["inputs"], {"shift": 8.0, "model": ["17", 0]})
+        pose, face = wf["22"]["inputs"], wf["23"]["inputs"]
+        self.assertEqual((pose["detect_body"], pose["detect_hand"], pose["detect_face"]), ("enable", "enable", "disable"))
+        self.assertEqual((face["detect_body"], face["detect_face"]), ("enable", "enable"))
+        self.assertEqual(wf["24"]["inputs"]["keypoints"], ["23", 1])
+        self.assertEqual(wf["25"]["inputs"]["image"], ["16", 0])
+        self.assertEqual((wf["25"]["inputs"]["output_width"], wf["25"]["inputs"]["output_height"]), (512, 512))
+        node = wf["14"]
+        self.assertEqual(node["class_type"], "WanAnimateToVideo")
+        self.assertEqual(node["inputs"]["pose_video"], ["22", 0])
+        self.assertEqual(node["inputs"]["face_video"], ["25", 0])
+        self.assertEqual(node["inputs"]["reference_image"], ["12", 0])
+        self.assertEqual(node["inputs"]["clip_vision_output"], ["19", 0])
+        sampler = wf["3"]["inputs"]
+        self.assertEqual((sampler["steps"], sampler["cfg"], sampler["sampler_name"], sampler["scheduler"]), (6, 1.0, "euler", "simple"))
+        self.assertEqual((sampler["positive"], sampler["negative"], sampler["latent_image"]), (["14", 0], ["14", 1], ["14", 2]))
+        # the reference frame in front of the latent is trimmed before decoding
+        self.assertEqual(wf["26"]["inputs"], {"samples": ["3", 0], "trim_amount": ["14", 3]})
+        self.assertEqual(wf["8"]["inputs"]["samples"], ["26", 0])
+        self.assertEqual(apply_interpolation(wf, 2, "rife.safetensors")["11"]["inputs"]["fps"], 32.0)
+
+
+def png():
+    out = io.BytesIO()
+    Image.new("RGB", (64, 64), "white").save(out, "PNG")
+    return out.getvalue()
+
+
 class FakeUpload:
     def __init__(self, name="dance.mp4", data=b"not really a video"):
         self.filename, self.data = name, data
@@ -144,9 +207,10 @@ class ControlJobTests(unittest.TestCase):
         self.info = {"width": 1080, "height": 1920, "fps": 29.97, "duration": 12.5}
         client = mock.MagicMock()
         client.is_available = mock.AsyncMock(return_value=True)
-        client.get_gguf_unets = mock.AsyncMock(return_value=[FUN, Q8, *HQ])
+        client.get_gguf_unets = mock.AsyncMock(return_value=[FUN, ANIMATE, Q8, *HQ])
         client.get_unets = mock.AsyncMock(return_value=[])
-        client.get_loras = mock.AsyncMock(return_value=LIGHTNING)
+        client.get_loras = mock.AsyncMock(return_value=[*LIGHTNING, DISTILL])
+        client.get_clip_visions = mock.AsyncMock(return_value=[VISION])
         client.get_gguf_text_encoders = mock.AsyncMock(return_value=[TE])
         client.get_text_encoders = mock.AsyncMock(return_value=[])
         client.get_vaes = mock.AsyncMock(return_value=["wan2.2_vae.safetensors", "wan_2.1_vae.safetensors"])
@@ -187,6 +251,31 @@ class ControlJobTests(unittest.TestCase):
         self.assertEqual(self.prepared, {"start": 2.5, "fps": 24.0, "width": w, "height": h, "max_frames": 49, "gif": False})
         self.assertEqual(kwargs["stage_names"], video.CONTROL_STAGE_NAMES)
         self.assertEqual(video.db.create_generation.call_args.kwargs["model"], FUN)
+
+    def test_animate_uses_the_14b_model_with_the_character_image(self):
+        self.run_job(control_type="animate", file=FakeUpload("girl.png", png()), length=81)
+        workflow, _, kwargs = self.enqueued[0]
+        self.assertEqual(workflow["14"]["class_type"], "WanAnimateToVideo")
+        self.assertEqual(workflow["4"]["inputs"]["unet_name"], ANIMATE)
+        self.assertEqual(workflow["13"]["inputs"]["vae_name"], "wan_2.1_vae.safetensors")
+        self.assertEqual(workflow["12"]["inputs"]["image"], "girl.png")
+        self.assertEqual(workflow["14"]["inputs"]["length"], 49)  # the clip had 49 frames
+        self.assertEqual(self.prepared["fps"], 16.0)
+        self.assertEqual(self.prepared["max_frames"], 81)
+        self.assertEqual((self.prepared["width"], self.prepared["height"]), (576, 576))
+        made = video.db.create_generation.call_args.kwargs
+        self.assertEqual((made["model"], made["steps"], made["cfg"], made["sampler"]), (ANIMATE, 6, 1.0, "euler"))
+        self.assertEqual(kwargs["stage_names"], video.ANIMATE_STAGE_NAMES)
+
+    def test_animate_needs_a_character_image_and_its_models(self):
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job(control_type="animate")
+        self.assertIn("캐릭터 이미지", caught.exception.detail)
+        self.client.get_clip_visions = mock.AsyncMock(return_value=[])
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job(control_type="animate", file=FakeUpload("girl.png", png()))
+        self.assertIn("Animate-14B", caught.exception.detail)
+        self.assertEqual(self.enqueued, [])
 
     def test_gif_reference_is_looped(self):
         self.info = {"width": 400, "height": 399, "fps": 16.67, "duration": 0.54, "codec": "gif"}

@@ -2,18 +2,23 @@
 # Downloads the Wan 2.2 TI2V 5B video models used by Image AI Studio's fast video mode (text->video and
 # image->video) plus the RIFE frame-interpolation model, pinned to a repository revision and checked by
 # SHA-256, into the read-only ComfyUI model folders.
-#   sudo sh services/studio/fetch-wan-video.sh [--control]
-# Resumes partial downloads. ~11 GB in total (+5.4 GB with --control). Requires services/studio/setup-data.sh first.
+#   sudo sh services/studio/fetch-wan-video.sh [--control] [--animate]
+# Resumes partial downloads. ~11 GB in total (+5.4 GB with --control, +12.6 GB with --animate). Requires services/studio/setup-data.sh first.
 # --control adds Wan 2.2 Fun 5B Control (motion from a reference video: pose, depth or edges). Its name has
 # "wan" and "5b" too, so only install it with a Studio that keeps Fun/VACE variants out of the fast-mode pick.
+# --animate adds Wan 2.2 Animate 14B (a character image performs a reference clip, facial expression included),
+# the lightx2v I2V distill LoRA that makes it a 6-step model, and CLIP vision H. It uses the Wan 2.1 VAE that
+# fetch-wan-video-hq.sh installs.
 # GGUF weights: the fp16 5B model (10 GB) plus the fp8 encoder (6.7 GB) pushed the AI VM (15 GB RAM) into
 # swap while loading; Q8_0 (5.4 GB) and Q5_K_M (4.1 GB) fit on the V100 together. Studio prefers them.
 # The 14B high-quality path (GGUF experts + Lightning LoRAs) is not fetched.
 set -eu
 control=0
+animate=0
 for arg in "$@"; do
     case $arg in
         --control) control=1 ;;
+        --animate) animate=1 ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
     esac
 done
@@ -68,5 +73,19 @@ if [ "$control" -eq 1 ]; then
     fetch diffusion_models Wan2.2-Fun-5B-Control-Q8_0.gguf \
         https://huggingface.co/QuantStack/Wan2.2-Fun-5B-Control-GGUF/resolve/f994aab7895ba843a404688bdd7f422b33d9fd9b/Wan2.2-Fun-5B-Control-Q8_0.gguf \
         4f1e79318fef3e5405c6a5c0de1cfc5582d56aafcd4e32cd94832e59dd1f7918
+fi
+if [ "$animate" -eq 1 ]; then
+    # QuantStack/Wan2.2-Animate-14B-GGUF @ 33c51bb8 (Apache-2.0, from Wan-AI/Wan2.2-Animate-14B): Q4_K_S, 10.6 GB.
+    # Comfy-Org/Wan-Animate-2 @ e7181fe1 (Apache-2.0): CLIP vision H (1.26 GB) and the lightx2v LoRA (0.74 GB).
+    install -d -m 0755 -o root -g root "$models/clip_vision"
+    fetch diffusion_models Wan2.2-Animate-14B-Q4_K_S.gguf \
+        https://huggingface.co/QuantStack/Wan2.2-Animate-14B-GGUF/resolve/33c51bb84d4e70ffc0d088aeb6068d40d9446fa3/Wan2.2-Animate-14B-Q4_K_S.gguf \
+        b931a55ef1068d1e714370031e29f8768e87a19eac4cc1728d3d3255216ac5c6
+    fetch clip_vision clip_vision_h.safetensors \
+        https://huggingface.co/Comfy-Org/Wan-Animate-2/resolve/e7181fe1896b7f2ce34120d1a3663413548240d7/clip_vision/clip_vision_h.safetensors \
+        64a7ef761bfccbadbaa3da77366aac4185a6c58fa5de5f589b42a65bcc21f161
+    fetch loras lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors \
+        https://huggingface.co/Comfy-Org/Wan-Animate-2/resolve/e7181fe1896b7f2ce34120d1a3663413548240d7/loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors \
+        85c4a61c30e0497aa44b91d93a893b624708461a56fe5485183b28fa07e2dfb3
 fi
 echo "Done. ComfyUI lists new files on its next model scan; restart it (portal or make switch) if they are missing."

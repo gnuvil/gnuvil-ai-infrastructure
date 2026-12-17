@@ -246,6 +246,7 @@ function App() {
   const [videoControlType, setVideoControlType] = useState<VideoControlType>('pose')
   const [videoControlStart, setVideoControlStart] = useState(0)
   const [controlAvailable, setControlAvailable] = useState(false)
+  const [animateAvailable, setAnimateAvailable] = useState(false)
   const [videoLength, setVideoLength] = useState(49)
   const [videoQuality, setVideoQuality] = useState<'fast' | 'high'>('fast')
   const [hqAvailable, setHqAvailable] = useState(false)
@@ -381,6 +382,9 @@ function App() {
 
   // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
   const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable && !videoControl
+  // Wan 2.2 Animate 14B runs at 16 fps like the 14B path, so it shares that path's clip lengths
+  const videoAnimate = videoControl !== null && videoControlType === 'animate'
+  const videoLong = videoHq || videoAnimate
 
   useEffect(() => {
     if (!videoSource) {
@@ -395,11 +399,20 @@ function App() {
   }, [videoEnd])
 
   useEffect(() => {
+    // 16 fps paths offer 2/3/5 s, the 24 fps 5B paths 1/2 s; 49 frames exists in both
+    const allowed = videoLong ? [33, 49, 81] : [25, 49]
+    if (!allowed.includes(videoLength)) setVideoLength(49)
+  }, [videoLong, videoLength])
+
+  useEffect(() => {
     if (!videoSource) return
     getVideoModels()
       .then((m) => {
         setHqAvailable(m.hq_available)
         setControlAvailable(!!m.control_available)
+        setAnimateAvailable(!!m.animate_available)
+        // the better model when it is installed; 5B control otherwise
+        setVideoControlType((t) => (m.animate_available ? t : t === 'animate' ? 'pose' : t))
         setInterpAvailable(!!m.interpolation_available)
         setVideoUpscaleAvailable(!!m.upscale_available)
       })
@@ -2246,12 +2259,17 @@ function App() {
                     className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs text-neutral-200"
                     value={videoControlType}
                     onChange={(e) => setVideoControlType(e.target.value as VideoControlType)}
-                    title="참고 영상에서 무엇을 따라 할지: 포즈(뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
+                    title="참고 영상에서 무엇을 따라 할지: 애니메이트(14B, 몸동작과 표정까지, 약 5분), 포즈(5B, 뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
                   >
+                    {animateAvailable && <option value="animate">애니메이트 (14B, 표정까지)</option>}
+                    {controlAvailable && (
+                      <>
                     <option value="pose">포즈</option>
                     <option value="depth">깊이</option>
                     <option value="canny">윤곽선</option>
                     <option value="none">그대로</option>
+                      </>
+                    )}
                   </select>
                   <label className="text-neutral-500" title="참고 영상의 몇 초부터 쓸지 (그 뒤로 영상 길이만큼만 씁니다)">
                     시작{' '}
@@ -2269,11 +2287,11 @@ function App() {
                   <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoControl(null)}>✕</button>
                 </span>
               ) : (
-                controlAvailable &&
+                (controlAvailable || animateAvailable) &&
                 !videoEnd && (
                   <label
                     className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
-                    title="참고 영상이나 움직이는 GIF(춤, 동작 등)를 올리면 이 이미지의 캐릭터가 그 움직임을 따라 합니다 (빠름 5B 동작 제어, 약 3분). 앞부분 1~2초만 쓰고, 짧은 GIF는 반복해서 채웁니다"
+                    title="참고 영상이나 움직이는 GIF(춤, 동작 등)를 올리면 이 이미지의 캐릭터가 그 움직임을 따라 합니다. 앞부분 몇 초만 쓰고, 짧은 GIF는 반복해서 채웁니다. 이미지와 참고 영상의 구도(전신/상반신)를 맞추면 결과가 좋아요"
                   >
                     🕺 동작 참고 영상
                     <input
@@ -2287,6 +2305,8 @@ function App() {
                         } else if (f) {
                           setVideoControl(f)
                           setVideoControlStart(0)
+                          if (animateAvailable) setVideoControlType('animate')
+                          else if (videoControlType === 'animate') setVideoControlType('pose')
                         }
                         e.target.value = ''
                       }}
@@ -2319,22 +2339,24 @@ function App() {
                   </label>
                 )
               )}
+              {!videoControl && (
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
-                value={videoControl ? 'fast' : videoEnd ? 'high' : videoQuality}
-                disabled={videoEnd !== null || videoControl !== null}
+                value={videoEnd ? 'high' : videoQuality}
+                disabled={videoEnd !== null}
                 onChange={(e) => setVideoQuality(e.target.value as 'fast' | 'high')}
                 title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 5분이 걸리고 서버 메모리를 많이 씁니다"
               >
                 <option value="fast">빠름 (5B, 약 2~3분)</option>
                 <option value="high" disabled={!hqAvailable}>고화질 (14B, 약 5분)</option>
               </select>
+              )}
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoLength}
                 onChange={(e) => setVideoLength(Number(e.target.value))}
               >
-                {videoHq ? (
+                {videoLong ? (
                   <>
                     <option value={33}>2초</option>
                     <option value={49}>3초</option>
@@ -2375,7 +2397,7 @@ function App() {
                 })}
               </select>
               )}
-              {!videoHq && (
+              {!videoLong && (
                 <label className="text-xs text-neutral-500">
                   스텝{' '}
                   <input
