@@ -165,11 +165,12 @@ class Scheduler:
             if start and start <= now:
                 row = reservation
             else:
-                waiting = db.execute("SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL ORDER BY id")
-                # A skipped request cannot meet its minimum anywhere later in
-                # this shrinking gap, so filling the gap preserves its next slot.
-                row = next((item for item in waiting if allocation_minutes(
-                    item, now + startup, start, shutdown, self.store.policy) is not None), None)
+                # Release the SELECT read lock before preflight opens another connection.
+                with closing(db.execute("SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL ORDER BY id")) as waiting:
+                    # A skipped request cannot meet its minimum anywhere later in
+                    # this shrinking gap, so filling the gap preserves its next slot.
+                    row = next((item for item in waiting if allocation_minutes(
+                        item, now + startup, start, shutdown, self.store.policy) is not None), None)
             if not row:
                 return
             lease = self._current(db, row["id"])
