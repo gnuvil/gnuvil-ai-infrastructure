@@ -486,6 +486,8 @@ export async function qwenGenerate(params: QwenGenerateParams): Promise<Generate
 export async function qwenEdit(
   params: QwenEditParams,
   source: { file: File } | { sourceGenerationId: number },
+  // Picture 2 and 3 (e.g. an outfit for the character in Picture 1), at most two
+  refs: File[] = [],
 ): Promise<GenerateResponse> {
   const form = new FormData()
   form.set('prompt', params.prompt)
@@ -494,6 +496,7 @@ export async function qwenEdit(
   form.set('cfg', String(params.cfg))
   form.set('loras', JSON.stringify(params.loras))
   if (params.fast !== undefined) form.set('fast', params.fast ? 'true' : 'false')
+  for (const ref of refs.slice(0, 2)) form.append('refs', ref)
   if ('file' in source) {
     form.set('file', source.file)
   } else {

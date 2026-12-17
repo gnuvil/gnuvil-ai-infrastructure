@@ -210,6 +210,8 @@ function App() {
   // Lightning LoRA the server applies to edits when "빠른 편집" is on (null: not installed)
   const [qwenFast, setQwenFast] = useState<{ lora: string; steps: number } | null>(null)
   const [qwenFastEdit, setQwenFastEdit] = useState(true)
+  // Picture 2 and 3 of a Qwen edit (Picture 1 is the attached image being edited)
+  const [qwenRefs, setQwenRefs] = useState<{ file: File; previewUrl: string }[]>([])
 
   const [controlnetOpen, setControlnetOpen] = useState(false)
   const [controlnetEnabled, setControlnetEnabled] = useState(false)
@@ -779,6 +781,7 @@ function App() {
         const res = await qwenEdit(
           { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras, fast: qwenFastEdit },
           attachment ? { file: attachment.file } : { sourceGenerationId: genSource!.generationId },
+          qwenRefs.map((r) => r.file),
         )
         generationId = res.generation_id
       } else if (qwenEnabled) {
@@ -2320,6 +2323,42 @@ function App() {
               <button className="text-xs text-neutral-500 hover:text-neutral-300" onClick={clearSource}>
                 ✕
               </button>
+            </div>
+          )}
+          {sourceImage && qwenEnabled && qwenAvailable.edit && !maskBlob && (
+            <div className="flex flex-wrap items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
+              <span className="text-xs text-neutral-400" title="Qwen 편집에 그림을 2장 더 줄 수 있습니다. 위 그림이 Picture 1이고, 추가한 순서대로 Picture 2, 3이 됩니다.">
+                Qwen 참고 그림
+              </span>
+              {qwenRefs.map((r, i) => (
+                <span key={r.previewUrl} className="flex items-center gap-1 text-xs text-neutral-400">
+                  {i + 2}번 <img src={r.previewUrl} alt={`Picture ${i + 2}`} className="w-10 h-10 object-cover rounded" />
+                  <button
+                    className="text-neutral-500 hover:text-neutral-300"
+                    onClick={() => setQwenRefs((prev) => prev.filter((p) => p !== r))}
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+              {qwenRefs.length < 2 && (
+                <label className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer">
+                  + {qwenRefs.length + 2}번 그림
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) setQwenRefs((prev) => [...prev, { file: f, previewUrl: URL.createObjectURL(f) }].slice(0, 2))
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+              )}
+              <span className="text-[11px] text-neutral-500">
+                예: Put the outfit from Picture 2 on the character in Picture 1
+              </span>
             </div>
           )}
       {maskEditorOpen && sourceImage && (

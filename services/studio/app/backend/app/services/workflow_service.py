@@ -566,10 +566,16 @@ def build_qwen_txt2img_workflow(
 
 
 def build_qwen_edit_workflow(
-    params: QwenEditParams, unet: str, text_encoder: str, vae: str, image_name: str, width: int, height: int
+    params: QwenEditParams, unet: str, text_encoder: str, vae: str, image_name: str, width: int, height: int,
+    ref_names: "list[str] | tuple[str, ...]" = (),
 ) -> tuple[dict, int]:
     """Qwen-Image-Edit: the reference image feeds TextEncodeQwenImageEditPlus (which derives its own
-    reference latents), while the KSampler canvas is a plain empty latent at `width`/`height`."""
+    reference latents), while the KSampler canvas is a plain empty latent at `width`/`height`.
+
+    `ref_names` (up to 2 uploaded images) become Picture 2 and Picture 3 of both encode nodes, e.g. an
+    outfit for the character in Picture 1."""
+    if len(ref_names) > 2:
+        raise ValueError("Qwen-Image-Edit takes at most 3 pictures")
     workflow = copy.deepcopy(load_workflow("qwen_edit"))
     seed = params.seed if params.seed is not None else random.randint(0, 2**32 - 1)
 
@@ -584,6 +590,11 @@ def build_qwen_edit_workflow(
     workflow["3"]["inputs"]["steps"] = params.steps
     workflow["3"]["inputs"]["cfg"] = params.cfg
     workflow["12"]["inputs"]["model"] = apply_qwen_loras(workflow, params.loras, ["4", 0])
+    for slot, name in enumerate(ref_names, start=2):
+        node_id = str(max(int(k) for k in workflow) + 1)
+        workflow[node_id] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        for encode in ("6", "7"):
+            workflow[encode]["inputs"][f"image{slot}"] = [node_id, 0]
 
     return workflow, seed
 
