@@ -60,6 +60,12 @@ CONTROL_MAX_BYTES = 200 * 1024 * 1024
 # "고해상도" for the 14B motion models: 704x704 (or the same area in the image's shape). On the V100 a 3 s
 # SCAIL-2 clip took ~510 s instead of ~300 s and came out clearly sharper (finer lines, cleaner hands).
 MOTION_HD_PIXELS = 704 * 704
+
+
+def motion_ref_path(generation_id: int) -> Path:
+    """The trimmed reference clip a motion-reference video followed, kept for "🆚 원본과 나란히"."""
+    return OUTPUTS_DIR / f"motionref_{generation_id}.mp4"
+
 ANIMATE = "animate"  # control_type for Wan 2.2 Animate 14B (pose + face expression) instead of Fun 5B Control
 SCAIL = "scail"  # control_type for SCAIL-2 (raw driving video, no skeleton; SAM 3 masks say who the performer is)
 SCAIL_STAGE_NAMES = {
@@ -618,6 +624,7 @@ async def create_video_job(
         end_image_name = (await comfyui_client.upload_image(f"end_{end_filename}", end_content))["name"]
 
     control_name = None
+    control_bytes: Optional[bytes] = None
     with tempfile.TemporaryDirectory() as tmp:
         control_src = None
         if control_file is not None:
@@ -659,7 +666,8 @@ async def create_video_job(
                 )
             frames = normalize_length(got, frames)  # a shorter clip makes a shorter video
             stem = Path(control_file.filename or "reference").stem[:40] or "reference"
-            control_name = (await comfyui_client.upload_image(f"control_{stem}.mp4", trimmed.read_bytes()))["name"]
+            control_bytes = trimmed.read_bytes()
+            control_name = (await comfyui_client.upload_image(f"control_{stem}.mp4", control_bytes))["name"]
 
     if control_name is not None and animate:
         steps, cfg = ANIMATE_STEPS, 1.0  # fixed by the distill LoRA
@@ -845,6 +853,12 @@ async def create_video_job(
         media_type="video",
         frames=total_frames,
     )
+    if control_bytes:
+        try:
+            OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+            motion_ref_path(generation_id).write_bytes(control_bytes)
+        except OSError:
+            pass  # only the side-by-side download needs it
 
     await queue_service.enqueue(
         generation_id,
@@ -956,6 +970,33 @@ async def video_gif(generation_id: int, mode: str = "loop", width: int = 400, fp
         raise HTTPException(status_code=500, detail="GIF를 만들지 못했습니다.")
     name = f"studio_{generation_id}{'_pingpong' if mode == 'pingpong' else ''}.gif"
     return Response(content=data, media_type="image/gif", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/video_compare")
+async def video_compare(generation_id: int, format: str = "gif", height: int = 360):
+    """A motion-reference video next to the clip it followed (GIF or mp4 download; nothing stored)."""
+    if format not in ("gif", "mp4"):
+        raise HTTPException(status_code=400, detail="format은 gif 또는 mp4여야 합니다.")
+    if not 160 <= height <= 720:
+        raise HTTPException(status_code=400, detail="높이는 160~720px 사이여야 합니다.")
+    row = db.get_generation(generation_id)
+    if row is None or not row["image_path"] or row["media_type"] != "video":
+        raise HTTPException(status_code=404, detail="영상 기록을 찾을 수 없습니다.")
+    ref = motion_ref_path(generation_id)
+    if not ref.is_file():
+        raise HTTPException(status_code=404, detail="이 영상에는 참고 영상이 저장돼 있지 않습니다 (동작 참고 영상으로 만든 영상만 됩니다).")
+    src = output_files.find_result(row["image_path"])
+    if src is None:
+        raise HTTPException(status_code=404, detail="영상 파일을 찾을 수 없습니다.")
+    try:
+        data = await video_extend.make_side_by_side(ref, src, height=height, fmt=format)
+    except video_extend.FfmpegMissingError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError:
+        raise HTTPException(status_code=500, detail="나란히 보기 파일을 만들지 못했습니다.")
+    media = "image/gif" if format == "gif" else "video/mp4"
+    return Response(content=data, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="studio_{generation_id}_vs_ref.{format}"'})
 
 
 class InterpolateRequest(BaseModel):

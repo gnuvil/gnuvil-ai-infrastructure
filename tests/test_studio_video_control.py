@@ -271,6 +271,36 @@ class GifExportTests(unittest.TestCase):
         self.assertEqual(Image.open(io.BytesIO(loop)).size[0], 200)
         self.assertEqual(frames(ping), 2 * frames(loop) - 1)
 
+    @unittest.skipUnless(video_extend and video_extend.FFMPEG, "needs ffmpeg")
+    def test_reference_and_result_side_by_side(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ref, res = Path(tmp) / "ref.mp4", Path(tmp) / "res.mp4"
+            for path, size in ((ref, "320x240"), (res, "288x288")):
+                subprocess.run([video_extend.FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=16:duration=1",
+                                "-pix_fmt", "yuv420p", str(path)], check=True)
+            gif = asyncio.run(video_extend.make_side_by_side(ref, res, height=200, fmt="gif"))
+            mp4 = asyncio.run(video_extend.make_side_by_side(ref, res, height=201, fmt="mp4"))
+        im = Image.open(io.BytesIO(gif))
+        self.assertEqual(im.size[1], 200)
+        self.assertEqual(im.size[0], 266 + 200)  # 4:3 next to 1:1 at the same height
+        self.assertTrue(mp4[4:8] == b"ftyp")
+
+    def test_compare_endpoint_needs_the_saved_reference(self):
+        row = {"image_path": "/outputs/clip.mp4", "media_type": "video", "frames": 49}
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(video, "OUTPUTS_DIR", Path(tmp)), \
+             mock.patch.object(video.db, "get_generation", return_value=row), \
+             mock.patch.object(video.output_files, "find_result", return_value=Path("clip.mp4")), \
+             mock.patch.object(video_extend, "make_side_by_side", mock.AsyncMock(return_value=b"GIF89a")):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(video.video_compare(9))
+            self.assertEqual(caught.exception.status_code, 404)
+            video.motion_ref_path(9).write_bytes(b"ref")
+            response = asyncio.run(video.video_compare(9))
+            self.assertIn('filename="studio_9_vs_ref.gif"', response.headers["content-disposition"])
+
     def test_endpoint_checks_and_returns_a_download(self):
         row = {"image_path": "/outputs/clip.mp4", "media_type": "video", "frames": 49}
         with mock.patch.object(video.db, "get_generation", return_value=row), \
@@ -462,6 +492,15 @@ class ControlJobTests(unittest.TestCase):
         self.run_job(control_file=FakeUpload("idle.gif"))
         self.assertTrue(self.prepared["gif"])
         self.assertEqual(self.enqueued[0][0]["15"]["inputs"]["file"], "control_idle.mp4")
+
+    def test_the_trimmed_reference_is_kept_for_side_by_side(self):
+        with mock.patch.object(video, "OUTPUTS_DIR", Path(self.tmp.name)):
+            self.run_job(control_type="scail", file=FakeUpload("girl.png", png()))
+            self.assertEqual(video.motion_ref_path(88).read_bytes(), b"trimmed")
+        from app.services import output_files
+
+        names, _ = output_files._candidates({"id": 88, "image_path": "/outputs/x.mp4"}, [])
+        self.assertIn("motionref_88.mp4", names)
 
     def test_a_short_reference_makes_a_shorter_clip(self):
         self.frames_in_clip = 40

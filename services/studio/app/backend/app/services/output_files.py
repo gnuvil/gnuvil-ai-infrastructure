@@ -79,6 +79,9 @@ def _candidates(row, recorded) -> tuple[set[str], set[str]]:
     final = Path(row["image_path"] or "").name
     if final:
         app.add(final)
+    gid = row["id"] if "id" in row.keys() else None
+    if gid is not None:  # the trimmed reference clip of a motion-reference video (see api/video.py)
+        app.add(f"motionref_{gid}.mp4")
     for r in recorded:
         if r["app_name"]:
             app.add(Path(r["app_name"]).name)
