@@ -247,6 +247,16 @@ class ScailTests(unittest.TestCase):
         self.assertTrue(wf["32"]["inputs"]["replacement_mode"])
         self.assertFalse(self.build()["32"]["inputs"]["replacement_mode"])
 
+    def test_reference_mask_options(self):
+        grow = video.apply_scail_ref_mask(self.build(), "grow")
+        self.assertEqual(grow["32"]["inputs"]["ref_track_data"], ["34", 0])
+        self.assertEqual(grow["33"]["inputs"]["track_data"], ["31", 0])
+        self.assertEqual(grow["34"]["inputs"]["expand"], 24)
+        full = video.apply_scail_ref_mask(self.build(), "full")
+        self.assertEqual(full["32"]["inputs"]["ref_track_data"], ["35", 0])
+        self.assertNotIn("31", full)
+        self.assertEqual(video.apply_scail_ref_mask(self.build(), "sam")["32"]["inputs"]["ref_track_data"], ["31", 0])
+
     def test_without_the_dpo_lora(self):
         wf = self.build(dpo=None)
         self.assertNotIn("27", wf)
