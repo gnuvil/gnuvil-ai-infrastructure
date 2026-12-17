@@ -120,7 +120,8 @@ class LeaseTests(unittest.TestCase):
                 self.assertEqual(request("/v1/models"), 200)
                 with self.assertRaises(HTTPError) as denied:
                     request("/api/models")
-                self.assertEqual(denied.exception.code, 404)
+                with denied.exception as response:
+                    self.assertEqual(response.code, 404)
                 self.change("UPDATE leases SET status='draining'")
                 listening(False)
                 self.assertTrue(worker.is_alive())
