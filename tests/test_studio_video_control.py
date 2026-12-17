@@ -471,6 +471,22 @@ class ControlJobTests(unittest.TestCase):
         self.run_job(control_type="pose", file=FakeUpload("girl.png", png()), hd=True)
         self.assertEqual(self.enqueued[0][0]["14"]["inputs"]["width"], 576)
 
+    def test_character_tags_keep_only_appearance(self):
+        tags = video.character_tags("masterpiece, best quality, newest, absurdres, highres, safe, 1girl, solo, "
+                                    "very long hair, (light blue hair:1.2), blue eyes, smile, white blouse, "
+                                    "blue ribbon, standing, cowboy shot, white background")
+        self.assertEqual(tags, "very long hair, light blue hair, blue eyes, smile, white blouse, blue ribbon")
+
+    def test_auto_character_appends_the_source_image_tags(self):
+        row = {"image_path": "/outputs/girl.png", "media_type": "image", "prompt": "masterpiece, 1girl, silver hair, kimono"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(video, "OUTPUTS_DIR", Path(tmp)), \
+             mock.patch.object(video.db, "get_generation", return_value=row), \
+             mock.patch.object(video, "is_gpu_admin", return_value=True):
+            (Path(tmp) / "girl.png").write_bytes(png())
+            self.run_job(control_type="scail", source_generation_id=5, tuning='{"auto_character": true}')
+        positive = self.enqueued[0][0]["6"]["inputs"]["text"]
+        self.assertTrue(positive.endswith("Character appearance: silver hair, kimono."))
+
     def test_tuning_is_operator_only_and_checked(self):
         with mock.patch.object(video, "is_gpu_admin", return_value=False):
             with self.assertRaises(HTTPException) as caught:

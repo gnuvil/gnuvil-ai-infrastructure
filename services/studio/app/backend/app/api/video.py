@@ -290,7 +290,30 @@ TUNING_LIMITS = {
     "max_pixels": (int, 65536, 720896),
     "sampler": ("euler", "euler_ancestral", "uni_pc", "dpmpp_2m", "lcm", "res_multistep"),
     "scheduler": ("simple", "beta", "normal", "sgm_uniform", "karras"),
+    "auto_character": (bool,),
 }
+
+# Tags that say nothing about how the character looks (quality, rating, count, framing words).
+_NON_APPEARANCE_TAGS = {
+    "masterpiece", "best quality", "newest", "absurdres", "highres", "safe", "1girl", "1boy", "solo", "adult",
+    "very aesthetic", "aesthetic", "high quality", "amazing quality", "cowboy shot", "upper body", "full body",
+    "standing", "looking at viewer", "simple background", "white background",
+}
+
+
+def character_tags(source_prompt: str, limit: int = 16) -> str:
+    """The appearance part of an image prompt (hair, eyes, outfit, ...) for a video prompt."""
+    seen, out = set(), []
+    for raw in source_prompt.replace("\n", ",").split(","):
+        tag = raw.strip().strip("()").split(":")[0].strip()
+        low = tag.lower()
+        if not tag or low in _NON_APPEARANCE_TAGS or low in seen or len(tag) > 40:
+            continue
+        seen.add(low)
+        out.append(tag)
+        if len(out) >= limit:
+            break
+    return ", ".join(out)
 
 
 def parse_tuning(text: Optional[str]) -> dict:
@@ -307,6 +330,11 @@ def parse_tuning(text: Optional[str]) -> dict:
         rule = TUNING_LIMITS.get(key)
         if rule is None:
             raise HTTPException(status_code=400, detail=f"알 수 없는 tuning 항목: {key} (가능: {', '.join(TUNING_LIMITS)})")
+        if rule == (bool,):
+            if not isinstance(value, bool):
+                raise HTTPException(status_code=400, detail=f"tuning {key}는 true 또는 false여야 합니다.")
+            out[key] = value
+            continue
         if isinstance(rule[0], str):
             if value not in rule:
                 raise HTTPException(status_code=400, detail=f"tuning {key}는 {', '.join(rule)} 중 하나여야 합니다.")
@@ -609,6 +637,10 @@ async def create_video_job(
         filename = source_path.name
         if parent_image_id is None:
             parent_image_id = source_generation_id
+        if tune.get("auto_character") and source["prompt"]:
+            appearance = character_tags(source["prompt"])
+            if appearance:
+                prompt = f"{prompt.rstrip(' .')}. Character appearance: {appearance}."
 
     source_size = None
     image_name = None
