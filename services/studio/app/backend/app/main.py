@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+from starlette.types import Scope
 
 from app.core.config import CORS_ORIGINS, FRONTEND_DIST, OUTPUTS_DIR, UPLOADS_DIR
 from app.services.db import init_db
@@ -62,7 +64,23 @@ async def health():
     return {"status": "ok"}
 
 
+class FrontendFiles(StaticFiles):
+    """The built frontend, with every file outside assets/ sent as Cache-Control: no-cache.
+
+    Without a cache header browsers kept an old index.html for hours after a new Studio image,
+    so members saw the previous UI until they refreshed. no-cache makes them recheck it on each
+    visit (a 304 when unchanged). Files under assets/ carry a content hash in their names, and a
+    new build links new names, so their default caching is left alone.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if not path.replace("\\", "/").startswith("assets/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 # The built frontend is served from the same origin as the API, so the browser needs no CORS.
 # Mounted last so /api, /outputs and /uploads keep precedence.
 if (FRONTEND_DIST / "index.html").is_file():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")
+    app.mount("/", FrontendFiles(directory=str(FRONTEND_DIST), html=True), name="frontend")
