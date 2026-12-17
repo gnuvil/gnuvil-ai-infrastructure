@@ -447,6 +447,8 @@ export interface QwenModelsInfo {
   // Lightning LoRA that /api/qwen_edit applies when `fast` is on, and its step count
   edit_fast_lora?: string | null
   edit_fast_steps?: number | null
+  // operator-only Edit merge with Lightning and NSFW LoRAs baked in; null for everyone else
+  edit_merge?: string | null
 }
 
 export interface QwenGenerateParams {
@@ -468,6 +470,8 @@ export interface QwenEditParams {
   loras: LoRAConfig[]
   // on (the server default): Lightning LoRA, its step count and cfg 1 replace steps/cfg
   fast?: boolean
+  // operators only: edit with the merge (4 steps, cfg 1) instead of the official Edit model
+  merge?: boolean
 }
 
 export async function getQwenModels(): Promise<QwenModelsInfo> {
@@ -496,6 +500,7 @@ export async function qwenEdit(
   form.set('cfg', String(params.cfg))
   form.set('loras', JSON.stringify(params.loras))
   if (params.fast !== undefined) form.set('fast', params.fast ? 'true' : 'false')
+  if (params.merge) form.set('merge', 'true')
   for (const ref of refs.slice(0, 2)) form.append('refs', ref)
   if ('file' in source) {
     form.set('file', source.file)

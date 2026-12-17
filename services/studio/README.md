@@ -18,6 +18,8 @@
 
 Qwen-Image 카드에서 **Qwen-Image 사용**을 켜고 이미지를 첨부하면 Qwen-Image-Edit 2511로 말로 고친다(`sudo sh services/studio/fetch-qwen-image.sh`). Lightning LoRA가 있으면 **빠른 편집**이 기본으로 켜져 왼쪽 스텝·CFG 대신 4스텝·CFG 1로 돌고(V100 실측 약 2분, 처음 불러올 때 약 4분), 끄면 설정한 값으로 돈다(20스텝·CFG 4면 10분 넘게 걸림). API `POST /api/qwen_edit`도 `fast`(기본 true)로 같은 규칙을 따른다. Edit는 unet과 인코더만 약 22GB라 RAM이 넉넉한 VM에서만 쓴다. 편집할 그림을 첨부하면 입력창 위에 **Qwen 참고 그림** 칸이 생겨 그림을 2장 더 넣을 수 있다(첨부한 그림이 Picture 1, 추가한 순서대로 Picture 2·3). 프롬프트에서는 번호로 부르고, 2번 그림에 사람이 있으면 그 사람까지 그려 넣는 경우가 있으니 사람은 한 명뿐이라고 적는다. 2026-12-17 V100에서 `Put the red knit sweater from Picture 2 on the girl in Picture 1`은 소녀를 한 명 더 그렸고, `Replace the black shirt of the girl in Picture 1 with the red cable-knit sweater from Picture 2. There is only one person: the girl from Picture 1. Do not add the person from Picture 2.`는 옷만 바꿨다(그림 2장, 4스텝에 약 4분 30초~5분). API는 `refs`(파일, 여러 개) 또는 `ref_generation_ids`(쉼표 구분 생성 번호)를 받는다. 무검열(abliterated) 인코더가 있으면 `STUDIO_GPU_ADMINS` 계정만 그것을 쓴다.
 
+운영자(`STUDIO_GPU_ADMINS`)에게는 **NSFW 병합 모델로 편집** 체크박스가 더 보인다(`sudo sh services/studio/fetch-qwen-image.sh --operator-merge`, 12.2GB). Phr00t의 Qwen-Rapid-AIO NSFW v19를 Novice25가 GGUF로 바꾼 파일로, Lightning과 NSFW LoRA가 이미 섞여 있어 4스텝·CFG 1·euler_ancestral/beta·모델 기본 shift(1.15)로 돌고 빠른 편집 LoRA는 붙이지 않는다. 제작자는 편집 일관성은 v19, 프롬프트 준수는 v23을 권하고, v21부터는 실사 쪽으로 기운다고 적었다. 파일 이름에 `rapid-aio`나 `nsfw`가 들어간 모델은 일반 텍스트→이미지·편집 모델로 고르지 않으며, 회원이 API로 `merge=true`를 보내면 403이다. 실존 인물 사진을 성적으로 바꾸는 것은 범죄(성폭력처벌법 14조의2)이므로 회원에게 열지 않는다.
+
 ## VRAM 비우기 (운영자 전용)
 
 헤더의 **VRAM 비우기**는 ComfyUI에 올라간 모델을 모두 내려 VRAM과 서버 메모리를 비운다(`POST /api/gpu/unload`, ComfyUI `/free`). Studio는 `LOCAL_AI_IDLE_FREE_SECONDS=0`으로 모델을 계속 올려 두므로, 큰 작업 전이나 VM 메모리 보호가 걱정될 때 쓴다.

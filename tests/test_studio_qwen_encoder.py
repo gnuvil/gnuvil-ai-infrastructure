@@ -43,7 +43,7 @@ class PickModelsByActorTests(unittest.TestCase):
         token = lifecycle.CURRENT_ACTOR.set(actor)
         try:
             with mock.patch.object(qwen, "comfyui_client", client), mock.patch("app.api.admin.GPU_ADMINS", frozenset({"121214"})):
-                return asyncio.run(qwen._pick_models(edit=True))
+                return asyncio.run(qwen._pick_models("edit"))
         finally:
             lifecycle.CURRENT_ACTOR.reset(token)
 
