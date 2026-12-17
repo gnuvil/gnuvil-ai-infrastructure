@@ -247,6 +247,7 @@ function App() {
   const [videoControlStart, setVideoControlStart] = useState(0)
   const [controlAvailable, setControlAvailable] = useState(false)
   const [animateAvailable, setAnimateAvailable] = useState(false)
+  const [scailAvailable, setScailAvailable] = useState(false)
   const [videoLength, setVideoLength] = useState(49)
   const [videoQuality, setVideoQuality] = useState<'fast' | 'high'>('fast')
   const [hqAvailable, setHqAvailable] = useState(false)
@@ -383,7 +384,7 @@ function App() {
   // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
   const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable && !videoControl
   // Wan 2.2 Animate 14B runs at 16 fps like the 14B path, so it shares that path's clip lengths
-  const videoAnimate = videoControl !== null && videoControlType === 'animate'
+  const videoAnimate = videoControl !== null && (videoControlType === 'animate' || videoControlType === 'scail')
   const videoLong = videoHq || videoAnimate
 
   useEffect(() => {
@@ -411,8 +412,13 @@ function App() {
         setHqAvailable(m.hq_available)
         setControlAvailable(!!m.control_available)
         setAnimateAvailable(!!m.animate_available)
-        // the better model when it is installed; 5B control otherwise
-        setVideoControlType((t) => (m.animate_available ? t : t === 'animate' ? 'pose' : t))
+        setScailAvailable(!!m.scail_available)
+        // never leave a model selected that is not installed
+        setVideoControlType((t) =>
+          (t === 'animate' && !m.animate_available) || (t === 'scail' && !m.scail_available)
+            ? m.animate_available ? 'animate' : m.scail_available ? 'scail' : 'pose'
+            : t,
+        )
         setInterpAvailable(!!m.interpolation_available)
         setVideoUpscaleAvailable(!!m.upscale_available)
       })
@@ -2259,9 +2265,10 @@ function App() {
                     className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs text-neutral-200"
                     value={videoControlType}
                     onChange={(e) => setVideoControlType(e.target.value as VideoControlType)}
-                    title="참고 영상에서 무엇을 따라 할지: 애니메이트(14B, 몸동작과 표정까지, 약 5분), 포즈(5B, 뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
+                    title="참고 영상에서 무엇을 따라 할지: 애니메이트(14B, 몸동작과 표정까지, 약 5분), SCAIL-2(14B, 뼈대 없이 영상을 그대로 따라 해서 포즈를 못 찾는 그림체에도 됨), 포즈(5B, 뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
                   >
                     {animateAvailable && <option value="animate">애니메이트 (14B, 표정까지)</option>}
+                    {scailAvailable && <option value="scail">SCAIL-2 (14B, 뼈대 없이)</option>}
                     {controlAvailable && (
                       <>
                     <option value="pose">포즈</option>
@@ -2287,7 +2294,7 @@ function App() {
                   <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoControl(null)}>✕</button>
                 </span>
               ) : (
-                (controlAvailable || animateAvailable) &&
+                (controlAvailable || animateAvailable || scailAvailable) &&
                 !videoEnd && (
                   <label
                     className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
@@ -2306,7 +2313,8 @@ function App() {
                           setVideoControl(f)
                           setVideoControlStart(0)
                           if (animateAvailable) setVideoControlType('animate')
-                          else if (videoControlType === 'animate') setVideoControlType('pose')
+                          else if (scailAvailable) setVideoControlType('scail')
+                          else if (videoControlType === 'animate' || videoControlType === 'scail') setVideoControlType('pose')
                         }
                         e.target.value = ''
                       }}

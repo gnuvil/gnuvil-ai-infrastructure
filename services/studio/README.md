@@ -70,6 +70,8 @@ Qwen-Image 카드에서 **Qwen-Image 사용**을 켜고 이미지를 첨부하�
 
 **동작 애니메이트(Wan 2.2 Animate 14B)**: `fetch-wan-video.sh --animate`가 `Wan2.2-Animate-14B-Q4_K_S.gguf`(10.6GB)·lightx2v I2V distill LoRA(0.74GB)·`clip_vision_h`(1.26GB)를 받는다(Wan 2.1 VAE는 고화질 모드 것을 쓴다). 참고 영상 종류에서 **애니메이트**를 고르면 선택한 이미지의 캐릭터가 참고 영상의 몸동작과 표정을 따라 한다. 프레임마다 DWPose 뼈대(몸·손)를 `pose_video`로, DWPose 얼굴 랜드마크로 잡은 정사각형 얼굴 영역(`SDPoseFaceBBoxes`→`CropByBBoxes`, 512px)을 `face_video`로 `WanAnimateToVideo`에 넣는다. 16fps, 최대 81프레임, 6스텝·CFG 1 고정이고 시작 이미지가 꼭 필요하다. Wan Animate 2(`animate-2` 이름)는 노드가 달라 고르지 않는다.
 
+**동작 SCAIL-2**: `fetch-wan-video.sh --scail`이 `SCAIL-2-Q4_K_M.gguf`(10.9GB)·DPO LoRA(1.23GB)·`sam3.1_multiplex_fp16`(1.75GB, `checkpoints`)을 받는다. 참고 영상 종류에서 **SCAIL-2**를 고르면 뼈대 추출 없이 참고 영상 프레임을 그대로 `WanSCAILToVideo`의 `pose_video`로 넣는다. 대신 누가 움직이는 대상인지 알려 주려고 SAM 3이 참고 영상과 캐릭터 이미지에서 `human`을 찾아 `SCAIL2ColoredMask`로 색 마스크를 만든다(애니메이션 모드: 영상 마스크는 검은 배경, 이미지 마스크는 흰 배경). lightx2v LoRA 0.8, 6스텝·CFG 1·shift 5, 16fps, 최대 81프레임. SAM 3 체크포인트는 이미지 모델 목록(`/api/models`)에서 뺀다.
+
 ## 데이터 경로
 
 | 호스트 | 컨테이너 | 용도 |

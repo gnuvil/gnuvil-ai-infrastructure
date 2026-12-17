@@ -675,6 +675,97 @@ def build_video_animate_workflow(
     return workflow, seed
 
 
+SCAIL_STEPS = 6  # ComfyUI's SCAIL-2 template with the lightx2v LoRA at 0.8: 6 steps, cfg 1, euler/simple, shift 5
+SCAIL_SAM_PROMPT = "human"  # what SAM 3 looks for in the clip and in the character image
+
+
+def build_video_scail_workflow(
+    *,
+    prompt: str,
+    negative_prompt: str,
+    unet: str,
+    lora: str,
+    dpo_lora: str | None,
+    clip_vision: str,
+    sam_checkpoint: str,
+    text_encoder: str,
+    vae: str,
+    width: int,
+    height: int,
+    length: int,
+    seed: int | None,
+    fps: float,
+    control_video_name: str,
+    image_name: str,
+) -> tuple[dict, int]:
+    """SCAIL-2 (Wan 2.1 14B) in animation mode: the character in `image_name` performs the driving clip.
+    The model reads the clip's frames directly, so there is no skeleton step that can fail on drawn or
+    oddly proportioned characters. What it needs instead is to know which pixels are the performer: SAM 3
+    tracks "human" through the clip and finds it in the character image, and SCAIL2ColoredMask paints both
+    (black background for the clip, white for the image, as animation mode expects)."""
+    seed = seed if seed is not None else random.randint(0, 2**32 - 1)
+    gguf = unet.lower().endswith(".gguf")
+    workflow = {
+        "4": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": unet}} if gguf
+        else {"class_type": "UNETLoader", "inputs": {"unet_name": unet, "weight_dtype": "default"}},
+        "5": {"class_type": "CLIPLoader", "inputs": {"clip_name": text_encoder, "type": "wan", "device": "default"}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["5", 0]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative_prompt, "clip": ["5", 0]}},
+        "13": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
+        "12": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "17": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["4", 0], "lora_name": lora, "strength_model": 0.8}},
+        "10": {"class_type": "ModelSamplingSD3", "inputs": {"shift": 5.0, "model": ["17", 0]}},
+        "18": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": clip_vision}},
+        "19": {"class_type": "CLIPVisionEncode", "inputs": {"clip_vision": ["18", 0], "image": ["12", 0], "crop": "none"}},
+        "15": {"class_type": "LoadVideo", "inputs": {"file": control_video_name}},
+        "16": {"class_type": "GetVideoComponents", "inputs": {"video": ["15", 0]}},
+        "28": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": sam_checkpoint}},
+        "29": {"class_type": "CLIPTextEncode", "inputs": {"text": SCAIL_SAM_PROMPT, "clip": ["28", 1]}},
+        "30": {
+            "class_type": "SAM3_VideoTrack",
+            "inputs": {"images": ["16", 0], "model": ["28", 0], "conditioning": ["29", 0],
+                       "detection_threshold": 0.5, "max_objects": 4, "detect_interval": 1},
+        },
+        "31": {
+            "class_type": "SAM3_VideoTrack",
+            "inputs": {"images": ["12", 0], "model": ["28", 0], "conditioning": ["29", 0],
+                       "detection_threshold": 0.5, "max_objects": 4, "detect_interval": 1},
+        },
+        "32": {
+            "class_type": "SCAIL2ColoredMask",
+            "inputs": {"driving_track_data": ["30", 0], "ref_track_data": ["31", 0], "object_indices": "",
+                       "sort_by": "left_to_right", "replacement_mode": False},
+        },
+        "14": {
+            "class_type": "WanSCAILToVideo",
+            "inputs": {
+                "positive": ["6", 0], "negative": ["7", 0], "vae": ["13", 0],
+                "width": width, "height": height, "length": length, "batch_size": 1,
+                "pose_video": ["16", 0], "pose_video_mask": ["32", 0], "replacement_mode": False,
+                "pose_strength": 1.0, "pose_start": 0.0, "pose_end": 1.0,
+                "reference_image": ["12", 0], "reference_image_mask": ["32", 1], "clip_vision_output": ["19", 0],
+                "video_frame_offset": 0, "previous_frame_count": 5,
+            },
+        },
+        "3": {
+            "class_type": "KSampler",
+            "inputs": {"seed": seed, "steps": SCAIL_STEPS, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+                       "denoise": 1.0, "model": ["10", 0], "positive": ["14", 0], "negative": ["14", 1],
+                       "latent_image": ["14", 2]},
+        },
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["13", 0]}},
+        "11": {"class_type": "CreateVideo", "inputs": {"images": ["8", 0], "fps": fps}},
+        "9": {"class_type": "SaveVideo", "inputs": {"video": ["11", 0], "filename_prefix": "video/local_image_ai",
+                                                    "format": "auto", "codec": "auto"}},
+    }
+    if text_encoder.lower().endswith(".gguf"):
+        workflow["5"] = {"class_type": "CLIPLoaderGGUF", "inputs": {"clip_name": text_encoder, "type": "wan"}}
+    if dpo_lora:  # the model's own quality LoRA (hands, lips, eyes) goes on before the step-distill LoRA
+        workflow["27"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["4", 0], "lora_name": dpo_lora, "strength_model": 1.0}}
+        workflow["17"]["inputs"]["model"] = ["27", 0]
+    return workflow, seed
+
+
 def apply_qwen_loras(workflow: dict, loras: list[LoRAConfig], model_ref: list) -> list:
     """Chains LoraLoaderModelOnly nodes onto a Qwen-Image MODEL ref (these community LoRAs only
     target the diffusion transformer, not the text encoder). Returns the final MODEL ref."""
