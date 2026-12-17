@@ -207,6 +207,9 @@ function App() {
   const [qwenAvailable, setQwenAvailable] = useState({ t2i: false, edit: false })
   const [availableQwenLoras, setAvailableQwenLoras] = useState<string[]>([])
   const [qwenSelectedLoras, setQwenSelectedLoras] = useState<LoRAConfig[]>([])
+  // Lightning LoRA the server applies to edits when "빠른 편집" is on (null: not installed)
+  const [qwenFast, setQwenFast] = useState<{ lora: string; steps: number } | null>(null)
+  const [qwenFastEdit, setQwenFastEdit] = useState(true)
 
   const [controlnetOpen, setControlnetOpen] = useState(false)
   const [controlnetEnabled, setControlnetEnabled] = useState(false)
@@ -320,10 +323,12 @@ function App() {
         .then((m) => {
           setQwenAvailable({ t2i: m.t2i_available, edit: m.edit_available })
           setAvailableQwenLoras(m.loras)
+          setQwenFast(m.edit_fast_lora ? { lora: m.edit_fast_lora, steps: m.edit_fast_steps ?? 4 } : null)
         })
         .catch(() => {
           setQwenAvailable({ t2i: false, edit: false })
           setAvailableQwenLoras([])
+          setQwenFast(null)
         })
     }
 
@@ -772,7 +777,7 @@ function App() {
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
         const genSource = activeSource?.kind === 'generation' ? activeSource : null
         const res = await qwenEdit(
-          { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras },
+          { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras, fast: qwenFastEdit },
           attachment ? { file: attachment.file } : { sourceGenerationId: genSource!.generationId },
         )
         generationId = res.generation_id
@@ -1565,6 +1570,19 @@ function App() {
               {qwenEnabled && !qwenAvailable.t2i && qwenAvailable.edit && (
                 <p className="text-xs text-neutral-500">텍스트→이미지 모델이 없어 이미지를 첨부해야 생성할 수 있습니다.</p>
               )}
+              {qwenEnabled && qwenAvailable.edit && qwenFast && (
+                <>
+                  <label className="flex items-center gap-2 text-xs text-neutral-400">
+                    <input type="checkbox" checked={qwenFastEdit} onChange={(e) => setQwenFastEdit(e.target.checked)} />
+                    빠른 편집 (Lightning {qwenFast.steps}스텝, 약 2분)
+                  </label>
+                  <p className="text-xs text-neutral-500">
+                    {qwenFastEdit
+                      ? `이미지를 첨부한 편집은 위의 스텝·CFG 대신 ${qwenFast.steps}스텝, CFG 1로 돌아갑니다. 끄면 설정한 값을 쓰지만 10분 넘게 걸릴 수 있습니다.`
+                      : '설정한 스텝·CFG로 편집합니다. 20스텝이면 10분 넘게 걸릴 수 있습니다.'}
+                  </p>
+                </>
+              )}
               {qwenEnabled && (
                 <>
                   <select
@@ -1573,10 +1591,13 @@ function App() {
                     onChange={(e) => addQwenLora(e.target.value)}
                   >
                     <option value="">
-                      {availableQwenLoras.length === 0 ? 'Qwen LoRA 없음 (models/loras에 파일 추가)' : '+ Qwen LoRA 추가'}
+                      {availableQwenLoras.every((l) => l === qwenFast?.lora)
+                        ? 'Qwen LoRA 없음 (models/loras에 파일 추가)'
+                        : '+ Qwen LoRA 추가'}
                     </option>
                     {availableQwenLoras
-                      .filter((l) => !qwenSelectedLoras.some((s) => s.name === l))
+                      // the Lightning LoRA is applied by "빠른 편집", and is made for the Edit model only
+                      .filter((l) => l !== qwenFast?.lora && !qwenSelectedLoras.some((s) => s.name === l))
                       .map((l) => (
                         <option key={l} value={l}>
                           {l}
