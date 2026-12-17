@@ -1,0 +1,34 @@
+// "🎲 랜덤 캐릭터": a short Danbooru-tag prompt for an original character (NoobAI / Illustrious).
+// About a dozen core tags on purpose: long tag lists blur these models. Hair is long by default.
+
+const pick = <T,>(list: readonly T[], rand: () => number): T => list[Math.floor(rand() * list.length)]
+const chance = (p: number, rand: () => number) => rand() < p
+
+const HAIR_COLORS = [
+  'silver hair', 'white hair', 'black hair', 'light blue hair', 'pink hair', 'blonde hair', 'red hair',
+  'purple hair', 'brown hair', 'green hair', 'black hair, red streaked hair', 'white hair, blue gradient hair',
+] as const
+const HAIRSTYLES = [
+  'twintails', 'ponytail', 'side ponytail', 'single braid', 'hime cut', 'ahoge', 'hair ribbon',
+  'hair flower', 'two side up', 'wavy hair',
+] as const
+const EYES = ['blue eyes', 'red eyes', 'green eyes', 'purple eyes', 'golden eyes', 'heterochromia', 'pink eyes', 'grey eyes'] as const
+const OUTFITS = [
+  'serafuku', 'oversized hoodie', 'kimono', 'white sundress', 'witch hat, black robe', 'maid',
+  'idol, frilled dress', 'sweater, pleated skirt', 'military uniform', 'leather jacket, shorts',
+  'gothic dress', 'lab coat', 'knight, silver armor', 'track jacket', 'sailor dress',
+] as const
+const EXPRESSIONS = ['smile', 'light smile', 'grin', 'closed eyes, smile', 'pout', 'smug', 'surprised', 'shy, blush'] as const
+const POSES = ['standing', 'waving', 'peace sign', 'looking back', 'hand on own cheek', 'sitting', 'arms behind back', 'reaching out'] as const
+const SCENES = [
+  'simple background, white background', 'cherry blossoms, outdoors', 'night city, neon lights', 'classroom',
+  'cafe, window', 'beach, sunset', 'library, bookshelf', 'starry sky, night', 'rain, umbrella', 'flower field',
+] as const
+const FRAMING = ['cowboy shot', 'upper body', 'full body'] as const
+
+export function randomCharacterPrompt(rand: () => number = Math.random): string {
+  const tags = ['1girl', 'solo', chance(0.7, rand) ? 'very long hair' : 'long hair', pick(HAIR_COLORS, rand)]
+  if (chance(0.5, rand)) tags.push(pick(HAIRSTYLES, rand))
+  tags.push(pick(EYES, rand), pick(OUTFITS, rand), pick(EXPRESSIONS, rand), pick(POSES, rand), pick(FRAMING, rand), pick(SCENES, rand))
+  return tags.join(', ')
+}

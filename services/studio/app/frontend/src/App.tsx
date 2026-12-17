@@ -36,6 +36,7 @@ import {
 import type { AppliedCharacter, Character, GenerationRecord, GpuStatus, LoRAConfig } from './types'
 import type { LoraInfo, VideoControlType } from './services/api'
 import MaskEditor from './components/MaskEditor'
+import { randomCharacterPrompt } from './lib/randomCharacter'
 import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
@@ -2538,6 +2539,16 @@ function App() {
             >
               🕘
             </button>
+            {!videoSource && !sourceImage && !qwenEnabled && (
+              <button
+                className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"
+                onClick={() => setPrompt(randomCharacterPrompt())}
+                title="랜덤 캐릭터: 머리색·눈·옷·표정·포즈·배경을 무작위로 골라 프롬프트를 채워요 (누를 때마다 바뀜)"
+                aria-label="랜덤 캐릭터"
+              >
+                🎲
+              </button>
+            )}
             <TagSuggestField
               dropUp
               className="w-full bg-transparent border-0 px-2 py-2 text-sm focus:!shadow-none placeholder:text-neutral-500"
