@@ -859,6 +859,22 @@ class WebTests(unittest.TestCase):
         return {**headers, "X-Platform-Identity-Token": token, "X-Authentik-Uid": "member",
                 "X-Authentik-Groups": "gnuvil-members"}
 
+    def test_polystrata_uses_active_model_vision_capability(self):
+        import httpx
+        import strata_ui
+        headers = self.model_headers(csrf=True)
+        self.request.side_effect = None
+        self.request.return_value = {"ok": True, "active": {"builtin_key": "polystrata", "status": "ready", "own": True}}
+        for enabled in (False, True):
+            row = {"id": "gemma", "status": "loaded", "context": 131072, "backend": "gemma4", "multimodal": enabled}
+            doc = {"current": "gemma", "models": [row], "switching": None, "active": False}
+            client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=doc)))
+            with patch.object(strata_ui, "POLY_KEY") as key, patch.object(httpx, "AsyncClient", return_value=client):
+                key.read_text.return_value = "server-only"
+                result = self.client.get("/polystrata/health", headers=headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertIs(result.json()["images"], enabled)
+
     def test_polystrata_model_switch_lease_csrf_and_secret(self):
         import httpx
         import strata_ui

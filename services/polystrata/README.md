@@ -13,13 +13,21 @@ GPU에는 한 번에 하나만 올린다. 서비스 시작 시 기본값은 sc11
 
 | preset.json 키 | API ID | 128K 기본 프리셋 |
 | --- | --- | --- |
-| sc117 | qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated | 12 threads, Q8_0 KV, 내장 MTP |
-| cyber | qwen4-35b-a3b-cyber-gsq-rco-iq3_xxs | 12 threads, Q8_0 KV, 내장 MTP |
+| sc117 | qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated | 10 threads, Q8_0 KV, 내장 MTP |
+| cyber | qwen4-35b-a3b-cyber-gsq-rco-iq3_xxs | 10 threads, Q8_0 KV, 내장 MTP |
 | gemma | gemma4-26b-a4b-qat-uncensored-q4_k_m | 8 threads, int8 KV, Gemma assistant |
 
-각 프리셋은 독립적으로 조정한다. 한 슬롯, VRAM 여유 700 MiB, 자동 전문가 배치와 모델별 사용 빈도 파일, RAM 대화 캐시 2048 MiB를 사용한다. 캐시 디스크 저장은 설정하지 않는다. Qwen은 최근 20480개 KV를 GPU에 두고 과거 구간은 RAM에서 스트리밍한다. 긴 문맥에서 PCIe 전송량과 RAM 사용량을 관찰한다. Gemma의 SWA와 전역 캐시에는 이 옵션을 강제하지 않는다. Gemma 보조 모델의 한계가 131072라 262144에서는 자동으로 draft를 끈다. Gemma 장문에서 VRAM이 모자라면 먼저 MTP를 끄고 캐시와 전문가 배치를 재측정한다.
+각 프리셋은 독립적으로 조정한다. 한 슬롯, VRAM 여유 512 MiB, 자동 전문가 배치와 모델별 사용 빈도 파일, RAM 대화 캐시 2048 MiB를 사용한다. 캐시 디스크 저장은 설정하지 않는다. Qwen은 최근 20480개 KV를 GPU에 두고 과거 구간은 RAM에서 스트리밍한다. 긴 문맥에서 PCIe 전송량과 RAM 사용량을 관찰한다. Gemma의 SWA와 전역 캐시에는 이 옵션을 강제하지 않는다. Gemma 보조 모델의 한계가 131072라 262144에서는 자동으로 draft를 끈다. Gemma 장문에서 VRAM이 모자라면 먼저 MTP를 끄고 캐시와 전문가 배치를 재측정한다.
 
 입력은 prepare.yaml의 읽기 전용 마운트와 model.sha256으로 고정한다. 두 Qwen의 첫 shard는 헤더상 어휘 순서, PLE 설정과 911개 텐서 구조가 일치한다. 기존 IQ4_NL PLE를 공유하고 blk.40을 보존한다. 기존 Strata의 분리된 trunk 대신 원래 본체 각각에 Multilingual Fix v3.1을 적용한다. FP32로 output.weight에 B@A × alpha/rank (37/37)를 더하고 Q8_0으로 저장한다. 유효 변화, 유한값과 재독출 시 다른 텐서의 바이트 일치를 검사한다. 구조 일치만으로 Cyber의 언어 품질을 보장할 수 없다. Gemma와 MTP는 기존 [HauhauCS 파일](https://huggingface.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP/tree/f9093662a2e7ae0503f637088bc96f77a1a70c83)을 그대로 읽는다.
+
+## 전문가 전송과 이미지 입력
+
+[공식 strata-poly 옵션](https://github.com/simplexai-labs/PolyStrata/blob/610521a6d9208dcfdd57af7b0d42a04bffcd22b1/engine/src/poly/main.cpp#L5877-L5924)을 사용한다. 긴 프리필은 `--cpu-share 0 --stage-ahead 1024 --stage-ring 1 --stage-next 1`로 캐시 밖 전문가를 GPU로 전송하고 연산과 겹친다. 디코드는 `--expert-swaps 128`로 자주 쓰는 전문가를 교체한다. 캐시 미스에 CPU가 여전히 쓰일 수 있다. 전문가 가지치기는 하지 않는다. 512 MiB 여유와 128 교체 한도는 측정 전 후보이며 OOM이나 PCIe 부담이 있으면 700 MiB와 64를 비교한다.
+
+공식 [strata-vision](https://github.com/simplexai-labs/PolyStrata/tree/610521a6d9208dcfdd57af7b0d42a04bffcd22b1/terminal/tools/vision)을 CUDA SM70 및 AVX로 빌드한다. 두 Qwen은 기존 llama.cpp BF16 프로젝터를 공유한다. 공식 Qwen 파일과 334개 텐서의 구조가 일치한다. Gemma에는 본체와 같은 HauhauCS Balanced QAT 게시본의 BF16 프로젝터를 쓴다. V100은 upstream의 FP16 변환 경로를 사용한다. 비전 파일은 이미지 특징을 전달한다. 모델의 응답 거부 여부는 별도 검증한다.
+
+첫 이미지에서 GPU 인코더를 시작하고 Qwen은 2048 MiB, Gemma는 2560 MiB를 요청한다. 이미지당 최대 1024 토큰, 유휴 시간 60초 후 VRAM 반환을 설정했다. GPU 부족 시 공식 인코더가 CPU로 전환할 수 있으므로 실제 이미지 검증에서 로그로 CUDA 실행을 확인한다. 포털은 첨부 및 붙여넣기, API는 OpenAI image_url의 base64 data URL 또는 Anthropic base64 블록을 쓴다. 서버 파일 경로와 웹 URL은 upstream 외부 출처 검사와 offline 모드로 제한한다. 포털 요청 전체는 4 MiB, API는 32 MiB까지다.
 
 ## 격리 검증을 위한 준비
 
@@ -30,6 +38,7 @@ df -h /srv/ai-data
 free -h
 nvidia-smi
 sudo docker compose -f services/polystrata/prepare.yaml config -q
+sudo bash services/polystrata/fetch-vision.sh
 sudo bash services/polystrata/fetch-cyber.sh
 sudo POLYSTRATA_JOBS=18 make build SERVICE=polystrata
 sudo python3 -B scripts/polystrata.py
@@ -42,6 +51,16 @@ sudo python3 -B scripts/polystrata.py
 검증용 포털에서 기존 portal.env 값을 유지하고 POLYSTRATA_PORTAL_KEY=/etc/gnuvil-ai/polystrata/api-key를 설정한다. 키 본문은 전달하지 않는다. portal, portal-proxy 및 controller는 같은 리비전으로 맞춘다. 외부 HTTPS 프록시에서는 /polystrata/v1/chat/completions의 4 MiB 본문과 SSE를 허용한다. 포털 /polystrata/는 ready 상태 소유자만 접근한다. api/models 조회와 api/models/load 전환만 추가하며 변경 요청에는 CSRF와 동일 출처가 필요하다. 제어 소켓, 파일 경로, 설정 수정 API는 공개하지 않는다.
 
 호스트 127.0.0.1:8093의 별도 키로 /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens를 사용한다. 기존 8092 클라이언트는 주소와 키를 변경해야 한다. qwen4-35b-a3b, qwen4-cyber, gemma4-26b-a4b 별칭을 지원한다. API는 switch_on_request로 지정한 모델을 선택한다. 공식 gate가 작업 종료를 기다린다. 웹에서 명시적 전환은 스트림이나 대기 요청, 다른 전환이 있으면 409, drain 중에는 503이다. 202 뒤에는 상태를 폴링한다. 브라우저가 끊겨도 로드를 계속하고 실패 시 upstream이 이전 엔진을 다시 시작한다. 이전 ID와 loaded가 확인되어야 restored로 표시한다. unverified인 경우 운영 전환을 중단하고 로그와 사용권을 확인한다.
+
+## 임시 내부망 API
+
+VM에서 sudo로 `bash services/polystrata/lan/install.sh`를 실행하면 독립 Nginx와 systemd 유닛을 설치하고 문법을 검사한다. 설치 시 시작하거나 부팅 시 자동 실행하지 않는다. 설치된 파일이 현재 버전과 다르면 덮어쓰기 전에 중지한다. 업데이트는 차이를 검토한 뒤 운영자가 진행한다.
+
+검증용 사용권으로 **새 이미지**가 실행되고 준비된 뒤에만 `sudo systemctl start gnuvil-polystrata-lan-proxy`를 사용한다. 로컬 SDK의 Base URL은 `http://192.168.50.14:8093/v1`이다. 클라이언트 키는 필요 없고 SDK에서 요구하면 임의 값을 쓴다. 허용 대역의 다른 사용자도 활성 사용권에 요청을 보내 모델을 바꿀 수 있다. 사용자별 신원·소유권을 확인하지 않는 임시 경로이며 평문 HTTP이므로 신뢰된 LAN에서만 사용한다. VPN이 다른 출발지 대역을 쓰면 기본 차단된다. 종료는 `sudo systemctl stop gnuvil-polystrata-lan-proxy`로 한다. 키 교체 후에는 프록시를 재시작한다.
+
+- 192.168.50.0/24에서 VM IP로 접속하는 비브라우저 클라이언트만 허용한다. 외부 NPM(.8), 다른 네트워크, 브라우저 Origin, 임의 Host를 거절한다. 도메인이나 인터넷 포트 포워딩을 추가하지 않는다.
+- 위 다섯 /v1 경로만 중계한다. /api/models, /api/models/load, /health와 관리 소켓은 공개하지 않는다. 기존 인증과 drain은 로컬 게이트웨이에서 계속 적용한다. 프록시가 서버 키를 시작 시 root 전용 /run 파일로 읽어 주입한다. 실제 키를 저장소나 클라이언트로 보내지 않는다.
+- 검증 시 LAN 클라이언트에서 `curl -fsS http://192.168.50.14:8093/v1/models`로 조회하고, 비허용 출처와 관리 경로 거절, 스트리밍, 이미지 입력, 키 비노출과 사용권 반납 후 차단을 확인한다.
 
 ## 운영 전 통과 조건
 
