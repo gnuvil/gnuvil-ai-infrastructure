@@ -184,9 +184,15 @@ class ControlJobTests(unittest.TestCase):
         # no character image: the portrait phone clip sets the shape
         w, h = workflow["14"]["inputs"]["width"], workflow["14"]["inputs"]["height"]
         self.assertLess(w, h)
-        self.assertEqual(self.prepared, {"start": 2.5, "fps": 24.0, "width": w, "height": h, "max_frames": 49})
+        self.assertEqual(self.prepared, {"start": 2.5, "fps": 24.0, "width": w, "height": h, "max_frames": 49, "gif": False})
         self.assertEqual(kwargs["stage_names"], video.CONTROL_STAGE_NAMES)
         self.assertEqual(video.db.create_generation.call_args.kwargs["model"], FUN)
+
+    def test_gif_reference_is_looped(self):
+        self.info = {"width": 400, "height": 399, "fps": 16.67, "duration": 0.54, "codec": "gif"}
+        self.run_job(control_file=FakeUpload("idle.gif"))
+        self.assertTrue(self.prepared["gif"])
+        self.assertEqual(self.enqueued[0][0]["15"]["inputs"]["file"], "control_idle.mp4")
 
     def test_a_short_reference_makes_a_shorter_clip(self):
         self.frames_in_clip = 40
@@ -249,12 +255,31 @@ class ReferenceClipTests(unittest.TestCase):
 
     def test_phone_clip_is_read_upright(self):
         info = video_extend.parse_ffmpeg_video_info(self.PHONE)
-        self.assertEqual(info, {"width": 1080, "height": 1920, "fps": 29.97, "duration": 12.53})
+        self.assertEqual(info, {"width": 1080, "height": 1920, "fps": 29.97, "duration": 12.53, "codec": "hevc"})
 
     def test_phone_shapes_fit_the_pixel_budget(self):
         # 16:9 and 9:16 used to loop forever in fit_size (rounding to the nearest 32 never shrank 448x768)
         for source, expected in (((1080, 1920), (416, 736)), ((1920, 1080), (736, 416)), ((832, 1216), (480, 704))):
             self.assertEqual(video.fit_size(None, None, source), expected)
+
+    def test_gif_is_recognised(self):
+        info = video_extend.parse_ffmpeg_video_info(
+            "Input #0, gif, from 'idle.gif':\n  Duration: 00:00:00.54, start: 0.000000, bitrate: 4513 kb/s\n"
+            "  Stream #0:0: Video: gif, bgra, 400x399, 16.67 fps, 16.67 tbr, 100 tbn\n"
+        )
+        self.assertEqual((info["codec"], info["width"], info["height"], info["duration"]), ("gif", 400, 399, 0.54))
+
+    def test_gif_loops_and_goes_on_white(self):
+        args = video_extend.control_video_args(
+            Path("idle.gif"), Path("out.mp4"), start=0, fps=24.0, width=576, height=576, max_frames=49, gif=True
+        )
+        self.assertEqual(args[args.index("-stream_loop") + 1], "-1")
+        self.assertLess(args.index("-stream_loop"), args.index("-i"))
+        graph = args[args.index("-filter_complex") + 1]
+        self.assertIn("color=white:s=576x576", graph)
+        self.assertIn("crop=576:576", graph)
+        self.assertNotIn("-vf", args)
+        self.assertEqual(args[args.index("-frames:v") + 1], "49")  # the endless loop stops at the clip length
 
     def test_audio_only_file_has_no_video(self):
         self.assertIsNone(video_extend.parse_ffmpeg_video_info("Stream #0:0: Audio: mp3, 44100 Hz\n"))
