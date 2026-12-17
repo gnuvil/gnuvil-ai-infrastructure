@@ -1,4 +1,5 @@
 import io
+import json
 import re
 import tempfile
 from pathlib import Path
@@ -8,10 +9,11 @@ from fastapi import APIRouter, Form, HTTPException, UploadFile
 from PIL import Image
 from pydantic import BaseModel
 
+from app.api.admin import is_gpu_admin
 from app.core.comfyui_client import comfyui_client
 from app.core.config import OUTPUTS_DIR, UPLOADS_DIR
 from app.models.schemas import GenerateResponse
-from app.services import db, output_files, queue_service, video_extend
+from app.services import db, lifecycle, output_files, queue_service, video_extend
 from app.services.generation_service import run_workflow_and_save
 from app.services.request_logging import log_generation_request
 from app.services.workflow_service import (
@@ -237,25 +239,104 @@ def _hq_models(unets: list[str], loras: list[str]) -> dict:
     }
 
 
-def fit_size(width: Optional[int], height: Optional[int], source: Optional[tuple[int, int]]) -> tuple[int, int]:
+def fit_size(
+    width: Optional[int], height: Optional[int], source: Optional[tuple[int, int]], max_pixels: int = MAX_PIXELS
+) -> tuple[int, int]:
     """Multiples of 32 within the measured pixel budget; follows the source image's aspect when no size is given."""
+    max_side = max(MAX_SIDE, int(max_pixels ** 0.5) // 32 * 32)
     if source and not (width and height):
         ratio = source[0] / source[1]
-        h = (MAX_PIXELS / ratio) ** 0.5
+        h = (max_pixels / ratio) ** 0.5
         w = h * ratio
     else:
         w, h = width or 704, height or 480
     w, h = _snap(int(w), 32), _snap(int(h), 32)
-    w, h = max(MIN_SIDE, min(MAX_SIDE, w)), max(MIN_SIDE, min(MAX_SIDE, h))
-    while w * h > MAX_PIXELS:
+    w, h = max(MIN_SIDE, min(max_side, w)), max(MIN_SIDE, min(max_side, h))
+    while w * h > max_pixels:
         # round down: rounding to the nearest 32 gave 16:9 and 9:16 sources (448x768) back unchanged forever,
         # which froze the whole Studio process (this loop runs on the event loop)
-        scale = (MAX_PIXELS / (w * h)) ** 0.5
+        scale = (max_pixels / (w * h)) ** 0.5
         nw, nh = max(MIN_SIDE, int(w * scale) // 32 * 32), max(MIN_SIDE, int(h * scale) // 32 * 32)
         if (nw, nh) == (w, h):
             break
         w, h = nw, nh
     return w, h
+
+
+# Operator-only knobs for the motion-reference modes, to try settings without a new Studio image.
+# name: (type, min, max) or a tuple of allowed strings
+TUNING_LIMITS = {
+    "steps": (int, 1, 40),
+    "cfg": (float, 1.0, 10.0),
+    "shift": (float, 0.5, 15.0),
+    "lora": (float, 0.0, 1.5),
+    "dpo": (float, 0.0, 1.5),
+    "pose_strength": (float, 0.0, 3.0),
+    "pose_end": (float, 0.0, 1.0),
+    "face_scale": (float, 1.0, 3.0),
+    "pose_res": (int, 256, 1024),
+    "max_pixels": (int, 65536, 720896),
+    "sampler": ("euler", "euler_ancestral", "uni_pc", "dpmpp_2m", "lcm", "res_multistep"),
+    "scheduler": ("simple", "beta", "normal", "sgm_uniform", "karras"),
+}
+
+
+def parse_tuning(text: Optional[str]) -> dict:
+    if not text or not text.strip():
+        return {}
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="tuning은 JSON 객체여야 합니다.")
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail="tuning은 JSON 객체여야 합니다.")
+    out = {}
+    for key, value in raw.items():
+        rule = TUNING_LIMITS.get(key)
+        if rule is None:
+            raise HTTPException(status_code=400, detail=f"알 수 없는 tuning 항목: {key} (가능: {', '.join(TUNING_LIMITS)})")
+        if isinstance(rule[0], str):
+            if value not in rule:
+                raise HTTPException(status_code=400, detail=f"tuning {key}는 {', '.join(rule)} 중 하나여야 합니다.")
+            out[key] = value
+            continue
+        kind, low, high = rule
+        try:
+            number = kind(value)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"tuning {key}는 숫자여야 합니다.")
+        if not low <= number <= high:
+            raise HTTPException(status_code=400, detail=f"tuning {key}는 {low}~{high} 사이여야 합니다.")
+        out[key] = number
+    return out
+
+
+def apply_tuning(workflow: dict, tuning: dict) -> dict:
+    """Patches the motion-reference graphs (Fun 5B control, Animate, SCAIL-2) by their fixed node ids."""
+    def put(node: str, field: str, value) -> None:
+        if node in workflow and field in workflow[node]["inputs"]:
+            workflow[node]["inputs"][field] = value
+
+    for key, field in (("steps", "steps"), ("cfg", "cfg"), ("sampler", "sampler_name"), ("scheduler", "scheduler")):
+        if key in tuning:
+            put("3", field, tuning[key])
+    if "shift" in tuning:
+        put("10", "shift", tuning["shift"])
+    if "lora" in tuning:
+        put("17", "strength_model", tuning["lora"])
+    if "dpo" in tuning:
+        put("27", "strength_model", tuning["dpo"])
+    if "pose_strength" in tuning:
+        put("14", "pose_strength", tuning["pose_strength"])
+    if "pose_end" in tuning:
+        put("14", "pose_end", tuning["pose_end"])
+    if "face_scale" in tuning:
+        put("24", "scale", tuning["face_scale"])
+    if "pose_res" in tuning:
+        for node in ("17", "22", "23"):
+            if workflow.get(node, {}).get("class_type") in ("DWPreprocessor", "DepthAnythingV2Preprocessor"):
+                put(node, "resolution", tuning["pose_res"])
+    return workflow
 
 
 def _pick(available: list[str], hint: str, wanted: Optional[str], label: str, folder: str) -> str:
@@ -357,6 +438,7 @@ async def create_video_job(
     control_file: Optional[UploadFile] = None,
     control_type: str = "pose",
     control_start: float = 0.0,
+    tuning: Optional[str] = None,
 ) -> GenerateResponse:
     """Image-to-video when a file or source_generation_id is given, text-to-video otherwise.
 
@@ -395,6 +477,11 @@ async def create_video_job(
         raise HTTPException(status_code=400, detail="끝 프레임 지정은 고화질(14B) 모델이 있어야 합니다.")
     if has_end and segments != 1:
         raise HTTPException(status_code=400, detail="끝 이미지를 지정하면 구간은 1개만 만들 수 있습니다.")
+    tune = parse_tuning(tuning)
+    if tune and not is_gpu_admin(lifecycle.CURRENT_ACTOR.get()):
+        raise HTTPException(status_code=403, detail="tuning은 운영자만 쓸 수 있습니다.")
+    if tune and control_file is None:
+        raise HTTPException(status_code=400, detail="tuning은 동작 참고 영상 모드에서만 씁니다.")
     control_model = None
     animate = None
     scail = None
@@ -547,7 +634,7 @@ async def create_video_job(
             if source_size is None:  # no character image: keep the reference video's shape
                 source_size = (info["width"], info["height"])
 
-        w, h = fit_size(width, height, source_size)
+        w, h = fit_size(width, height, source_size, tune.get("max_pixels", MAX_PIXELS))
         frames = normalize_length(length, HQ_MAX_FRAMES if use_hq or big else MAX_FRAMES)
 
         if control_src is not None:
@@ -663,6 +750,10 @@ async def create_video_job(
             image_name=image_name,
         )
 
+    if tune:
+        workflow = apply_tuning(workflow, tune)
+        steps = workflow.get("3", {}).get("inputs", {}).get("steps", steps)
+        cfg = workflow.get("3", {}).get("inputs", {}).get("cfg", cfg)
     workflow = apply_interpolation(workflow, interpolate, interp_model)
     if interpolate > 1:
         frames = (frames - 1) * interpolate + 1
@@ -743,7 +834,7 @@ async def create_video_job(
         cfg=cfg,
         width=w,
         height=h,
-        sampler="euler" if use_hq or big else "uni_pc",
+        sampler=tune.get("sampler") or ("euler" if use_hq or big else "uni_pc"),
         parent_image_id=parent_image_id,
         status="queued",
         media_type="video",
@@ -790,6 +881,7 @@ async def video_generate(
     control_file: Optional[UploadFile] = None,
     control_type: str = Form("pose"),
     control_start: float = Form(0.0),
+    tuning: Optional[str] = Form(None),
 ):
     """Image-to-video when a file or source_generation_id is given, text-to-video otherwise; with control_file
     the clip follows the reference video's motion (pose, depth, canny or none = already a control video)."""
@@ -819,12 +911,13 @@ async def video_generate(
             "control_file": control_file.filename if control_file else None,
             "control_type": control_type if control_file else None,
             "control_start": control_start if control_file else None,
+            "tuning": tuning or None,
         },
     )
     return await create_video_job(
         prompt, negative_prompt, seed, steps, cfg, width, height, length, fps, quality, segments, interpolate,
         video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file, end_file,
-        end_generation_id, control_file, control_type, control_start,
+        end_generation_id, control_file, control_type, control_start, tuning,
     )
 
 

@@ -368,6 +368,38 @@ class ControlJobTests(unittest.TestCase):
         self.assertIn("sam3.1", caught.exception.detail)
         self.assertEqual(self.enqueued, [])
 
+    def test_operators_can_tune_a_motion_job(self):
+        tuning = '{"steps": 8, "shift": 3, "lora": 1.0, "dpo": 0.5, "pose_strength": 1.2, "max_pixels": 409600, "sampler": "uni_pc"}'
+        with mock.patch.object(video, "is_gpu_admin", return_value=True):
+            self.run_job(control_type="scail", file=FakeUpload("girl.png", png()), tuning=tuning)
+        wf = self.enqueued[0][0]
+        self.assertEqual((wf["3"]["inputs"]["steps"], wf["3"]["inputs"]["sampler_name"]), (8, "uni_pc"))
+        self.assertEqual((wf["10"]["inputs"]["shift"], wf["17"]["inputs"]["strength_model"]), (3.0, 1.0))
+        self.assertEqual((wf["27"]["inputs"]["strength_model"], wf["14"]["inputs"]["pose_strength"]), (0.5, 1.2))
+        self.assertEqual((wf["14"]["inputs"]["width"], wf["14"]["inputs"]["height"]), (640, 640))
+        made = video.db.create_generation.call_args.kwargs
+        self.assertEqual((made["steps"], made["sampler"], made["width"]), (8, "uni_pc", 640))
+
+    def test_tuning_is_operator_only_and_checked(self):
+        with mock.patch.object(video, "is_gpu_admin", return_value=False):
+            with self.assertRaises(HTTPException) as caught:
+                self.run_job(control_type="scail", file=FakeUpload("girl.png", png()), tuning='{"steps": 8}')
+        self.assertEqual(caught.exception.status_code, 403)
+        with mock.patch.object(video, "is_gpu_admin", return_value=True):
+            for bad in ('{"steps": 99}', '{"bogus": 1}', '[1]', '{"sampler": "ddim_magic"}', 'nope'):
+                with self.assertRaises(HTTPException) as caught:
+                    self.run_job(control_type="scail", file=FakeUpload("girl.png", png()), tuning=bad)
+                self.assertEqual(caught.exception.status_code, 400, bad)
+        self.assertEqual(self.enqueued, [])
+
+    def test_animate_tuning_reaches_the_pose_and_face_nodes(self):
+        with mock.patch.object(video, "is_gpu_admin", return_value=True):
+            self.run_job(control_type="animate", file=FakeUpload("girl.png", png()),
+                         tuning='{"pose_res": 1024, "face_scale": 2.0, "steps": 8}')
+        wf = self.enqueued[0][0]
+        self.assertEqual((wf["22"]["inputs"]["resolution"], wf["23"]["inputs"]["resolution"]), (1024, 1024))
+        self.assertEqual((wf["24"]["inputs"]["scale"], wf["3"]["inputs"]["steps"]), (2.0, 8))
+
     def test_gif_reference_is_looped(self):
         self.info = {"width": 400, "height": 399, "fps": 16.67, "duration": 0.54, "codec": "gif"}
         self.run_job(control_file=FakeUpload("idle.gif"))
