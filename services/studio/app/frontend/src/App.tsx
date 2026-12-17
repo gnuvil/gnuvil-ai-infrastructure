@@ -5,6 +5,7 @@ import {
   videoInterpolate,
   videoUpscale,
   videoGifUrl,
+  videoCompareUrl,
   getUpscaleModels,
   upscaleImage,
   getLoraInfo,
@@ -74,6 +75,8 @@ interface ChatMessage {
   elapsed?: number
   startedAt?: number
   segment?: [number, number] | null
+  /** made from a motion-reference clip: the side-by-side download exists */
+  motionRef?: boolean
   ahead?: number
   /** Batch id: AI cards that share it are drawn together in one bubble. */
   group?: string
@@ -777,7 +780,15 @@ function App() {
     const effLoras = [...selectedLoras, ...charLoraList.filter((l) => !selectedLoras.some((s) => s.name === l.name))]
     const activeMask = maskBlob
     const aiMsgId = newId()
-    const aiMsg: ChatMessage = { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height), group }
+    const aiMsg: ChatMessage = {
+      id: aiMsgId,
+      role: 'ai',
+      status: 'queued',
+      note: agentNote || undefined,
+      aspect: width / Math.max(1, height),
+      group,
+      motionRef: videoPlan !== null && videoControl !== null ? true : undefined,
+    }
     setMessages((prev) => [...prev, ...(first ? [userMsg] : []), aiMsg])
     if (first) {
       setPrompt('')
@@ -2225,6 +2236,11 @@ function App() {
                             >
                               🔁 왕복 GIF
                             </a>
+                            {m.motionRef && (
+                              <a className="chip" href={videoCompareUrl(m.generationId)} download title="참고 영상과 결과를 나란히 놓은 GIF (자랑하기 좋아요)">
+                                🆚 원본과 나란히
+                              </a>
+                            )}
                           </>
                         )}
                       </div>

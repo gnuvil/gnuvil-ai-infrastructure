@@ -394,6 +394,11 @@ export function videoGifUrl(generationId: number, mode: 'loop' | 'pingpong' = 'l
   return `/api/video_gif?generation_id=${generationId}&mode=${mode}`
 }
 
+/** Download URL of a motion-reference video next to the clip it followed. */
+export function videoCompareUrl(generationId: number, format: 'gif' | 'mp4' = 'gif'): string {
+  return `/api/video_compare?generation_id=${generationId}&format=${format}`
+}
+
 export async function videoUpscale(generationId: number, scale = 2): Promise<GenerateResponse> {
   const res = await fetch('/api/video_upscale', {
     method: 'POST',

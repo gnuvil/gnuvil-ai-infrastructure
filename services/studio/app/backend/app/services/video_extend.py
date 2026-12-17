@@ -185,6 +185,29 @@ async def make_gif(src: Path, *, mode: str = "loop", width: int = 480, fps: floa
         return out.read_bytes()
 
 
+def side_by_side_args(left: Path, right: Path, out: Path, *, height: int, fmt: str, fps: float = 12.0) -> list[str]:
+    """The reference clip and the result next to each other at the same height, as a looping GIF or an mp4."""
+    graph = (
+        f"[0:v]scale=-2:{height}:flags=lanczos,setsar=1[a];[1:v]scale=-2:{height}:flags=lanczos,setsar=1[b];"
+        "[a][b]hstack=inputs=2:shortest=1"
+    )
+    if fmt == "gif":
+        graph += f",fps={fps:g},split[x][y];[x]palettegen=stats_mode=diff[p];[y][p]paletteuse=dither=bayer:bayer_scale=4"
+        tail = ["-loop", "0"]
+    else:
+        graph += ",pad=ceil(iw/2)*2:ceil(ih/2)*2"
+        tail = ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", ENCODE_THREADS, "-movflags", "+faststart"]
+    return ["-v", "error", "-y", *_input(left), *_input(right), "-filter_complex", graph, "-an", *tail, str(out)]
+
+
+async def make_side_by_side(left: Path, right: Path, *, height: int = 360, fmt: str = "gif") -> bytes:
+    ffmpeg = require_ffmpeg()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / f"compare.{fmt}"
+        await _run(ffmpeg, *side_by_side_args(left, right, out, height=height, fmt=fmt))
+        return out.read_bytes()
+
+
 async def join_segments(segments: list[Path], name: str) -> Path:
     """Concatenate clips, dropping the first frame of every later clip (it repeats the previous clip's last frame)."""
     ffmpeg = require_ffmpeg()
