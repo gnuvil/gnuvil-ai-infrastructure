@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Response, UploadFile
 from PIL import Image
 from pydantic import BaseModel
 
@@ -919,6 +919,36 @@ async def video_generate(
         video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file, end_file,
         end_generation_id, control_file, control_type, control_start, tuning,
     )
+
+
+GIF_MAX_FRAMES = 400  # the ping-pong reverse filter keeps every frame in memory
+
+
+@router.get("/video_gif")
+async def video_gif(generation_id: int, mode: str = "loop", width: int = 480, fps: float = 15.0):
+    """A finished video as a looping GIF download ("pingpong" = forwards then backwards). Nothing is stored."""
+    if mode not in video_extend.GIF_MODES:
+        raise HTTPException(status_code=400, detail="mode는 loop 또는 pingpong이어야 합니다.")
+    if not 160 <= width <= 832:
+        raise HTTPException(status_code=400, detail="GIF 너비는 160~832px 사이여야 합니다.")
+    if not 5 <= fps <= 30:
+        raise HTTPException(status_code=400, detail="GIF fps는 5~30 사이여야 합니다.")
+    row = db.get_generation(generation_id)
+    if row is None or not row["image_path"] or row["media_type"] != "video":
+        raise HTTPException(status_code=404, detail="GIF로 만들 영상 기록을 찾을 수 없습니다.")
+    if (row["frames"] or 0) > GIF_MAX_FRAMES:
+        raise HTTPException(status_code=400, detail=f"영상이 너무 깁니다 ({row['frames']}프레임). GIF는 {GIF_MAX_FRAMES}프레임까지 만듭니다.")
+    src = output_files.find_result(row["image_path"])
+    if src is None:
+        raise HTTPException(status_code=404, detail="영상 파일을 찾을 수 없습니다.")
+    try:
+        data = await video_extend.make_gif(src, mode=mode, width=width, fps=fps)
+    except video_extend.FfmpegMissingError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError:
+        raise HTTPException(status_code=500, detail="GIF를 만들지 못했습니다.")
+    name = f"studio_{generation_id}{'_pingpong' if mode == 'pingpong' else ''}.gif"
+    return Response(content=data, media_type="image/gif", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 class InterpolateRequest(BaseModel):

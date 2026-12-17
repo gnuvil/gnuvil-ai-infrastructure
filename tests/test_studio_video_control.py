@@ -243,6 +243,53 @@ class ScailTests(unittest.TestCase):
         self.assertEqual(wf["17"]["inputs"]["model"], ["4", 0])
 
 
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class GifExportTests(unittest.TestCase):
+    def test_pingpong_reverses_and_both_cap_threads(self):
+        loop = video_extend.gif_args(Path("a.mp4"), Path("a.gif"), mode="loop", width=480, fps=15)
+        ping = video_extend.gif_args(Path("a.mp4"), Path("a.gif"), mode="pingpong", width=480, fps=15)
+        self.assertNotIn("reverse", loop[loop.index("-filter_complex") + 1])
+        self.assertIn("reverse,trim=start_frame=1", ping[ping.index("-filter_complex") + 1])
+        for args in (loop, ping):
+            self.assertEqual(args[args.index("-i") - 1], video_extend.DECODE_THREADS)
+            self.assertEqual(args[args.index("-loop") + 1], "0")
+            self.assertIn("palettegen", args[args.index("-filter_complex") + 1])
+
+    @unittest.skipUnless(video_extend and video_extend.FFMPEG, "needs ffmpeg")
+    def test_real_clip_becomes_a_looping_gif(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "clip.mp4"
+            subprocess.run([video_extend.FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=16:duration=1",
+                            "-pix_fmt", "yuv420p", str(clip)], check=True)
+            loop = asyncio.run(video_extend.make_gif(clip, mode="loop", width=200, fps=8))
+            ping = asyncio.run(video_extend.make_gif(clip, mode="pingpong", width=200, fps=8))
+        for data in (loop, ping):
+            self.assertTrue(data.startswith(b"GIF89a"))
+        frames = lambda b: Image.open(io.BytesIO(b)).n_frames
+        self.assertEqual(Image.open(io.BytesIO(loop)).size[0], 200)
+        self.assertEqual(frames(ping), 2 * frames(loop) - 1)
+
+    def test_endpoint_checks_and_returns_a_download(self):
+        row = {"image_path": "/outputs/clip.mp4", "media_type": "video", "frames": 49}
+        with mock.patch.object(video.db, "get_generation", return_value=row), \
+             mock.patch.object(video.output_files, "find_result", return_value=Path("clip.mp4")), \
+             mock.patch.object(video_extend, "make_gif", mock.AsyncMock(return_value=b"GIF89a...")) as make:
+            response = asyncio.run(video.video_gif(7, mode="pingpong"))
+            self.assertEqual(response.media_type, "image/gif")
+            self.assertIn('filename="studio_7_pingpong.gif"', response.headers["content-disposition"])
+            self.assertEqual(make.call_args.kwargs["mode"], "pingpong")
+            for kwargs in ({"mode": "zoom"}, {"width": 2000}, {"fps": 60}):
+                with self.assertRaises(HTTPException) as caught:
+                    asyncio.run(video.video_gif(7, **kwargs))
+                self.assertEqual(caught.exception.status_code, 400)
+        with mock.patch.object(video.db, "get_generation", return_value={"image_path": "/outputs/a.png", "media_type": "image", "frames": 0}):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(video.video_gif(8))
+            self.assertEqual(caught.exception.status_code, 404)
+
+
 def png():
     out = io.BytesIO()
     Image.new("RGB", (64, 64), "white").save(out, "PNG")

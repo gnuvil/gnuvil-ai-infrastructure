@@ -161,6 +161,30 @@ async def prepare_control_video(src: Path, out: Path, **kwargs) -> int:
     return parse_progress_frames(stdout.decode(errors="ignore"))
 
 
+GIF_MODES = ("loop", "pingpong")
+
+
+def gif_args(src: Path, out: Path, *, mode: str, width: int, fps: float) -> list[str]:
+    """ffmpeg arguments for a looping GIF with its own palette (diff-weighted so moving parts get the colours).
+    "pingpong" plays the clip forwards and then backwards, which loops without a jump for clips whose start
+    and end do not match (the reversed half drops its first frame so the turn has no doubled frame)."""
+    base = f"fps={fps:g},scale={width}:-2:flags=lanczos"
+    palette = "split[x][y];[x]palettegen=stats_mode=diff[p];[y][p]paletteuse=dither=bayer:bayer_scale=4"
+    if mode == "pingpong":
+        graph = f"[0:v]{base},split[a][b];[b]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[r];[a][r]concat=n=2:v=1:a=0,{palette}"
+    else:
+        graph = f"[0:v]{base},{palette}"
+    return ["-v", "error", "-y", *_input(src), "-filter_complex", graph, "-loop", "0", str(out)]
+
+
+async def make_gif(src: Path, *, mode: str = "loop", width: int = 480, fps: float = 15.0) -> bytes:
+    ffmpeg = require_ffmpeg()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "clip.gif"
+        await _run(ffmpeg, *gif_args(src, out, mode=mode, width=width, fps=fps))
+        return out.read_bytes()
+
+
 async def join_segments(segments: list[Path], name: str) -> Path:
     """Concatenate clips, dropping the first frame of every later clip (it repeats the previous clip's last frame)."""
     ffmpeg = require_ffmpeg()
