@@ -9,16 +9,16 @@ RUN git init && git remote add origin https://github.com/Niko1221/Strata.git \
     && git fetch --depth 1 origin 5b5df5c206da229f3b68069034b8f85d7eff482b \
     && git checkout --detach FETCH_HEAD
 # Compile only. Full setup needs a visible GPU and can acquire model files.
-# Limit memory-heavy nvcc tasks independently of the overall Ninja parallelism.
+# Qwen4 GGUF uses the main strata executable compiled for the q4_lite geometry.
 ARG STRATA_JOBS=18
-RUN --mount=type=cache,id=strata-0232-sm70,target=/build,sharing=locked \
+RUN --mount=type=cache,id=strata-0232-sm70-q4lite,target=/build,sharing=locked \
     cmake -G Ninja -S engine -B /build -DCMAKE_BUILD_TYPE=Release \
-      -DSTRATA_BUILD_TESTS=OFF -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON \
+      -DSTRATA_GEOMETRY=q4_lite -DSTRATA_BUILD_TESTS=OFF -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON \
       -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_EXPERIMENTAL_SM60=ON \
       -DCMAKE_CUDA_ARCHITECTURES=70 -DCMAKE_CUDA_COMPILER="$STRATA_NVCC" \
       -DSTRATA_ISA_FLOOR="$STRATA_ISA_FLOOR" -DSTRATA_PORTABLE=OFF \
-    && sed -i '/^build .*: CUDA_COMPILER__/a\  pool = cuda_compile' /build/build.ninja \
-    && printf '\npool cuda_compile\n  depth = 6\n' >> /build/CMakeFiles/rules.ninja \
+    && grep -Fx 'STRATA_GEOMETRY:STRING=q4_lite' /build/CMakeCache.txt \
+    && grep -F 'q4_lite.hpp' /build/strata_geometry/strata/core/geometry_selected.hpp \
     && cmake --build /build --target strata -j "$STRATA_JOBS" \
     && mkdir -p terminal/engine-cuda12 \
     && cp /build/strata /build/CMakeCache.txt terminal/engine-cuda12/ \

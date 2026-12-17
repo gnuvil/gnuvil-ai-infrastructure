@@ -26,7 +26,7 @@
   GPU 없는 빌드는 strata 타깃만 컴파일하고 파일 준비에는 같은 릴리스의 setup.py 함수를 직접 호출한다.
   바이너리의 SM70 ELF와 CUDA 12 동적 의존성은 빌드 중 cuobjdump와 readelf로 검사한다.
   런타임 분기용 AVX2·AVX512 오브젝트도 컴파일되므로 SIGILL 여부는 추후 실기 확인이 필요하다.
-- Ninja 전체 18개, CUDA 동시 6개 상한이다. 다른 작업과 겹치거나 메모리 압력이 높으면
+- STRATA_GEOMETRY=q4_lite로 통합 strata를 빌드한다. Ninja 병렬도 기본값은 18이며 CUDA 작업도 같은 한도를 사용한다. 다른 작업과 겹치거나 메모리 압력이 높으면
   STRATA_JOBS를 줄인다. 팬·전력·드라이버 정책은 바꾸지 않는다.
 
 아래는 Ubuntu VM에서 sudo 권한으로 재현할 때의 명령이다. 운영 checkout을 전환하지 않는다.

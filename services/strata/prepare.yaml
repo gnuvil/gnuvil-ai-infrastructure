@@ -2,7 +2,7 @@
 name: gnuvil-strata-prepare
 services:
   prepare:
-    image: gnuvil-ai/strata:0.2.32-cu129-sm70
+    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lite
     platform: linux/amd64
     pull_policy: never
     restart: "no"
