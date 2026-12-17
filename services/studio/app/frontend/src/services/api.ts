@@ -374,7 +374,8 @@ export interface VideoParams {
 
 // 'animate' = Wan 2.2 Animate 14B (pose and facial expression); the others drive Wan 2.2 Fun 5B Control
 // 'scail' = SCAIL-2 (reads the clip directly, no skeleton)
-export type VideoControlType = 'animate' | 'scail' | 'pose' | 'depth' | 'canny' | 'none'
+// 'scail_replace' = SCAIL-2 replacement: the clip's scene stays and its person becomes the character
+export type VideoControlType = 'animate' | 'scail' | 'scail_replace' | 'pose' | 'depth' | 'canny' | 'none'
 
 export interface VideoModelsInfo {
   available: boolean

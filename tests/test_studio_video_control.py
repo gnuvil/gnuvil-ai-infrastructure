@@ -237,6 +237,16 @@ class ScailTests(unittest.TestCase):
         self.assertEqual(wf["8"]["inputs"]["samples"], ["3", 0])
         self.assertFalse(any(n["class_type"] == "DWPreprocessor" for n in wf.values()))
 
+    def test_replacement_mode_flips_both_switches(self):
+        wf = build_video_scail_workflow(
+            prompt="x", negative_prompt="", unet=SCAIL, lora=DISTILL, dpo_lora=None, clip_vision=VISION,
+            sam_checkpoint=SAM, text_encoder=TE, vae="wan_2.1_vae.safetensors", width=576, height=320, length=49,
+            seed=5, fps=16.0, control_video_name="c.mp4", image_name="girl.png", replace=True,
+        )[0]
+        self.assertTrue(wf["14"]["inputs"]["replacement_mode"])
+        self.assertTrue(wf["32"]["inputs"]["replacement_mode"])
+        self.assertFalse(self.build()["32"]["inputs"]["replacement_mode"])
+
     def test_without_the_dpo_lora(self):
         wf = self.build(dpo=None)
         self.assertNotIn("27", wf)
@@ -436,6 +446,14 @@ class ControlJobTests(unittest.TestCase):
         made = video.db.create_generation.call_args.kwargs
         self.assertEqual((made["model"], made["steps"], made["cfg"], made["sampler"]), (SCAIL, 6, 1.0, "euler"))
         self.assertEqual(kwargs["stage_names"], video.SCAIL_STAGE_NAMES)
+
+    def test_scene_replacement_keeps_the_clip_shape(self):
+        # a square character picture, a portrait phone clip: the clip's scene decides the shape
+        self.run_job(control_type="scail_replace", file=FakeUpload("girl.png", png()))
+        wf = self.enqueued[0][0]
+        self.assertTrue(wf["14"]["inputs"]["replacement_mode"])
+        self.assertLess(wf["14"]["inputs"]["width"], wf["14"]["inputs"]["height"])
+        self.assertEqual(video.db.create_generation.call_args.kwargs["model"], SCAIL)
 
     def test_scail_needs_a_character_image_and_sam3(self):
         with self.assertRaises(HTTPException) as caught:

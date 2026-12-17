@@ -697,8 +697,11 @@ def build_video_scail_workflow(
     fps: float,
     control_video_name: str,
     image_name: str,
+    replace: bool = False,
 ) -> tuple[dict, int]:
     """SCAIL-2 (Wan 2.1 14B) in animation mode: the character in `image_name` performs the driving clip.
+    With `replace` (replacement mode) the clip's own scene is kept and only the tracked person in it is
+    swapped for the character, the mode ComfyUI's SCAIL-2 template is built around.
     The model reads the clip's frames directly, so there is no skeleton step that can fail on drawn or
     oddly proportioned characters. What it needs instead is to know which pixels are the performer: SAM 3
     tracks "human" through the clip and finds it in the character image, and SCAIL2ColoredMask paints both
@@ -734,14 +737,14 @@ def build_video_scail_workflow(
         "32": {
             "class_type": "SCAIL2ColoredMask",
             "inputs": {"driving_track_data": ["30", 0], "ref_track_data": ["31", 0], "object_indices": "",
-                       "sort_by": "left_to_right", "replacement_mode": False},
+                       "sort_by": "left_to_right", "replacement_mode": replace},
         },
         "14": {
             "class_type": "WanSCAILToVideo",
             "inputs": {
                 "positive": ["6", 0], "negative": ["7", 0], "vae": ["13", 0],
                 "width": width, "height": height, "length": length, "batch_size": 1,
-                "pose_video": ["16", 0], "pose_video_mask": ["32", 0], "replacement_mode": False,
+                "pose_video": ["16", 0], "pose_video_mask": ["32", 0], "replacement_mode": replace,
                 "pose_strength": 1.0, "pose_start": 0.0, "pose_end": 1.0,
                 "reference_image": ["12", 0], "reference_image_mask": ["32", 1], "clip_vision_output": ["19", 0],
                 "video_frame_offset": 0, "previous_frame_count": 5,
