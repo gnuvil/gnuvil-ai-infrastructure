@@ -463,6 +463,8 @@ class ControlJobTests(unittest.TestCase):
         wf = self.enqueued[0][0]
         self.assertTrue(wf["14"]["inputs"]["replacement_mode"])
         self.assertLess(wf["14"]["inputs"]["width"], wf["14"]["inputs"]["height"])
+        self.assertEqual(wf["32"]["inputs"]["ref_track_data"], ["35", 0])  # whole picture: no blotches
+        self.assertEqual(wf["35"]["class_type"], "SolidMask")
         self.assertEqual(video.db.create_generation.call_args.kwargs["model"], SCAIL)
 
     def test_scail_needs_a_character_image_and_sam3(self):

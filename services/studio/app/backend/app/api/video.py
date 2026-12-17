@@ -766,6 +766,10 @@ async def create_video_job(
             image_name=image_name,
             replace=control_type == SCAIL_REPLACE,
         )
+        if control_type == SCAIL_REPLACE and "ref_mask" not in tune:
+            # A/B on 2026-12-18 (white-background picture, white blouse): the SAM mask left black blotches
+            # (#2411), a grown mask a white sticker outline (#2414), the whole picture came out clean (#2415).
+            apply_scail_ref_mask(workflow, "full")
     elif control_name is not None:
         workflow, seed_used = build_video_control_workflow(
             prompt=prompt,
