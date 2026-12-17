@@ -4,6 +4,7 @@ import {
   getVideoModels,
   videoInterpolate,
   videoUpscale,
+  videoGifUrl,
   getUpscaleModels,
   upscaleImage,
   getLoraInfo,
@@ -2199,6 +2200,21 @@ function App() {
                           <button className="chip" onClick={() => upscaleVideo(m.generationId!)}>
                             🔍 2배 업스케일 (SeedVR2, 몇 분)
                           </button>
+                        )}
+                        {m.generationId && (
+                          <>
+                            <a className="chip" href={videoGifUrl(m.generationId)} download title="반복 재생되는 GIF로 받기 (480px, 15fps)">
+                              🎞 GIF로 받기
+                            </a>
+                            <a
+                              className="chip"
+                              href={videoGifUrl(m.generationId, 'pingpong')}
+                              download
+                              title="앞으로 재생한 뒤 거꾸로 돌아오는 GIF: 처음과 끝이 달라도 끊김 없이 반복돼요"
+                            >
+                              🔁 왕복 GIF
+                            </a>
+                          </>
                         )}
                       </div>
                     </>

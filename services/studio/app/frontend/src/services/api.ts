@@ -387,6 +387,11 @@ export interface VideoModelsInfo {
   scail_model?: string | null
 }
 
+/** Download URL of a finished video as a looping GIF; "pingpong" plays it forwards and then backwards. */
+export function videoGifUrl(generationId: number, mode: 'loop' | 'pingpong' = 'loop'): string {
+  return `/api/video_gif?generation_id=${generationId}&mode=${mode}`
+}
+
 export async function videoUpscale(generationId: number, scale = 2): Promise<GenerateResponse> {
   const res = await fetch('/api/video_upscale', {
     method: 'POST',
