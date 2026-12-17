@@ -31,6 +31,16 @@ class BatchMergeTests(unittest.TestCase):
     def setUp(self):
         qs._actors.clear()
         qs._cancel_requested.clear()
+        self._max_batch = qs.MAX_BATCH
+        qs.MAX_BATCH = 4  # off by default; STUDIO_MAX_BATCH=4 turns it on
+
+    def tearDown(self):
+        qs.MAX_BATCH = self._max_batch
+
+    def test_off_by_default(self):
+        self.assertEqual(self._max_batch, 1)
+        qs.MAX_BATCH = 1
+        self.assertEqual(qs.take_batch_siblings(self.job(1, 100), collections.deque([self.job(2, 101)])), [])
 
     def job(self, gid, seed, actor="alice", **changes):
         wf = copy.deepcopy(TXT2IMG)
@@ -86,6 +96,13 @@ class ModelSwitchTests(unittest.TestCase):
         self.assertTrue(qs.switches_model(video))
         upscale_only = {"2": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x.pth"}}}
         self.assertFalse(qs.switches_model(upscale_only))
+
+    def test_plenty_of_ram_skips_the_drop(self):
+        gb = 1024**3
+        self.assertTrue(qs.keeps_models_on_switch(40 * gb, free_before=False))
+        self.assertFalse(qs.keeps_models_on_switch(12 * gb, free_before=False))  # the old 15 GB VM
+        self.assertFalse(qs.keeps_models_on_switch(40 * gb, free_before=True))  # video and Qwen still drop
+        self.assertFalse(qs.keeps_models_on_switch(None, free_before=False))  # no reading: drop to be safe
 
 
 if __name__ == "__main__":
