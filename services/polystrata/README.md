@@ -60,11 +60,20 @@ sudo python3 -B scripts/polystrata.py
 
 호스트 127.0.0.1:8093의 별도 키로 /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens를 사용한다. 기존 8092 클라이언트는 주소와 키를 변경해야 한다. qwen4-35b-a3b, qwen4-cyber, gemma4-26b-a4b 별칭을 지원한다. API는 switch_on_request로 지정한 모델을 선택한다. 공식 gate가 작업 종료를 기다린다. 웹에서 명시적 전환은 스트림이나 대기 요청, 다른 전환이 있으면 409, drain 중에는 503이다. 202 뒤에는 상태를 폴링한다. 브라우저가 끊겨도 로드를 계속하고 실패 시 upstream이 이전 엔진을 다시 시작한다. 이전 ID와 loaded가 확인되어야 restored로 표시한다. unverified인 경우 운영 전환을 중단하고 로그와 사용권을 확인한다.
 
-## 임시 내부망 API
+## 사용권에 연동된 내부망 API
 
-VM에서 sudo로 `bash services/polystrata/lan/install.sh`를 실행하면 독립 Nginx와 systemd 유닛을 설치하고 문법을 검사한다. 설치 시 시작하거나 부팅 시 자동 실행하지 않는다. 설치된 파일이 현재 버전과 다르면 덮어쓰기 전에 중지한다. 업데이트는 차이를 검토한 뒤 운영자가 진행한다.
+내부망 클라이언트에서 `http://192.168.50.14:8093/v1`을 사용한다. 키는 필요 없고 SDK가 필수로 요구하면 임의 값을 쓴다. 허용 대역의 다른 사용자도 활성 사용권으로 추론하고 모델을 바꿀 수 있다. 사용자별 소유권을 확인하지 않는 평문 HTTP이므로 신뢰된 LAN에서만 사용한다.
 
-검증용 사용권으로 **새 이미지**가 실행되고 준비된 뒤에만 `sudo systemctl start gnuvil-polystrata-lan-proxy`를 사용한다. 로컬 SDK의 Base URL은 `http://192.168.50.14:8093/v1`이다. 클라이언트 키는 필요 없고 SDK에서 요구하면 임의 값을 쓴다. 허용 대역의 다른 사용자도 활성 사용권에 요청을 보내 모델을 바꿀 수 있다. 사용자별 신원·소유권을 확인하지 않는 임시 경로이며 평문 HTTP이므로 신뢰된 LAN에서만 사용한다. VPN이 다른 출발지 대역을 쓰면 기본 차단된다. 종료는 `sudo systemctl stop gnuvil-polystrata-lan-proxy`로 한다. 키 교체 후에는 프록시를 재시작한다.
+systemd 서비스는 부팅 후 대기한다. 0.5초마다 로컬 제어 소켓과 플랫폼 SQLite의 사용권을 읽기 전용으로 확인한다. 컨테이너 정보가 기록된 유효한 PolyStrata 사용권이 ready인 동안에만 Nginx를 실행한다. 예약 대기나 모델 최초 로딩 중에는 열지 않는다. 반납·만료·복구 대기 또는 상태 조회 실패 시 다음 검사에서 SIGQUIT으로 신규 연결을 닫고 기존 응답은 마치도록 한다. 컨트롤러가 재검증을 마치면 다시 열린다. 모델 자체의 종료와 GPU 반환은 기존 스케줄러가 담당한다.
+
+AI VM 배포 디렉터리에서 운영자가 다음 명령으로 설치한다. 수동 실행용 기존 유닛은 원본 해시가 일치할 때만 교체한다. 다른 변경이 있거나 이미 실행 중이면 설치를 중단한다.
+
+```sh
+sudo bash services/polystrata/lan/install.sh
+sudo systemctl enable --now gnuvil-polystrata-lan-proxy
+```
+
+프록시를 끄려면 `sudo systemctl disable --now gnuvil-polystrata-lan-proxy`를 실행한다. 키 교체 후에는 해당 유닛을 재시작한다. 유닛이 active여도 사용권이 없으면 8093의 LAN 리스너는 닫혀 있다. VM 일반 사용자로 `cd services/polystrata/lan && PATH=/usr/sbin:$PATH python3 -m unittest test_lease_proxy`를 실행하면 임시 DB와 루프백의 모의 API를 이용해 검사한다.
 
 - 192.168.50.0/24에서 VM IP로 접속하는 비브라우저 클라이언트만 허용한다. 외부 NPM(.8), 다른 네트워크, 브라우저 Origin, 임의 Host를 거절한다. 도메인이나 인터넷 포트 포워딩을 추가하지 않는다.
 - 위 다섯 /v1 경로만 중계한다. /api/models, /api/models/load, /health와 관리 소켓은 공개하지 않는다. 기존 인증과 drain은 로컬 게이트웨이에서 계속 적용한다. 프록시가 서버 키를 시작 시 root 전용 /run 파일로 읽어 주입한다. 실제 키를 저장소나 클라이언트로 보내지 않는다.
