@@ -119,6 +119,35 @@ class LlamaRestartTests(unittest.TestCase):
         self.assertEqual(self.lease_row()["expires_at"], self.expires)
         self.assertEqual(self.queue.snapshot(ADMIN)["active"]["restart"]["result"], "done")
 
+    def test_staged_strata_switch_only_after_idle_and_preserves_lease(self):
+        self.runtime.builtins["strata"] = "Strata"
+        self.runtime.gpu_policy["services"]["strata"] = {
+            "mode": "service", "probe_socket": "/run/gnuvil-strata/lifecycle.sock"}
+        original = self.inspect
+
+        def inspect_strata(cid):
+            obj = original(cid)
+            obj["Config"]["Labels"]["com.docker.compose.service"] = "strata"
+            return obj
+
+        self.runtime._inspect = inspect_strata
+        proof = self.runtime._proof("strata")
+        with self.store.transaction() as db:
+            db.execute("UPDATE builtin_gpu_leases SET service='strata', workload=? WHERE lease_id=?",
+                       (json.dumps(proof), self.lease))
+        self.gpu.stop_targets.side_effect = lambda *args, **kwargs: self.state.update(Status="exited")
+        self.gpu.run.side_effect = lambda cmd: self.state.update(Status="running", StartedAt=timestamp(self.now))
+        self.gpu.wait_until.side_effect = lambda predicate, seconds, message: self.assertTrue(predicate(), message)
+        switched = Mock(side_effect=lambda: self.assertEqual(self.state["Status"], "exited"))
+        self.assertTrue(self.runtime.restart_bound_service(
+            "strata", self.lease, self.now + timedelta(minutes=25), lambda seconds: seconds == 600,
+            before_start=switched))
+        switched.assert_called_once()
+        self.gpu.run.assert_called_once_with(("docker", "start", "--", self.container_id))
+        self.assertEqual(self.lease_row()["expires_at"], self.expires)
+        self.assertEqual(self.lease_row()["status"], "ready")
+        self.assertEqual(json.loads(self.runtime._binding(self.lease)["workload"]), self.runtime._proof("strata"))
+
     def test_busy_service_is_never_stopped(self):
         self.probe.return_value["busy"] = True
         self.queue.request_restart(ADMIN, self.lease, self.runtime)

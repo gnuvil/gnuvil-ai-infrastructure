@@ -1,6 +1,6 @@
 # Strata · Tesla V100 운영 준비
 
-2026-12-16 기준 운영 트래픽은 llama.cpp에 유지한다. 포털의 서비스 목록과 상세 화면에 Strata를 표시한다.
+2026-12-17 기준 기존 llama.cpp와 별도 GPU 사용권으로 운영한다. 포털의 서비스 목록과 상세 화면에 Strata를 표시한다.
 [availability.json](availability.json)의 enabled가 false이면 GPU 신청·예약 대상에서 제외하고,
 운영자 start / restart, GPU 전환과 컨테이너의 엔진 실행을 차단한다.
 메모리 증설로 자동 해제되지 않는다. 준비 도구와 정상 종료는 계속 사용할 수 있다.
@@ -13,7 +13,7 @@
   [고정 소스](https://github.com/Niko1221/Strata/tree/5b5df5c206da229f3b68069034b8f85d7eff482b),
   Engine 0.1.81, Control 0.1.82. 서버 별도 checkout은 /opt/gnuvil-ai-strata.
 - VM에서 Ubuntu 26.04.1 LTS, E5-2680 v2 20 vCPU, NUMA 2개, AVX와 F16C,
-  AVX2·FMA 없음, RAM 약 15 GiB, swap 4 GiB, V100 PCIe 16384 MiB,
+  AVX2·FMA 없음, 증설 후 RAM 약 50 GiB, swap 4 GiB, V100 PCIe 16384 MiB,
   드라이버 580.196.07을 확인했다. 호스트 nvcc는 PATH에 없다. Proxmox 물리 메모리와
   ballooning은 게스트에서 확정할 수 없다.
 - 이미지 안에서 Ubuntu 24.04, CUDA 12.9.1 devel, 시스템 Python 3.12, uv sync --locked.
@@ -58,23 +58,39 @@ sudo git checkout --detach "$REV"
 
 ## 원본과 생성 파일
 
-llama.cpp models.ini가 참조하는 /srv/ai-data/models/llamacpp 아래 두 파일만 읽기 전용으로 연결한다.
-GGUF 헤더와 SHA-256으로 확인한 조합이다.
+오프라인 준비 컨테이너가 /srv/ai-data/models/llamacpp 아래 다음 원본을 읽기 전용으로 연결한다.
 
-| 파일 | 크기와 내용 | SHA-256 |
-|---|---|---|
-| Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf | 15,537,914,144 B, GGUF v3, qwen4exp, split 0/2, 911 tensors, 41 blocks, 256 experts, context 1048576 | 187f5736fdbb6e5a9446ac3b84f3f161a5c031fb29ebd0d413d62b7ed3d5457d |
-| engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file | 11,520,258,240 B, GGUF v3, 독립 split 0/1, per_layer_token_embd.weight 128 × 160003584, type 20 | da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b |
+| 파일 | SHA-256 |
+|---|---|
+| private/qwen4-abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf | 8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3 |
+| loras/qwen4-35b-a3b-multilingual-fix.gguf | b126f7b39ce909caab34ba9ab9eb5eb5d69d360bbd56f5367326f49e48979554 |
+| engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file | da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b |
 
-본체는 [공식 카탈로그](https://github.com/Niko1221/Strata/blob/v0.2.32/terminal/strata_control/qwen4_family.py)의
-ISTA-DASLab GSQ-RCO-IQ3_XXS 이전 해시(mtp_patch.old_sha256)와 일치한다.
-SC117 abliterated는 다른 파일이다. blk.40의 기존 MTP를 그대로 추출한다.
-원본 패치와 별도 MTP 취득은 하지 않는다. 기존 llama.cpp의 LoRA와 mmproj는 적용하지 않는다.
+[공식 카탈로그](https://github.com/Niko1221/Strata/blob/v0.2.32/terminal/strata_control/qwen4_family.py)의
+SC117 본체와 내장 blk.40 MTP를 사용한다. llama.cpp의 Multilingual Fix v3.1은 output.weight만
+수정한다. --lora 기본 강도 1.0과 alpha/rank = 37/37을 적용한다. Q6_K를 FP32로 풀어
+B @ A를 더한 뒤 Q8_0으로 저장하고 --native-head-gguf로 전달한다. 런타임 LoRA와 반올림
+차이가 생기고 출력층에 약 116 MiB가 추가된다. 웹 UI는 /v1/models에서 모델명을 가져온다.
+
+활성 사용권이 있을 때는 VM의 현재 release 루트에서 운영자가 다음 순서로 교체한다.
+준비가 끝나기 전에는 활성 설정을 바꾸지 않는다. 같은 SC117 모델을 이미 사용 중이면
+해당 준비 디렉터리를 다시 쓰지 말고 서비스를 중지한 뒤 일반 prepare 절차를 따른다.
+
+```bash
+sudo flock -n /run/gnuvil-strata-prepare.lock docker compose -f services/strata/prepare.yaml run --rm --no-deps -T prepare --stage
+sudo python3 -B scripts/strata.py activate --lease "${LEASE_ID:?current Strata lease}"
+curl -fsS http://127.0.0.1:8092/health
+```
+
+activate는 GPU 잠금 안에서 준비 상태, 사용권, 종료까지 600초 초과, 요청 없음, 동일 컨테이너와
+이미지를 확인한다. 기존 설정은 /srv/ai-data/state/strata/strata-qwen4.previous.json에 보존한다.
+롤백할 때는 사용권 반환과 서비스 중지를 확인하고 이 파일을 strata-qwen4.json으로 복원한 뒤 다시 신청한다.
+기존 ISTA 본체와 준비 데이터는 그대로 유지한다.
 
 Engram은 제작자를 확인할 수 없는 독립 파일이다. 카탈로그의 GSQ 기본 Q8_0 및
 Unsloth IQ4_NL 샤드 해시와 다르다. 단순 파일명 검색에 의존하지 않고 setup의
 --gguf-file 처리 함수 own_file_map으로 shard1과 shard2 역할을 지정한다.
-두 해시가 모두 맞아야 준비한다. 이 조합의 출력 품질과 엔진 호환성은 미검증이다.
+세 해시가 모두 맞아야 준비한다. 한자 혼입 감소 정도는 별도 출력 평가가 필요하다.
 
 prepare는 네트워크와 GPU 없이 /srv/ai-data/state/strata를 /data로 연결한다.
 prepared/<본체 SHA>/에 trunk, pack/native_experts.txt, pack/tokenizer,

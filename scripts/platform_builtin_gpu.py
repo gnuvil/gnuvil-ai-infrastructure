@@ -143,30 +143,30 @@ class BuiltinRuntime(GpuDockerRuntime):
         self._owned_builtin(row)
         return True
 
-    def reconcile_restart(self, lease_id):
-        """Under the GPU lock, rebind only the same live llama.cpp container."""
+    def reconcile_restart(self, lease_id, *, service="llamacpp"):
+        """Under the GPU lock, rebind only the same live container."""
         row = self._binding(lease_id)
-        if row is None or row["service"] != "llamacpp" or not row["workload"]:
+        if service not in {"llamacpp", "strata"} or row is None or row["service"] != service or not row["workload"]:
             return False
         previous = json.loads(row["workload"])
-        observed = self._proof("llamacpp", local_only=True)
-        if observed["targets"].keys() != {"llamacpp"} or previous["targets"].keys() != {"llamacpp"}:
+        observed = self._proof(service, local_only=True)
+        if observed["targets"].keys() != {service} or previous["targets"].keys() != {service}:
             return False
-        container_id, image, started = observed["targets"]["llamacpp"]
-        old_id, old_image, old_started = previous["targets"]["llamacpp"]
+        container_id, image, started = observed["targets"][service]
+        old_id, old_image, old_started = previous["targets"][service]
         if (observed["gpu"] != previous["gpu"]
                 or (container_id, image) != (old_id, old_image)
                 or datetime.fromisoformat(started) < datetime.fromisoformat(old_started)
                 or self._running_gpu_containers() != {container_id}):
             return False
-        spec = self._spec("llamacpp")
+        spec = self._spec(service)
         try:
             activity = probe(spec)
             if not activity["ready"] or activity["drained"] or not http_ready(spec):
                 return False
         except (OSError, ValueError, ControlRefused):
             return False
-        if self._proof("llamacpp", local_only=True) != observed or self._running_gpu_containers() != {container_id}:
+        if self._proof(service, local_only=True) != observed or self._running_gpu_containers() != {container_id}:
             return False
         with self.store.transaction() as db:
             changed = db.execute("""UPDATE builtin_gpu_leases SET workload=?, work_status=?, checked_at=?, exit_code=NULL
@@ -188,17 +188,21 @@ class BuiltinRuntime(GpuDockerRuntime):
         return now < finished + timedelta(seconds=self.gpu_policy.get("ready_timeout_seconds", 120))
 
     def restart_llamacpp(self, lease_id, deadline, may_start):
+        return self.restart_bound_service("llamacpp", lease_id, deadline, may_start)
+
+    def restart_bound_service(self, service, lease_id, deadline, may_start, *, before_start=None):
+        """Caller holds the GPU lock. Never substitute a different container or image."""
         row = self._binding(lease_id)
-        if row is None or row["service"] != "llamacpp":
-            raise TakedownRefused("llama.cpp 사용권을 확인할 수 없습니다.")
-        ready_seconds = self.gpu_policy.get("ready_timeout_seconds", 120)
+        if service not in {"llamacpp", "strata"} or row is None or row["service"] != service:
+            raise TakedownRefused("GPU 서비스 사용권을 확인할 수 없습니다.")
+        ready_seconds = 600 if service == "strata" else self.gpu_policy.get("ready_timeout_seconds", 120)
         if not may_start(ready_seconds):
             raise TakedownRefused("사용권이 반환 중이거나 종료가 가까워 재시작할 수 없습니다.")
-        spec = self._spec("llamacpp")
+        spec = self._spec(service)
         proof = self._owned_builtin(row)
-        container_id = proof["targets"]["llamacpp"][0]
-        if proof["targets"].keys() != {"llamacpp"} or self._proof("llamacpp", local_only=True) != proof:
-            raise TakedownRefused("실행 중인 llama.cpp 컨테이너가 사용권과 일치하지 않습니다.")
+        container_id = proof["targets"][service][0]
+        if proof["targets"].keys() != {service} or self._proof(service, local_only=True) != proof:
+            raise TakedownRefused("실행 중인 GPU 서비스 컨테이너가 사용권과 일치하지 않습니다.")
         state = probe(spec)
         if not state["ready"] or state["busy"] or state["drained"]:
             raise TakedownRefused("진행 중인 요청이 있거나 새 요청이 차단되어 재시작하지 않았습니다.")
@@ -209,14 +213,16 @@ class BuiltinRuntime(GpuDockerRuntime):
         self._owned_builtin(row)
         remaining = (deadline - utcnow()).total_seconds() - ready_seconds
         stop_policy = {**self.gpu_policy, "stop_timeout_seconds": min(self.gpu_policy["stop_timeout_seconds"], max(0, remaining))}
-        self.gpu.stop_targets(self.project, [spec], stop_policy, self.compose, expected={"llamacpp": container_id})
+        self.gpu.stop_targets(self.project, [spec], stop_policy, self.compose, expected={service: container_id})
         self.gpu.wait_until(self.gpu_idle, self.gpu_policy["idle_timeout_seconds"], "GPU return not verified")
-        if self._proof("llamacpp", running=False) != proof:
-            raise WorkloadChanged("llama.cpp container changed during restart")
+        if self._proof(service, running=False) != proof:
+            raise WorkloadChanged("재시작 중 GPU 컨테이너가 변경됐습니다.")
         if not may_start(ready_seconds):
             return False  # The same container is stopped and the GPU is idle.
+        if before_start is not None:
+            before_start()
         self.gpu.run((*self.gpu.DOCKER, "start", "--", container_id))
-        self.gpu.wait_until(lambda: self.reconcile_restart(lease_id), ready_seconds, "llama.cpp readiness not verified")
+        self.gpu.wait_until(lambda: self.reconcile_restart(lease_id, service=service), ready_seconds, "GPU 서비스의 준비 상태를 확인할 수 없습니다.")
         return True
 
     def _record(self, lease_id, status, code=None):

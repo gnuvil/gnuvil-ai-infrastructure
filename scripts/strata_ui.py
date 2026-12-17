@@ -11,7 +11,6 @@ from fastapi.staticfiles import StaticFiles
 WEB = Path("/app/strata-web")
 KEY = Path("/run/secrets/strata")
 GATEWAY = "http://strata:8092"
-MODEL = "qwen4-35b-a3b-gsq-rco-iq3_xxs"
 
 
 def configure_strata(app, call, cookie):
@@ -56,9 +55,13 @@ def configure_strata(app, call, cookie):
                 result = await client.get(GATEWAY + "/health")
                 result.raise_for_status()
                 state = result.json()
-        except (httpx.HTTPError, ValueError):
+                models = await client.get(GATEWAY + "/v1/models",
+                                          headers={"Authorization": "Bearer " + KEY.read_text().strip()})
+                models.raise_for_status()
+                model = models.json()["data"][0]["id"]
+        except (httpx.HTTPError, ValueError, OSError, KeyError, IndexError, TypeError):
             raise HTTPException(503, "Strata를 준비하고 있습니다.")
-        return {"model": MODEL, "family": "qwen4", "images": False, "max_context": 262144,
+        return {"model": model, "family": "qwen4", "images": False, "max_context": 262144,
                 "loaded": state.get("loaded") is True, "busy": state.get("busy") is True}
 
     @app.post("/strata/v1/chat/completions", dependencies=access)
