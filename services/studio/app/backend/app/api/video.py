@@ -57,6 +57,9 @@ FAST_GGUF_HINTS = ("wan", "5b")  # Wan 2.2 TI2V 5B GGUF (e.g. Wan2.2-TI2V-5B-Q8_
 _WAN_VARIANT = re.compile(r"(^|[-_. /])(fun|vace|control|camera|animate|s2v|scail)([-_. ]|$)")
 CONTROL_LABELS = {"pose": "포즈", "depth": "깊이", "canny": "윤곽선", "none": "그대로"}
 CONTROL_MAX_BYTES = 200 * 1024 * 1024
+# "고해상도" for the 14B motion models: 704x704 (or the same area in the image's shape). On the V100 a 3 s
+# SCAIL-2 clip took ~510 s instead of ~300 s and came out clearly sharper (finer lines, cleaner hands).
+MOTION_HD_PIXELS = 704 * 704
 ANIMATE = "animate"  # control_type for Wan 2.2 Animate 14B (pose + face expression) instead of Fun 5B Control
 SCAIL = "scail"  # control_type for SCAIL-2 (raw driving video, no skeleton; SAM 3 masks say who the performer is)
 SCAIL_STAGE_NAMES = {
@@ -439,6 +442,7 @@ async def create_video_job(
     control_type: str = "pose",
     control_start: float = 0.0,
     tuning: Optional[str] = None,
+    hd: bool = False,
 ) -> GenerateResponse:
     """Image-to-video when a file or source_generation_id is given, text-to-video otherwise.
 
@@ -634,7 +638,8 @@ async def create_video_job(
             if source_size is None:  # no character image: keep the reference video's shape
                 source_size = (info["width"], info["height"])
 
-        w, h = fit_size(width, height, source_size, tune.get("max_pixels", MAX_PIXELS))
+        pixel_budget = MOTION_HD_PIXELS if hd and big else MAX_PIXELS
+        w, h = fit_size(width, height, source_size, tune.get("max_pixels", pixel_budget))
         frames = normalize_length(length, HQ_MAX_FRAMES if use_hq or big else MAX_FRAMES)
 
         if control_src is not None:
@@ -882,6 +887,7 @@ async def video_generate(
     control_type: str = Form("pose"),
     control_start: float = Form(0.0),
     tuning: Optional[str] = Form(None),
+    hd: bool = Form(False),
 ):
     """Image-to-video when a file or source_generation_id is given, text-to-video otherwise; with control_file
     the clip follows the reference video's motion (pose, depth, canny or none = already a control video)."""
@@ -912,12 +918,13 @@ async def video_generate(
             "control_type": control_type if control_file else None,
             "control_start": control_start if control_file else None,
             "tuning": tuning or None,
+            "hd": hd or None,
         },
     )
     return await create_video_job(
         prompt, negative_prompt, seed, steps, cfg, width, height, length, fps, quality, segments, interpolate,
         video_model, text_encoder, video_vae, parent_image_id, source_generation_id, file, end_file,
-        end_generation_id, control_file, control_type, control_start, tuning,
+        end_generation_id, control_file, control_type, control_start, tuning, hd,
     )
 
 

@@ -368,6 +368,8 @@ export interface VideoParams {
   controlType?: VideoControlType
   /** seconds into the reference video where the motion starts */
   controlStart?: number
+  /** 704 px instead of 576 px for the 14B motion models (sharper, about 1.7x slower) */
+  hd?: boolean
 }
 
 // 'animate' = Wan 2.2 Animate 14B (pose and facial expression); the others drive Wan 2.2 Fun 5B Control
@@ -460,6 +462,7 @@ export async function videoGenerate(params: VideoParams): Promise<GenerateRespon
     form.set('control_file', params.controlFile)
     form.set('control_type', params.controlType ?? 'pose')
     form.set('control_start', String(params.controlStart ?? 0))
+    if (params.hd) form.set('hd', 'true')
   }
   const res = await fetch('/api/video_generate', { method: 'POST', body: form })
   return handleJson<GenerateResponse>(res)
