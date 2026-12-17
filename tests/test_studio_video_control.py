@@ -366,6 +366,8 @@ class ControlJobTests(unittest.TestCase):
         self.patches = [
             mock.patch.object(video, "comfyui_client", client),
             mock.patch.object(video, "UPLOADS_DIR", Path(self.tmp.name)),
+            # motion jobs keep their reference clip in OUTPUTS_DIR; never let a test write into the real one
+            mock.patch.object(video, "OUTPUTS_DIR", Path(self.tmp.name)),
             mock.patch.object(video.queue_service, "enqueue", enqueue),
             mock.patch.object(video.db, "create_generation", return_value=88),
             mock.patch.object(video_extend, "require_ffmpeg", return_value="ffmpeg"),
@@ -514,9 +516,9 @@ class ControlJobTests(unittest.TestCase):
         self.assertEqual(self.enqueued[0][0]["15"]["inputs"]["file"], "control_idle.mp4")
 
     def test_the_trimmed_reference_is_kept_for_side_by_side(self):
-        with mock.patch.object(video, "OUTPUTS_DIR", Path(self.tmp.name)):
-            self.run_job(control_type="scail", file=FakeUpload("girl.png", png()))
-            self.assertEqual(video.motion_ref_path(88).read_bytes(), b"trimmed")
+        self.run_job(control_type="scail", file=FakeUpload("girl.png", png()))
+        self.assertEqual(video.motion_ref_path(88), Path(self.tmp.name) / "motionref_88.mp4")
+        self.assertEqual(video.motion_ref_path(88).read_bytes(), b"trimmed")
         from app.services import output_files
 
         names, _ = output_files._candidates({"id": 88, "image_path": "/outputs/x.mp4"}, [])
