@@ -462,6 +462,10 @@ class ControlJobTests(unittest.TestCase):
         wf = self.enqueued[0][0]
         self.assertEqual((wf["14"]["inputs"]["width"], wf["14"]["inputs"]["height"]), (704, 704))
         self.assertEqual((self.prepared["width"], self.prepared["height"]), (704, 704))
+        # 5 s clips keep the normal budget: at 704 the model no longer fits next to the activations
+        self.enqueued.clear()
+        self.run_job(control_type="scail", file=FakeUpload("girl.png", png()), hd=True, length=81)
+        self.assertEqual(self.enqueued[0][0]["14"]["inputs"]["width"], 576)
         # the 5B control model keeps its measured budget
         self.enqueued.clear()
         self.run_job(control_type="pose", file=FakeUpload("girl.png", png()), hd=True)
