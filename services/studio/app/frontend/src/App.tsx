@@ -393,7 +393,8 @@ function App() {
   // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
   const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable && !videoControl
   // Wan 2.2 Animate 14B runs at 16 fps like the 14B path, so it shares that path's clip lengths
-  const videoAnimate = videoControl !== null && (videoControlType === 'animate' || videoControlType === 'scail')
+  const videoAnimate =
+    videoControl !== null && (videoControlType === 'animate' || videoControlType === 'scail' || videoControlType === 'scail_replace')
   const videoLong = videoHq || videoAnimate
 
   useEffect(() => {
@@ -424,7 +425,7 @@ function App() {
         setScailAvailable(!!m.scail_available)
         // never leave a model selected that is not installed (SCAIL-2 first: it followed anime GIFs best)
         setVideoControlType((t) =>
-          (t === 'animate' && !m.animate_available) || (t === 'scail' && !m.scail_available)
+          (t === 'animate' && !m.animate_available) || ((t === 'scail' || t === 'scail_replace') && !m.scail_available)
             ? m.scail_available ? 'scail' : m.animate_available ? 'animate' : 'pose'
             : t,
         )
@@ -2334,7 +2335,11 @@ function App() {
             <div className="flex flex-wrap items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
               <img src={videoSource.imageUrl} alt="video source" className="w-10 h-10 object-cover rounded" />
               <span className="text-xs text-neutral-400">
-                {videoControl ? '🎬 이 캐릭터가 참고 영상의 동작을 따라 합니다' : '🎬 이 이미지를 영상으로 (원하는 움직임을 입력)'}
+                {videoControl
+                  ? videoControlType === 'scail_replace'
+                    ? '🎬 참고 영상 속 사람을 이 캐릭터로 바꿔 넣습니다'
+                    : '🎬 이 캐릭터가 참고 영상의 동작을 따라 합니다'
+                  : '🎬 이 이미지를 영상으로 (원하는 움직임을 입력)'}
               </span>
               {videoControl ? (
                 <span className="flex items-center gap-1 text-xs text-sky-300" title={videoControl.name}>
@@ -2346,6 +2351,7 @@ function App() {
                     title="참고 영상에서 무엇을 따라 할지: SCAIL-2(14B, 약 5분, 뼈대 없이 영상을 그대로 따라 해서 애니·치비 GIF에 가장 잘 맞음), 애니메이트(14B, 몸동작과 표정까지, 사람 비율 영상에 적합), 포즈(5B, 뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
                   >
                     {scailAvailable && <option value="scail">SCAIL-2 (14B, 추천)</option>}
+                    {scailAvailable && <option value="scail_replace">SCAIL-2 장면에 넣기 (참고 영상 배경 그대로)</option>}
                     {animateAvailable && <option value="animate">애니메이트 (14B, 표정까지)</option>}
                     {controlAvailable && (
                       <>
@@ -2401,7 +2407,7 @@ function App() {
                           setVideoControlStart(0)
                           if (scailAvailable) setVideoControlType('scail')
                           else if (animateAvailable) setVideoControlType('animate')
-                          else if (videoControlType === 'animate' || videoControlType === 'scail') setVideoControlType('pose')
+                          else if (videoControlType === 'animate' || videoControlType === 'scail' || videoControlType === 'scail_replace') setVideoControlType('pose')
                         }
                         e.target.value = ''
                       }}

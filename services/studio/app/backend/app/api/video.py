@@ -70,6 +70,7 @@ def motion_ref_path(generation_id: int) -> Path:
     return OUTPUTS_DIR / f"motionref_{generation_id}.mp4"
 
 ANIMATE = "animate"  # control_type for Wan 2.2 Animate 14B (pose + face expression) instead of Fun 5B Control
+SCAIL_REPLACE = "scail_replace"  # SCAIL-2 replacement mode: keep the clip's scene, swap its person for the character
 SCAIL = "scail"  # control_type for SCAIL-2 (raw driving video, no skeleton; SAM 3 masks say who the performer is)
 SCAIL_STAGE_NAMES = {
     "3": "샘플링", "14": "동작 조건 준비 중", "30": "참고 영상에서 인물 추적 중 (SAM 3)", "31": "캐릭터 이미지에서 인물 찾는 중",
@@ -527,9 +528,10 @@ async def create_video_job(
     animate = None
     scail = None
     if control_file is not None:
-        if control_type not in (*VIDEO_CONTROL_TYPES, ANIMATE, SCAIL):
+        if control_type not in (*VIDEO_CONTROL_TYPES, ANIMATE, SCAIL, SCAIL_REPLACE):
             raise HTTPException(
-                status_code=400, detail=f"동작 추출 방식은 {', '.join((*VIDEO_CONTROL_TYPES, ANIMATE, SCAIL))} 중 하나여야 합니다."
+                status_code=400,
+                detail=f"동작 추출 방식은 {', '.join((*VIDEO_CONTROL_TYPES, ANIMATE, SCAIL, SCAIL_REPLACE))} 중 하나여야 합니다.",
             )
         if not 0 <= control_start <= 3600:
             raise HTTPException(status_code=400, detail="참고 영상 시작 시각은 0~3600초 사이여야 합니다.")
@@ -552,7 +554,7 @@ async def create_video_job(
                     "services/studio/fetch-wan-video.sh --animate로 받으세요.",
                 )
             control_model = animate["model"]
-        elif control_type == SCAIL:
+        elif control_type in (SCAIL, SCAIL_REPLACE):
             if not has_image:
                 raise HTTPException(status_code=400, detail="동작 SCAIL-2는 움직일 캐릭터 이미지(시작 이미지)가 필요합니다.")
             scail = pick_scail_models(
@@ -677,7 +679,8 @@ async def create_video_job(
                 raise HTTPException(
                     status_code=400, detail=f"시작 시각({control_start:g}초)이 참고 영상 길이({info['duration']:.1f}초)보다 깁니다."
                 )
-            if source_size is None:  # no character image: keep the reference video's shape
+            if source_size is None or control_type == SCAIL_REPLACE:
+                # no character image, or the clip's own scene is kept: use the reference video's shape
                 source_size = (info["width"], info["height"])
 
         hd_fits = normalize_length(length, HQ_MAX_FRAMES) <= MOTION_HD_MAX_FRAMES
@@ -742,6 +745,7 @@ async def create_video_job(
             fps=fps,
             control_video_name=control_name,
             image_name=image_name,
+            replace=control_type == SCAIL_REPLACE,
         )
     elif control_name is not None:
         workflow, seed_used = build_video_control_workflow(
