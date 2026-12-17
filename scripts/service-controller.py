@@ -22,7 +22,7 @@ import subprocess
 import threading
 import time
 
-from service_config import load_portal, load_yaml, portal_spec, validate_portal
+from service_config import strata_memory_block, load_portal, load_yaml, portal_spec, validate_portal
 from platform_api import Dispatcher
 from platform_update import Mailbox
 from platform_sandbox import RuntimeRefused, legacy_cpu_stopped
@@ -224,6 +224,8 @@ class Controller:
             except (OSError, RuntimeError, RuntimeRefused, ValueError, sqlite3.Error, subprocess.SubprocessError):
                 pass  # Missing inventory must never be presented as an idle GPU.
         external_gpu = external_gpu_containers(registered_ids, assigned if assigned is not None else ())
+        if states.get("strata", {}).get("state") == "stopped" and (reason := strata_memory_block()):
+            states["strata"] = {"state": "paused", "reason": reason, "can_stop": False}
         metrics, self.cpu_sample = system_metrics(self.cpu_sample)
         host_gpu = host_gpu_state(active_gpu, external_gpu, (metrics.get("gpu") or {}).get("memory_used"),
                                   self.policy["idle_memory_mib"], assigned)

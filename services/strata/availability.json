@@ -1,6 +1,7 @@
 {
-  "enabled": false,
-  "reason": "서버 메모리 증설과 구동 확인이 끝나면 이용할 수 있습니다.",
+  "enabled": true,
+  "min_available_gib": 48,
+  "reason": "운영자가 Strata 사용 신청을 일시 중지했습니다.",
   "card": {
     "name": "Strata",
     "description": "빠른 추론을 위해 설계된 언어 모델 API",

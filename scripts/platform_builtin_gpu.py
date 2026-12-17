@@ -9,7 +9,7 @@ from platform_lease_access import can_access
 from platform_sandbox import RuntimeRefused, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
-from service_config import START_BLOCKS, STRATA, service_spec
+from service_config import strata_memory_block, START_BLOCKS, STRATA, service_spec
 from service_runtime import (ControlRefused, TakedownRefused, drain_services, hold_drain_services,
                              http_ready, lifecycle_probes, probe)
 
@@ -114,6 +114,8 @@ class BuiltinRuntime(GpuDockerRuntime):
         if "builtin" not in lease:
             return super().preflight(lease)
         spec = self._spec(lease["builtin"])
+        if lease["builtin"] == "strata" and strata_memory_block():
+            return False
         self.gpu.check_images(self.compose, spec)
         return not self.gpu.active_containers(self.project, spec["targets"])
 
@@ -121,6 +123,8 @@ class BuiltinRuntime(GpuDockerRuntime):
         if "builtin" not in lease:
             return super().start(lease)
         spec = self._spec(lease["builtin"])
+        if lease["builtin"] == "strata" and (reason := strata_memory_block()):
+            raise RuntimeRefused(reason)
         if self.gpu_idle() is not True or self.gpu.active_containers(self.project, spec["targets"]):
             raise RuntimeRefused("built-in start would overlap another workload")
         command = (*self.gpu.COMPOSE, "up", "--detach", "--no-deps", "--no-build", "--pull", "never")
@@ -240,7 +244,8 @@ class BuiltinRuntime(GpuDockerRuntime):
         if ready:
             self._record(lease_id, "idle")
             return "ready"
-        if (utcnow() - started).total_seconds() > self.gpu_policy.get("ready_timeout_seconds", 120):
+        timeout = 600 if row["service"] == "strata" else self.gpu_policy.get("ready_timeout_seconds", 120)
+        if (utcnow() - started).total_seconds() > timeout:
             raise RuntimeRefused("built-in workload failed to become ready")
         return "starting"
 

@@ -16,7 +16,7 @@ import time
 
 import yaml
 
-from service_config import START_BLOCKS, load_yaml, service_spec
+from service_config import strata_memory_block, START_BLOCKS, load_yaml, service_spec
 from service_runtime import (ControlRefused, TakedownRefused, container_state, drain_services,
                              hold_drain_services, lifecycle_probes)
 
@@ -391,6 +391,8 @@ def transition(project, service, policy, config, *, confirm_stop=False, safe=Fal
     """Maintenance switch under the shared GPU lock. Members use the lease scheduler instead."""
     if service in START_BLOCKS:
         raise ControlRefused(START_BLOCKS[service])
+    if service == "strata" and (reason := strata_memory_block()):
+        raise ControlRefused(reason)
     with gpu_lock():
         if guard is not None:
             guard()

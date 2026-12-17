@@ -44,5 +44,5 @@ services:
       test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8092/health', timeout=2)"]
       interval: 15s
       timeout: 4s
-      start_period: 120s
+      start_period: 600s
       retries: 4

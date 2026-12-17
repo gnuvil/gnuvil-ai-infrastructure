@@ -36,6 +36,19 @@ if type(STRATA["enabled"]) is not bool or not STRATA["reason"].strip() or STRATA
 START_BLOCKS = {} if STRATA["enabled"] else {"strata": STRATA["reason"]}
 
 
+def strata_memory_block():
+    """Check free RAM only at admission and startup, never to revoke an existing lease."""
+    try:
+        available = next(int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()
+                         if line.startswith("MemAvailable:"))
+    except (OSError, ValueError, StopIteration, IndexError):
+        return "서버의 가용 메모리를 확인할 수 없습니다."
+    minimum = STRATA["min_available_gib"]
+    if available < minimum * 1024**2:
+        return f"가용 메모리가 {minimum} GiB 이상 필요합니다. 현재 {available / 1024**2:.1f} GiB를 사용할 수 있습니다."
+    return None
+
+
 def load_portal(path):
     # Site-specific portal.yaml stays intact across releases.
     portal = load_yaml(path)

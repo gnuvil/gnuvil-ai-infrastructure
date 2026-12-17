@@ -87,8 +87,8 @@ async def main():
     if limit.is_file() and (cap := limit.read_text().strip()) != "max":
         used = int(limit.with_name("memory.current").read_text())
         available = min(available, (int(cap) - used) // 1024)
-    if available < 48 * 1024**2:
-        raise SystemExit("256K preset requires at least 48 GiB available as a local safety margin")
+    if available < policy["min_available_gib"] * 1024**2:
+        raise SystemExit("Insufficient available memory for the 256K preset")
     stopped = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stopped.set)

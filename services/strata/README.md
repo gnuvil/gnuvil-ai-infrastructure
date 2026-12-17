@@ -82,19 +82,14 @@ expert-profile-40x256.bin, mtp-rt-blk40을 둔다. 설정은 setup.write_setup_c
 /data/strata-qwen4.json에 생성한다. [preset.json](preset.json)은 생성 입력이다.
 [prepare.py](prepare.py)는 고정 릴리스의 내부 Python 인터페이스를 사용하므로 업그레이드할 때 함께 검토한다.
 
-## 증설 후 운영 절차
+## 실행 조건
 
-다음은 아직 실행하지 않은 절차다. 메모리 할당을 확인한 뒤 운영자 단독 검증을 위해
-별도 checkout에서 enabled를 true로 변경하고 Strata 이미지만 다시 빌드한다.
-운영 포털과 컨트롤러는 검증이 끝날 때까지 잠금 상태를 유지한다.
-정식 개방 시에는 동일한 설정을 GitHub에 반영하고 포털과 Strata 이미지를 모두 갱신한다.
-컨트롤러는 사용권이 없는 시간에 갱신하고 API 접속 경로와 인증을 확인한다.
-재부팅 뒤 사라지는 /run/gnuvil-strata는 운영자 start 명령이 다시 생성한다.
- VM에 할당한 메모리와 Proxmox·ZFS 여유를 확인한 후
-포털에서 기존 사용권이 끝나고 다른 GPU 서비스가 정상 종료된 경우에만 시작한다.
-운영자 명령은 호스트 GPU 잠금과 사용권 검사를 공유한다. 다른 서비스를 자동 종료하지 않는다.
-256K 설정의 시작 가드로 게스트와 cgroup 가용량 최소 48 GiB를 적용했다.
-이는 임시 안전 여유이며 실제 필요량은 엔진 로그와 RSS를 보고 정한다.
+임시 잠금을 해제했다. enabled가 true여도 256K 프리셋은 VM의 MemAvailable이
+48 GiB 이상일 때만 포털에 신청 대상으로 표시된다. VM 할당량을 늘린 뒤 재부팅하면
+tmpfiles가 /run/gnuvil-strata를 만든다. 기존 GPU 사용권과 실행 중인 작업은 유지한다.
+시작할 때 cgroup 여유도 확인한다. RAM 여유가 생겨도 자동으로 기동하지 않는다.
+포털은 GPU 신청과 종료를 관리하며 API는 호스트 루프백에만 제공한다.
+운영자 명령은 다른 GPU 서비스가 중지된 상태에서 사용한다.
 
 ```bash
 cd /opt/gnuvil-ai-strata

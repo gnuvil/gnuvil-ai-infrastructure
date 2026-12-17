@@ -226,6 +226,7 @@
       d /run/gnuvil-ai 0750 root gnuvil-portal -
       d /run/gnuvil-comfyui 0700 1000 1000 -
       d /run/gnuvil-studio 0700 1000 1000 -
+      d /run/gnuvil-strata 0700 65534 65534 -
       d /run/gnuvil-llamacpp 0700 65534 65534 -
       d /run/gnuvil-bitda 0700 1000 1000 -
       f /run/gnuvil-ai-gpu.lock 0600 root root -

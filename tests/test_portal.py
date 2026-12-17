@@ -303,12 +303,26 @@ class LifecycleTests(unittest.TestCase):
 
 
 class GPUTransitionTests(unittest.TestCase):
-    def test_paused_strata_never_displaces_an_active_service(self):
+    @patch("service_config.Path.read_text", autospec=True, wraps=Path.read_text)
+    def test_strata_memory_threshold(self, read):
+        from service_config import strata_memory_block
+        for kib, blocked in ((48 * 1024**2 - 1, True), (48 * 1024**2, False)):
+            read.return_value = f"MemAvailable: {kib} kB"
+            self.assertEqual(bool(strata_memory_block()), blocked)
+
+    @patch("platform_builtin_gpu.strata_memory_block", return_value="low RAM")
+    @patch.object(gpu, "strata_memory_block", return_value="low RAM")
+    def test_strata_memory_guard_never_displaces_an_active_service(self, cli_guard, runtime_guard):
         from platform_builtin_gpu import BuiltinRuntime
         from platform_sandbox import RuntimeRefused
         policy = gpu.read_policy()
         runtime_adapter = BuiltinRuntime({}, None, None, gpu, policy, project="test", compose={})
-        self.assertNotIn("strata", runtime_adapter.builtins)
+        from platform_gpu_queue import GpuQueue
+        self.assertIn("strata", runtime_adapter.builtins)
+        with patch("platform_gpu_queue.strata_memory_block", return_value="low RAM"):
+            self.assertNotIn("strata", GpuQueue(None, builtins=runtime_adapter.builtins).builtins)
+        with patch("platform_gpu_queue.strata_memory_block", return_value=None):
+            self.assertIn("strata", GpuQueue(None, builtins=runtime_adapter.builtins).builtins)
         self.assertIn("llamacpp", runtime_adapter.builtins)
         with self.assertRaises(RuntimeRefused):
             runtime_adapter.start({"builtin": "strata"})
@@ -845,6 +859,12 @@ class WebTests(unittest.TestCase):
         return {**headers, "X-Platform-Identity-Token": token, "X-Authentik-Uid": "member",
                 "X-Authentik-Groups": "gnuvil-members"}
 
+    def test_strata_request_available_after_memory_upgrade(self):
+        self.data["services"]["strata"] = {"state": "stopped"}
+        response = self.client.get("/services/strata", headers=self.headers)
+        self.assertIn("service=builtin:strata", response.text)
+
+    @patch.dict(web.START_BLOCKS, {"strata": "서버 메모리 증설 대기"})
     def test_paused_strata_has_no_request_link_even_with_stale_ready_state(self):
         self.data["services"]["strata"] = {"state": "ready"}
         for path in ("/services", "/services/strata", "/status?view=services&service_id=strata"):

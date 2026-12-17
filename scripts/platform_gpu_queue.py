@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 
+from service_config import strata_memory_block
 from platform_lease_access import can_access, sharing_values
 from platform_state import (GPU_ACTIVE, KST, ReservationRefused, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
                             reservation_block, reservation_constraints, reservation_end,
@@ -18,7 +19,9 @@ class GpuQueueUnavailable(Exception):
 class GpuQueue:
     def __init__(self, store, *, available=False, builtins=None, web_services=()):
         self.store, self.available = store, available is True
-        self.builtins = builtins or {}
+        self.builtins = dict(builtins or {})
+        if "strata" in self.builtins and strata_memory_block():
+            del self.builtins["strata"]
         self.web_services = tuple(sorted(web_services))
 
     def snapshot(self, principal, preview=None):
