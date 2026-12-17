@@ -292,6 +292,8 @@ TUNING_LIMITS = {
     "sampler": ("euler", "euler_ancestral", "uni_pc", "dpmpp_2m", "lcm", "res_multistep"),
     "scheduler": ("simple", "beta", "normal", "sgm_uniform", "karras"),
     "auto_character": (bool,),
+    # SCAIL-2 reference mask: "sam" (as tracked), "grow" (dilated 24 px so holes close), "full" (whole picture)
+    "ref_mask": ("sam", "grow", "full"),
 }
 
 # Tags that say nothing about how the character looks (quality, rating, count, framing words).
@@ -352,6 +354,21 @@ def parse_tuning(text: Optional[str]) -> dict:
     return out
 
 
+def apply_scail_ref_mask(workflow: dict, mode: str) -> dict:
+    """How the character picture is masked for SCAIL-2. In replacement mode the picture is cut out with this
+    mask and put on black, so holes in SAM 3's mask (white clothes on a white background) became black blotches
+    on the face and clothes. "grow" closes holes up to ~48 px; "full" treats the whole picture as the character."""
+    if mode == "grow":
+        workflow["33"] = {"class_type": "SAM3_TrackToMask", "inputs": {"track_data": ["31", 0], "object_indices": ""}}
+        workflow["34"] = {"class_type": "GrowMask", "inputs": {"mask": ["33", 0], "expand": 24, "tapered_corners": True}}
+        workflow["32"]["inputs"]["ref_track_data"] = ["34", 0]
+    elif mode == "full":
+        workflow["35"] = {"class_type": "SolidMask", "inputs": {"value": 1.0, "width": 512, "height": 512}}
+        workflow["32"]["inputs"]["ref_track_data"] = ["35", 0]
+        workflow.pop("31", None)
+    return workflow
+
+
 def apply_tuning(workflow: dict, tuning: dict) -> dict:
     """Patches the motion-reference graphs (Fun 5B control, Animate, SCAIL-2) by their fixed node ids."""
     def put(node: str, field: str, value) -> None:
@@ -373,6 +390,8 @@ def apply_tuning(workflow: dict, tuning: dict) -> dict:
         put("14", "pose_end", tuning["pose_end"])
     if "face_scale" in tuning:
         put("24", "scale", tuning["face_scale"])
+    if "ref_mask" in tuning and workflow.get("32", {}).get("class_type") == "SCAIL2ColoredMask":
+        apply_scail_ref_mask(workflow, tuning["ref_mask"])
     if "pose_res" in tuning:
         for node in ("17", "22", "23"):
             if workflow.get(node, {}).get("class_type") in ("DWPreprocessor", "DepthAnythingV2Preprocessor"):
