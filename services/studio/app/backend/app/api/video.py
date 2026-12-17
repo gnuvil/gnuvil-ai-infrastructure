@@ -925,7 +925,7 @@ GIF_MAX_FRAMES = 400  # the ping-pong reverse filter keeps every frame in memory
 
 
 @router.get("/video_gif")
-async def video_gif(generation_id: int, mode: str = "loop", width: int = 480, fps: float = 15.0):
+async def video_gif(generation_id: int, mode: str = "loop", width: int = 400, fps: float = 12.0):
     """A finished video as a looping GIF download ("pingpong" = forwards then backwards). Nothing is stored."""
     if mode not in video_extend.GIF_MODES:
         raise HTTPException(status_code=400, detail="mode는 loop 또는 pingpong이어야 합니다.")
