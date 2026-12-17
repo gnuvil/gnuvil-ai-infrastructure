@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 import asyncio
 import aiohttp
@@ -18,24 +19,53 @@ class ComfyUIUnavailableError(Exception):
 
 
 class ComfyUIClient:
+    # A busy ComfyUI (SeedVR2 VAE decode, SAM 3 tracking, a docker build on the host) can take longer than the
+    # 3 s check to answer /system_stats. Those timeouts made Studio report "ComfyUI off" and refuse or fail jobs
+    # (a queued edit failed that way on 2026-12-18). A refused connection still means off at once; a slow answer
+    # from a ComfyUI that answered within BUSY_GRACE seconds counts as busy, not off.
+    STATS_TIMEOUT = aiohttp.ClientTimeout(total=8, sock_connect=3)
+    BUSY_GRACE = 120.0
+
     def __init__(self, base_url: str = COMFYUI_BASE_URL):
         self.base_url = base_url
+        self._last_ok = 0.0
+        self._last_stats: dict | None = None
+
+    def _recently_ok(self) -> bool:
+        return self._last_ok > 0 and time.monotonic() - self._last_ok < self.BUSY_GRACE
+
+    async def _stats(self) -> dict | None:
+        """/system_stats; None when ComfyUI is off. Raises asyncio.TimeoutError when it is up but slow."""
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(f"{self.base_url}/system_stats", timeout=self.STATS_TIMEOUT) as resp:
+                    if resp.status != 200:
+                        return None
+                    stats = await resp.json()
+        except aiohttp.ClientConnectorError:
+            return None
+        except asyncio.TimeoutError:  # includes aiohttp's ServerTimeoutError
+            raise
+        except (aiohttp.ClientError, ValueError):
+            return None
+        self._last_ok = time.monotonic()
+        self._last_stats = stats if isinstance(stats, dict) else {}
+        return self._last_stats
 
     async def is_available(self) -> bool:
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{self.base_url}/system_stats", timeout=aiohttp.ClientTimeout(total=3)) as resp:
-                    return resp.status == 200
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            return False
+            return await self._stats() is not None
+        except asyncio.TimeoutError:
+            return self._recently_ok()
 
     async def get_system_stats(self) -> dict | None:
-        """ComfyUI's /system_stats (device name and VRAM), or None when ComfyUI is not running."""
+        """ComfyUI's /system_stats (device name and VRAM), or None when ComfyUI is not running. While ComfyUI is
+        too busy to answer, the last answer is returned with "busy": True."""
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{self.base_url}/system_stats", timeout=aiohttp.ClientTimeout(total=3)) as resp:
-                    return await resp.json() if resp.status == 200 else None
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return await self._stats()
+        except asyncio.TimeoutError:
+            if self._recently_ok() and self._last_stats is not None:
+                return {**self._last_stats, "busy": True}
             return None
 
     async def get_object_info(self) -> dict:
