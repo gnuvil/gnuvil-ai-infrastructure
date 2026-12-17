@@ -268,6 +268,9 @@ function App() {
   const [gpu, setGpu] = useState<GpuStatus | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // "🕺 춤추게 하기" on an image result: pick a reference clip, then the image becomes the video source
+  const danceInputRef = useRef<HTMLInputElement>(null)
+  const dancePendingRef = useRef<{ generationId: number; imageUrl: string } | null>(null)
 
   const [historyOpen, setHistoryOpen] = useState(false)
   const [promptHistoryOpen, setPromptHistoryOpen] = useState(false)
@@ -589,12 +592,35 @@ function App() {
       .then((m) => {
         setInterpAvailable(!!m.interpolation_available)
         setVideoUpscaleAvailable(!!m.upscale_available)
+        setControlAvailable(!!m.control_available)
+        setAnimateAvailable(!!m.animate_available)
+        setScailAvailable(!!m.scail_available)
       })
       .catch(() => {
         setInterpAvailable(false)
         setVideoUpscaleAvailable(false)
       })
   }, [])
+
+  function pickDanceClip(generationId: number, imageUrl: string) {
+    dancePendingRef.current = { generationId, imageUrl }
+    danceInputRef.current?.click()
+  }
+
+  function onDanceClip(file: File | undefined) {
+    const target = dancePendingRef.current
+    dancePendingRef.current = null
+    if (!file || !target) return
+    if (file.size > 200 * 1024 * 1024) {
+      alert('참고 영상은 200 MB까지 올릴 수 있어요.')
+      return
+    }
+    startVideo(target.generationId, target.imageUrl)
+    setVideoControl(file)
+    setVideoControlStart(0)
+    setVideoControlType(scailAvailable ? 'scail' : animateAvailable ? 'animate' : 'pose')
+    setPrompt((p) => (p.trim() ? p : 'she dances happily, following the reference motion, plain background'))
+  }
 
   useEffect(() => {
     if (!comfyOnline) {
@@ -2262,6 +2288,15 @@ function App() {
                         >
                           🎬 영상으로 만들기
                         </button>
+                        {m.generationId && (scailAvailable || animateAvailable || controlAvailable) && (
+                          <button
+                            className="chip"
+                            title="참고 영상이나 움직이는 GIF를 골라 이 캐릭터가 그 동작을 따라 하게 해요"
+                            onClick={() => pickDanceClip(m.generationId!, m.imageUrl!)}
+                          >
+                            🕺 춤추게 하기
+                          </button>
+                        )}
                         {videoSource && hqAvailable && m.generationId && videoSource.generationId !== m.generationId && (
                           <button className="chip" onClick={() => setVideoEnd({ generationId: m.generationId!, imageUrl: m.imageUrl! })}>
                             🏁 영상의 끝 이미지로
@@ -2558,7 +2593,8 @@ function App() {
             />
           )}
           <div className="composer shadow-2xl shadow-black/40"><div className="composer-inner flex items-center gap-2 p-1.5">
-            <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={onFileSelected} />
+            <input ref={danceInputRef} type="file" accept="video/*,image/gif" className="hidden" onChange={(e) => { onDanceClip(e.target.files?.[0]); e.target.value = '' }} />
+      <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={onFileSelected} />
             <button
               className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"
               onClick={pickFile}
