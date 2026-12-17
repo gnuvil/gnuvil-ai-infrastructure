@@ -104,7 +104,7 @@ expert-profile-40x256.bin, mtp-rt-blk40을 둔다. 설정은 setup.write_setup_c
 ## 실행 조건
 
 임시 잠금을 해제했다. enabled가 true여도 256K 프리셋은 VM의 MemAvailable이
-48 GiB 이상일 때만 포털에 신청 대상으로 표시된다. VM 할당량을 늘린 뒤 재부팅하면
+48 GiB 이상일 때만 시작한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
 tmpfiles가 /run/gnuvil-strata를 만든다. 기존 GPU 사용권과 실행 중인 작업은 유지한다.
 시작할 때 cgroup 여유도 확인한다. RAM 여유가 생겨도 자동으로 기동하지 않는다.
 포털은 GPU 신청과 종료를 관리하며 API는 호스트 루프백에만 제공한다.

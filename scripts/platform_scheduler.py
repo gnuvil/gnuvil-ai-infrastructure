@@ -11,7 +11,7 @@ import logging
 import re
 import subprocess
 
-from platform_sandbox import RuntimeRefused, WorkloadChanged
+from platform_sandbox import RuntimeRefused, StartDeferred, WorkloadChanged
 from service_runtime import ControlRefused, TakedownRefused
 
 from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, gpu_drain_overdue, next_reservation, pending_reservations,
@@ -140,6 +140,13 @@ class Scheduler:
         return {"id": row["id"], "owner_uid": row["owner_uid"], "service_id": row["service_id"],
                 "revision_id": row["revision_id"], "spec": spec}
 
+    @staticmethod
+    def _defer_start(db, row, reason):
+        if row["scheduled_at"] and not row["reservation_delay"]:
+            reservation_notice(db, row["id"], "reservation_delayed")
+        db.execute("UPDATE leases SET status='queued', reservation_delay=? WHERE id=?",
+                   (reason, row["id"]))
+
     def _start_next(self, now, *, realtime):
         # False and unknown both block; missing telemetry cannot prove the GPU is idle.
         try:
@@ -169,6 +176,12 @@ class Scheduler:
             if not lease:
                 db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=? AND status='queued'",
                            (timestamp(utcnow()), row["id"]))
+                return
+            # Preserve queue order and reservation deadlines during a temporary shortage.
+            delay = getattr(self.runtime, "start_delay", None)
+            if "builtin" in lease and delay and (reason := delay(lease["builtin"])):
+                if row["reservation_delay"] != reason:
+                    self._defer_start(db, row, reason)
                 return
             updated = db.execute("UPDATE leases SET status='starting', reservation_delay=NULL WHERE id=? AND status='queued'", (row["id"],))
             if updated.rowcount != 1:
@@ -221,6 +234,9 @@ class Scheduler:
                         raise ValueError("invalid workload start time")
                     db.execute("INSERT INTO gpu_lease_workloads(lease_id, container_id, started_at, image_id, gpu_uuid) VALUES (?, ?, ?, ?, ?)",
                                (lease["id"], proof["container_id"], proof["started_at"], proof["image_id"], proof["gpu_uuid"]))
+            except StartDeferred as exc:
+                # RAM can drop while membership and image checks are running.
+                self._defer_start(db, row, str(exc))
             except Exception:
                 db.execute("UPDATE leases SET status='recovery_required', reason='start failed; inspect workload and GPU' WHERE id=?",
                            (lease["id"],))

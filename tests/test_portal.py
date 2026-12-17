@@ -319,10 +319,10 @@ class GPUTransitionTests(unittest.TestCase):
         runtime_adapter = BuiltinRuntime({}, None, None, gpu, policy, project="test", compose={})
         from platform_gpu_queue import GpuQueue
         self.assertIn("strata", runtime_adapter.builtins)
-        with patch("platform_gpu_queue.strata_memory_block", return_value="low RAM"):
-            self.assertNotIn("strata", GpuQueue(None, builtins=runtime_adapter.builtins).builtins)
-        with patch("platform_gpu_queue.strata_memory_block", return_value=None):
-            self.assertIn("strata", GpuQueue(None, builtins=runtime_adapter.builtins).builtins)
+        queue = GpuQueue(None, builtins=runtime_adapter.builtins)
+        for service in ("strata", "polystrata"):
+            self.assertIn(service, queue.builtins)
+            self.assertEqual(runtime_adapter.start_delay(service), "low RAM")
         self.assertIn("llamacpp", runtime_adapter.builtins)
         with self.assertRaises(RuntimeRefused):
             runtime_adapter.start({"builtin": "strata"})

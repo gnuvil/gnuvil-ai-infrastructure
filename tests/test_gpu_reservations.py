@@ -48,6 +48,37 @@ class ReservationTests(unittest.TestCase):
         with closing(self.store.connect()) as db:
             return db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
 
+    def test_polystrata_reservation_waits_for_ram_without_losing_its_slot(self):
+        self.runtime.builtins = {"polystrata": "PolyStrata", "studio": "Studio"}
+        self.runtime.start_delay = Mock(return_value="low RAM")
+        queue = GpuQueue(self.store, available=True, builtins=self.runtime.builtins)
+        self.runtime.idle = False
+        booked = queue.request(MEMBER, "builtin:polystrata", 60, scheduled_at=self.at(self.start))
+        self.scheduler.tick(self.now)
+        self.runtime.start_delay.assert_not_called()
+        self.runtime.idle = True
+        other = queue.request(OTHER, "builtin:studio", 30)
+        for minute in (0, 1):
+            self.scheduler.tick(self.start + timedelta(minutes=minute))
+            self.assertEqual(self.lease(booked)["status"], "queued")
+            self.assertEqual(self.lease(booked)["reservation_delay"], "low RAM")
+            self.assertEqual(self.lease(other)["status"], "queued")
+        self.runtime.start_delay.return_value = None
+        self.scheduler.tick(self.start + timedelta(minutes=2))
+        self.assertEqual(self.lease(booked)["status"], "starting")
+        self.assertIsNone(self.lease(booked)["reservation_delay"])
+
+    def test_memory_drop_at_launch_returns_request_to_queue(self):
+        from platform_sandbox import StartDeferred
+        self.runtime.builtins = {"strata": "Strata"}
+        queue = GpuQueue(self.store, available=True, builtins=self.runtime.builtins)
+        lease_id = queue.request(MEMBER, "builtin:strata", 30)
+        with patch.object(self.runtime, "start", side_effect=StartDeferred("low RAM")):
+            self.scheduler.tick(self.now)
+        self.assertEqual(self.lease(lease_id)["status"], "queued")
+        self.scheduler.tick(self.now + timedelta(seconds=10))
+        self.assertEqual(self.lease(lease_id)["status"], "starting")
+
     def test_concurrent_booking_and_turnaround_apply_to_all_users(self):
         def request(person):
             try:

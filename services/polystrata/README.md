@@ -6,7 +6,7 @@ GPU에는 한 번에 하나만 올린다. 서비스 시작 시 기본값은 sc11
 
 - [고정 소스 610521a](https://github.com/simplexai-labs/PolyStrata/commit/610521a6d9208dcfdd57af7b0d42a04bffcd22b1)에는 poly.16 RC3 이후 draft 비활성화 수정이 포함된다. CUDA 12.9.1, SM70, AVX, MMQ off, 빌드 18스레드. 빌드 시 cuobjdump와 readelf로 확인한다.
 - [공식 모델 전환](https://github.com/simplexai-labs/PolyStrata/blob/610521a6d9208dcfdd57af7b0d42a04bffcd22b1/docs/BACKENDS.md#changing-the-model)과 [Qwen4](https://github.com/simplexai-labs/PolyStrata/blob/610521a6d9208dcfdd57af7b0d42a04bffcd22b1/docs/models/qwen4.md)의 GGUF 경로를 사용한다.
-- 2026-12-17 읽기 전용 관측에서 VM은 20 vCPU, RAM 50 GiB, R580.196.07, V100 16 GB였다. ComfyUI와 Studio 동작 중 가용 37 GiB, 디스크 여유 약 95 GiB였다. 신규 신청과 시작은 MemAvailable 42 GiB 이상으로 제한한다. 이 값은 초기 보호 기준이며 실제 최대 사용량은 별도 측정한다.
+- 2026-12-17 읽기 전용 관측에서 VM은 20 vCPU, RAM 50 GiB, R580.196.07, V100 16 GB였다. ComfyUI와 Studio 동작 중 가용 37 GiB, 디스크 여유 약 95 GiB였다. 신청과 예약에는 현재 가용 메모리를 사용하지 않는다. 시작 시 MemAvailable이 42 GiB 미만이면 대기하고 예약은 종료 시각까지 재시도한다. 이 값은 초기 보호 기준이며 실제 최대 사용량은 별도 측정한다.
 - 기존 포털 릴리스 2d62ac6과 별도 시험 checkout a80cefc의 차이를 고려한다. 기존 Gemma의 013e729 이미지와 polystrata-gemma4.json, standalone Strata 준비 데이터, 기존 키와 llama.cpp 기본 모델은 보존한다.
 
 ## 모델과 메모리
