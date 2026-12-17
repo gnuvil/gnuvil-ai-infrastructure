@@ -36,7 +36,7 @@ import {
 import type { AppliedCharacter, Character, GenerationRecord, GpuStatus, LoRAConfig } from './types'
 import type { LoraInfo, VideoControlType } from './services/api'
 import MaskEditor from './components/MaskEditor'
-import { randomCharacterPrompt } from './lib/randomCharacter'
+import { randomCharacterPrompt, todaysCharacterPrompt } from './lib/randomCharacter'
 import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
@@ -2120,6 +2120,14 @@ function App() {
                     {p}
                   </button>
                 ))}
+                <button
+                  className="chip anim-in border-violet-500/40 text-violet-200"
+                  style={{ animationDelay: `${200 + EXAMPLE_PROMPTS.length * 80}ms` }}
+                  onClick={() => setPrompt(todaysCharacterPrompt())}
+                  title="날짜마다 바뀌는 오늘의 캐릭터: 오늘은 모두에게 같은 캐릭터가 나와요"
+                >
+                  📅 오늘의 캐릭터
+                </button>
               </div>
             </div>
             )
@@ -2204,7 +2212,7 @@ function App() {
                         )}
                         {m.generationId && (
                           <>
-                            <a className="chip" href={videoGifUrl(m.generationId)} download title="반복 재생되는 GIF로 받기 (480px, 15fps)">
+                            <a className="chip" href={videoGifUrl(m.generationId)} download title="반복 재생되는 GIF로 받기 (400px, 12fps, 디스코드에 올리기 좋은 크기)">
                               🎞 GIF로 받기
                             </a>
                             <a

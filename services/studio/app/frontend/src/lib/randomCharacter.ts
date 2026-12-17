@@ -32,3 +32,22 @@ export function randomCharacterPrompt(rand: () => number = Math.random): string 
   tags.push(pick(EYES, rand), pick(OUTFITS, rand), pick(EXPRESSIONS, rand), pick(POSES, rand), pick(FRAMING, rand), pick(SCENES, rand))
   return tags.join(', ')
 }
+
+/** Small seeded generator (mulberry32) so the same seed always gives the same character. */
+export function seededRandom(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** "오늘의 캐릭터": everyone sees the same character on the same day (KST date as the seed). */
+export function todaysCharacterPrompt(now: Date = new Date()): string {
+  const kst = new Date(now.getTime() + 9 * 3600 * 1000)
+  const seed = kst.getUTCFullYear() * 10000 + (kst.getUTCMonth() + 1) * 100 + kst.getUTCDate()
+  return randomCharacterPrompt(seededRandom(seed))
+}
