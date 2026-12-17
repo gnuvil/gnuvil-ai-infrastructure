@@ -2273,12 +2273,12 @@ function App() {
                 !videoEnd && (
                   <label
                     className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
-                    title="참고 영상(춤, 동작 등)을 올리면 이 이미지의 캐릭터가 그 움직임을 따라 합니다 (빠름 5B 동작 제어, 약 3분). 앞부분 1~2초만 씁니다"
+                    title="참고 영상이나 움직이는 GIF(춤, 동작 등)를 올리면 이 이미지의 캐릭터가 그 움직임을 따라 합니다 (빠름 5B 동작 제어, 약 3분). 앞부분 1~2초만 쓰고, 짧은 GIF는 반복해서 채웁니다"
                   >
                     🕺 동작 참고 영상
                     <input
                       type="file"
-                      accept="video/*"
+                      accept="video/*,image/gif"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0]

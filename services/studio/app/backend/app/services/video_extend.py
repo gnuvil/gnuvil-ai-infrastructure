@@ -98,7 +98,14 @@ def parse_ffmpeg_video_info(stderr: str) -> Optional[dict]:
     seconds = None
     if duration:
         seconds = int(duration.group(1)) * 3600 + int(duration.group(2)) * 60 + float(duration.group(3))
-    return {"width": width, "height": height, "fps": float(fps.group(1)) if fps else None, "duration": seconds}
+    codec = re.search(r"Video: (\w+)", stderr)
+    return {
+        "width": width,
+        "height": height,
+        "fps": float(fps.group(1)) if fps else None,
+        "duration": seconds,
+        "codec": codec.group(1).lower() if codec else None,
+    }
 
 
 async def read_video_info(path: Path) -> Optional[dict]:
@@ -110,18 +117,28 @@ async def read_video_info(path: Path) -> Optional[dict]:
     return parse_ffmpeg_video_info(err.decode(errors="ignore"))
 
 
-def control_video_args(src: Path, out: Path, *, start: float, fps: float, width: int, height: int, max_frames: int) -> list[str]:
+def control_video_args(
+    src: Path, out: Path, *, start: float, fps: float, width: int, height: int, max_frames: int, gif: bool = False
+) -> list[str]:
     """ffmpeg arguments that cut a reference clip down to what a Fun Control job reads: `max_frames` frames
     from `start` seconds at the clip's fps, scaled to cover width x height and centre-cropped (the way
     Wan22FunControlToVideo would crop it), no audio. ComfyUI decodes the whole file into RAM as float frames,
-    so a long phone video must never reach it as it is. `-progress` reports the real frame count."""
-    vf = (
+    so a long phone video must never reach it as it is. `-progress` reports the real frame count.
+
+    A GIF is usually a short loop (a game idle animation is often under a second), so it repeats until the
+    clip is full, and its transparent pixels are put on white instead of turning black in yuv420p."""
+    fit = (
         f"fps={fps:g},scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,"
         f"crop={width}:{height},setsar=1"
     )
+    if gif:
+        video = ["-filter_complex", f"color=white:s={width}x{height}:r={fps:g}[bg];[0:v]{fit}[fg];[bg][fg]overlay=shortest=1"]
+        loop = ["-stream_loop", "-1"]
+    else:
+        video, loop = ["-vf", fit], []
     return [
-        "-hide_banner", "-nostdin", "-nostats", "-y", "-ss", f"{max(0.0, start):g}", *_input(src),
-        "-an", "-sn", "-dn", "-vf", vf, "-frames:v", str(max_frames),
+        "-hide_banner", "-nostdin", "-nostats", "-y", *loop, "-ss", f"{max(0.0, start):g}", *_input(src),
+        "-an", "-sn", "-dn", *video, "-frames:v", str(max_frames),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", ENCODE_THREADS,
         "-progress", "pipe:1", str(out),
     ]

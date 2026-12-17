@@ -448,6 +448,7 @@ async def create_video_job(
             info = await video_extend.read_video_info(control_src)
             if info is None:
                 raise HTTPException(status_code=400, detail="참고 영상을 읽을 수 없습니다. mp4, mov, webm 같은 영상 파일을 올려 주세요.")
+            gif = info.get("codec") == "gif"
             if info["duration"] is not None and control_start >= info["duration"]:
                 raise HTTPException(
                     status_code=400, detail=f"시작 시각({control_start:g}초)이 참고 영상 길이({info['duration']:.1f}초)보다 깁니다."
@@ -463,7 +464,8 @@ async def create_video_job(
             trimmed = Path(tmp) / "control.mp4"
             try:
                 got = await video_extend.prepare_control_video(
-                    control_src, trimmed, start=control_start, fps=fps, width=w, height=h, max_frames=frames
+                    control_src, trimmed, start=control_start, fps=fps, width=w, height=h,
+                    max_frames=frames, gif=gif,
                 )
             except RuntimeError:
                 raise HTTPException(status_code=400, detail="참고 영상을 변환하지 못했습니다. 다른 영상 파일로 해 보세요.")
