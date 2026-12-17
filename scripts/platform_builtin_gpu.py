@@ -9,11 +9,11 @@ from platform_lease_access import can_access
 from platform_sandbox import RuntimeRefused, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
 from platform_state import role, timestamp, utcnow
-from service_config import strata_memory_block, START_BLOCKS, STRATA, service_spec
+from service_config import strata_memory_block, START_BLOCKS, STRATA, POLYSTRATA, service_spec
 from service_runtime import (ControlRefused, TakedownRefused, drain_services, hold_drain_services,
                              http_ready, lifecycle_probes, probe)
 
-NAMES = {"strata": STRATA["card"]["name"], "comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "bitda": "빚다 (2D → 3D)",
+NAMES = {"polystrata": POLYSTRATA["card"]["name"], "strata": STRATA["card"]["name"], "comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "bitda": "빚다 (2D → 3D)",
          "gpu-smoke": "GPU 진단 (gpu-smoke)"}
 # A web page fires many requests at once. Re-inspecting the containers for each one
 # exceeded the portal's 4 s budget while a model loaded, so a confirmed container
@@ -30,7 +30,7 @@ class BuiltinRuntime(GpuDockerRuntime):
 
     def authorize_access(self, principal, target):
         """Authorize each new proxy request against the running lease."""
-        if target in START_BLOCKS or target not in ("comfyui", "studio", "llamacpp", "bitda", "strata"):
+        if target in START_BLOCKS or target not in ("comfyui", "studio", "llamacpp", "bitda", "strata", "polystrata"):
             raise PermissionError("내장 GPU 서비스를 확인할 수 없습니다.")
         group = "comfyui" if target == "studio" else target
         # A lease the scheduler could not re-check stays usable within its access scope while
@@ -114,7 +114,7 @@ class BuiltinRuntime(GpuDockerRuntime):
         if "builtin" not in lease:
             return super().preflight(lease)
         spec = self._spec(lease["builtin"])
-        if lease["builtin"] == "strata" and strata_memory_block():
+        if lease["builtin"] in {"strata", "polystrata"} and strata_memory_block(lease["builtin"]):
             return False
         self.gpu.check_images(self.compose, spec)
         return not self.gpu.active_containers(self.project, spec["targets"])
@@ -123,7 +123,7 @@ class BuiltinRuntime(GpuDockerRuntime):
         if "builtin" not in lease:
             return super().start(lease)
         spec = self._spec(lease["builtin"])
-        if lease["builtin"] == "strata" and (reason := strata_memory_block()):
+        if lease["builtin"] in {"strata", "polystrata"} and (reason := strata_memory_block(lease["builtin"])):
             raise RuntimeRefused(reason)
         if self.gpu_idle() is not True or self.gpu.active_containers(self.project, spec["targets"]):
             raise RuntimeRefused("built-in start would overlap another workload")
@@ -264,7 +264,7 @@ class BuiltinRuntime(GpuDockerRuntime):
         if ready:
             self._record(lease_id, "idle")
             return "ready"
-        timeout = 600 if row["service"] == "strata" else self.gpu_policy.get("ready_timeout_seconds", 120)
+        timeout = 600 if row["service"] in {"strata", "polystrata"} else self.gpu_policy.get("ready_timeout_seconds", 120)
         if (utcnow() - started).total_seconds() > timeout:
             raise RuntimeRefused("built-in workload failed to become ready")
         return "starting"

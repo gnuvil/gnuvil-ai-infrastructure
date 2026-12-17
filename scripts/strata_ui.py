@@ -13,15 +13,18 @@ KEY = Path("/run/secrets/strata")
 GATEWAY = "http://strata:8092"
 
 
-def configure_strata(app, call, cookie):
+def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max_context=262144):
+    prefix = "/" + service
+    key_path = Path("/run/secrets") / service
+    gateway = "http://polystrata:8093" if service == "polystrata" else GATEWAY
     async def authorized(request: Request):
         try:
-            result = await call(request, "platform-builtin-gpu-access", {"id": "strata"}, gateway=True)
+            result = await call(request, "platform-builtin-gpu-access", {"id": service}, gateway=True)
             if result.get("ok") is True:
                 # The shared gateway also accepts member-visible leases. Strata has no sharing UI.
                 queue = await call(request, "platform-gpu-queue", {})
                 lease = queue.get("active") or {}
-                if (queue.get("ok") is True and lease.get("builtin_key") == "strata"
+                if (queue.get("ok") is True and lease.get("builtin_key") == service
                         and lease.get("own") is True and lease.get("status") == "ready"):
                     return
         except (PermissionError, OSError, TimeoutError, ValueError):
@@ -31,7 +34,7 @@ def configure_strata(app, call, cookie):
     access = [Depends(authorized)]
     assets = StaticFiles(directory=WEB, check_dir=False)
 
-    @app.get("/strata/", dependencies=access)
+    @app.get(prefix + "/", dependencies=access)
     async def chat(request: Request):
         csrf = request.cookies.get(cookie, "")
         if not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", csrf):
@@ -42,29 +45,29 @@ def configure_strata(app, call, cookie):
             response.set_cookie(cookie, csrf, secure=True, httponly=True, samesite="strict")
         return response
 
-    @app.get("/strata/web/{path:path}", dependencies=access)
+    @app.get(prefix + "/web/{path:path}", dependencies=access)
     async def asset(request: Request, path: str):
         if Path(path).suffix not in {".css", ".js", ".woff2", ".woff", ".svg", ".json", ".ttf"}:
             raise HTTPException(404)
         return await assets.get_response(path, request.scope)
 
-    @app.get("/strata/health", dependencies=access)
+    @app.get(prefix + "/health", dependencies=access)
     async def health():
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=4) as client:
-                result = await client.get(GATEWAY + "/health")
+                result = await client.get(gateway + "/health")
                 result.raise_for_status()
                 state = result.json()
-                models = await client.get(GATEWAY + "/v1/models",
-                                          headers={"Authorization": "Bearer " + KEY.read_text().strip()})
+                models = await client.get(gateway + "/v1/models",
+                                          headers={"Authorization": "Bearer " + key_path.read_text().strip()})
                 models.raise_for_status()
                 model = models.json()["data"][0]["id"]
         except (httpx.HTTPError, ValueError, OSError, KeyError, IndexError, TypeError):
             raise HTTPException(503, "Strata를 준비하고 있습니다.")
-        return {"model": model, "family": "qwen4", "images": False, "max_context": 262144,
+        return {"model": model, "family": family, "images": False, "max_context": max_context,
                 "loaded": state.get("loaded") is True, "busy": state.get("busy") is True}
 
-    @app.post("/strata/v1/chat/completions", dependencies=access)
+    @app.post(prefix + "/v1/chat/completions", dependencies=access)
     async def completions(request: Request):
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             raise HTTPException(415)
@@ -74,13 +77,13 @@ def configure_strata(app, call, cookie):
                 raise HTTPException(413)
             body.extend(chunk)
         try:
-            key = KEY.read_text().strip()
+            key = key_path.read_text().strip()
         except OSError:
             key = ""
         if not key:
             raise HTTPException(503, "Strata 연결 설정을 확인해 주세요.")
         client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(600, connect=5))
-        upstream = client.build_request("POST", GATEWAY + "/v1/chat/completions", content=bytes(body),
+        upstream = client.build_request("POST", gateway + "/v1/chat/completions", content=bytes(body),
                                         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
         try:
             result = await client.send(upstream, stream=True)

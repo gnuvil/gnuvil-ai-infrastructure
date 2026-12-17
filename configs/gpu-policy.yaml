@@ -12,6 +12,10 @@ services:
     mode: service
     ready_url: http://127.0.0.1:8092/health
     probe_socket: /run/gnuvil-strata/lifecycle.sock
+  polystrata:
+    mode: service
+    ready_url: http://127.0.0.1:8093/health
+    probe_socket: /run/gnuvil-polystrata/lifecycle.sock
   llamacpp:
     mode: service
     ready_url: http://127.0.0.1:8081/health

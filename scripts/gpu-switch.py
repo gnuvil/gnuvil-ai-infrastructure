@@ -391,7 +391,7 @@ def transition(project, service, policy, config, *, confirm_stop=False, safe=Fal
     """Maintenance switch under the shared GPU lock. Members use the lease scheduler instead."""
     if service in START_BLOCKS:
         raise ControlRefused(START_BLOCKS[service])
-    if service == "strata" and (reason := strata_memory_block()):
+    if service in {"strata", "polystrata"} and (reason := strata_memory_block(service)):
         raise ControlRefused(reason)
     with gpu_lock():
         if guard is not None:
@@ -417,7 +417,7 @@ def transition(project, service, policy, config, *, confirm_stop=False, safe=Fal
             if spec["mode"] == "job":
                 run_job(project, service, policy)
             else:
-                start_service(project, spec, policy)
+                start_service(project, spec, {**policy, "ready_timeout_seconds": 600} if service == "polystrata" else policy)
             return True
 
 

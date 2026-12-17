@@ -1,0 +1,32 @@
+---
+name: gnuvil-polystrata-prepare
+services:
+  prepare:
+    image: gnuvil-ai/polystrata:013e729-cu129-sm70-avx
+    platform: linux/amd64
+    pull_policy: never
+    restart: "no"
+    network_mode: none
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      HOME: /data
+      NVIDIA_VISIBLE_DEVICES: void
+    mem_limit: 10g
+    entrypoint: [python, -u, prepare.py]
+    volumes:
+      - type: bind
+        source: /srv/ai-data/state/polystrata
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/private/gemma4-uncensored
+        target: /models
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./preset.json
+        target: /opt/PolyStrata/terminal/preset.json
+        read_only: true
+        bind: {create_host_path: false}
