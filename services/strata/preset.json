@@ -1,6 +1,6 @@
 {
   "family": "qwen4-35b-a3b",
-  "build": "GSQ-RCO-IQ3_XXS",
+  "build": "GSQ-RCO-IQ3_XXS-abliterated",
   "parallel": 1,
   "spec": 3,
   "options": {

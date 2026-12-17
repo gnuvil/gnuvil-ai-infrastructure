@@ -15,14 +15,31 @@ services:
       NVIDIA_VISIBLE_DEVICES: void
       STRATA_CONTROL_INSTALL: "1"
       STRATA_INSTALL_DIR: /data
-    entrypoint: [python, prepare.py]
+      OPENBLAS_NUM_THREADS: "18"
+    mem_limit: 10g
+    entrypoint: [python, -u, prepare.py]
     volumes:
       - type: bind
         source: /srv/ai-data/state/strata
         target: /data
         bind: {create_host_path: false}
       - type: bind
-        source: /srv/ai-data/models/llamacpp/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+        source: ./prepare.py
+        target: /opt/Strata/terminal/prepare.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./preset.json
+        target: /opt/Strata/terminal/preset.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/loras/qwen4-35b-a3b-multilingual-fix.gguf
+        target: /input/adapter.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/private/qwen4-abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf
         target: /input/body.gguf
         read_only: true
         bind: {create_host_path: false}
