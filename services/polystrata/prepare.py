@@ -1,4 +1,5 @@
 """Build a complete PolyStrata registry offline, publishing only after validation."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -19,16 +20,53 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+QWEN = {
+    "sc117": Path("/input/sc117/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"),
+    "cyber": Path("/input/cyber/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
+}
+
+
+def checked(path, expected):
+    if digest(path) != expected:
+        raise ValueError(f"Checksum mismatch: {path}")
+    print("Verified", path)
+    return path
+
+
+def merged_path(key, hashes):
+    pack = hashes[key + ".gguf"] + "-" + hashes[ADAPTER.name]
+    return DATA / "packs" / pack / "multilingual-v3.1-IQ3_XXS.gguf"
+
+
+def qwen_body(key, hashes):
+    source = QWEN[key]
+    body = merged_path(key, hashes)
+    expected = hashes[key + ".merged.gguf"]
+    if not body.exists():
+        checked(source, hashes[key + ".gguf"])
+        if shutil.disk_usage(DATA).free < source.stat().st_size + 3 * 2**30:
+            raise ValueError("Insufficient disk for verified output")
+        body.parent.mkdir(parents=True, exist_ok=True)
+        adapted_model(source, ADAPTER, body)
+    # Never overwrite the only copy or trust a stamp in the writable data directory.
+    return checked(body, expected)
+
+
 def checked_files():
-    files = {}
-    for line in (ROOT / "model.sha256").read_text().splitlines():
-        expected, name = line.split()
-        folder = "/input" if name in {"sc117.gguf", "cyber.gguf", PLE.name, ADAPTER.name, "qwen-vision.gguf", "gemma-vision.gguf"} else "/models"
-        path = Path(folder) / name
-        if digest(path) != expected:
-            raise ValueError(f"Checksum mismatch: {name}")
-        files[name] = (path, expected)
-    return files
+    hashes = {name: sha for sha, name in (line.split() for line in (ROOT / "model.sha256").read_text().splitlines())}
+    gemma, = (Path("/models") / name for name in hashes if name.startswith("Gemma4-"))
+    draft, = (Path("/models") / name for name in hashes if name.startswith("mtp-gemma-"))
+    shared = [gemma, draft, PLE, ADAPTER, Path("/input/qwen-vision.gguf"), Path("/input/gemma-vision.gguf")]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(lambda path: checked(path, hashes[path.name]), shared))
+        if all(merged_path(key, hashes).exists() for key in QWEN):
+            bodies = dict(zip(QWEN, pool.map(lambda key: qwen_body(key, hashes), QWEN)))
+        else:
+            # Rebuild sequentially to bound RAM and temporary disk usage.
+            bodies = {key: qwen_body(key, hashes) for key in QWEN}
+    verify_metadata(bodies["sc117"], bodies["cyber"], gemma, draft)
+    bodies["gemma"] = gemma
+    return bodies, draft, DATA / "packs" / (hashes[gemma.name] + "-poly")
 
 
 def verify_metadata(sc117, cyber, gemma, draft):
@@ -151,25 +189,14 @@ def main():
         raise ValueError("Unexpected registry members or default")
     if not os.access(ROOT / "engine-poly/strata-vision", os.X_OK):
         raise ValueError("Missing vision encoder")
-    files = checked_files()
-    gemma, draft = (path for path, _ in files.values() if path.parent == Path("/models"))
-    verify_metadata(files["sc117.gguf"][0], files["cyber.gguf"][0], gemma, draft)
+    bodies, draft, gemma_pack = checked_files()
+    gemma_pack.mkdir(parents=True, exist_ok=True)
     registry = Path(tempfile.mkdtemp(prefix="registry-", dir=DATA))
     for key, p in preset["models"].items():
         if "PREPARE_CONTEXT" in os.environ:
             p = dict(p, context=int(os.environ["PREPARE_CONTEXT"]))
-        source, sha = files[gemma.name if key == "gemma" else key + ".gguf"]
-        pack = DATA / "packs" / (sha + "-poly" if key == "gemma" else sha + "-" + files[ADAPTER.name][1])
-        pack.mkdir(parents=True, exist_ok=True)
-        body = source
-        if key != "gemma":
-            body = pack / "multilingual-v3.1-IQ3_XXS.gguf"
-            stamp = body.with_suffix(".sha256")
-            if not (stamp.exists() and body.exists() and stamp.read_text().strip() == digest(body)):
-                if shutil.disk_usage(DATA).free < source.stat().st_size + 3 * 2**30:
-                    raise ValueError("Insufficient disk for verified output")
-                adapted_model(source, ADAPTER, body)
-                stamp.write_text(digest(body))
+        body = bodies[key]
+        pack = gemma_pack if key == "gemma" else body.parent
         # Work in a new directory so PR #39's tokenizer and config remain usable.
         local = registry / key
         local.mkdir()

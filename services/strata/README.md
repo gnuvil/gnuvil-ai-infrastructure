@@ -66,6 +66,9 @@ sudo git checkout --detach "$REV"
 | loras/qwen4-35b-a3b-multilingual-fix.gguf | b126f7b39ce909caab34ba9ab9eb5eb5d69d360bbd56f5367326f49e48979554 |
 | engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file | da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b |
 
+PolyStrata 병합 후 SC117 첫 샤드를 삭제한 경우, 독립 Strata의 기존 준비 데이터로 계속 실행할 수 있다.
+이 절차로 다시 준비하려면 [SC117 원본](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF/tree/a2172b7ef252d1e0a0b533fe8dfb5d57c03cbc6f)을 위 경로와 해시로 복원한다. 병합본을 원본으로 사용하면 안 된다.
+
 [공식 카탈로그](https://github.com/Niko1221/Strata/blob/v0.2.32/terminal/strata_control/qwen4_family.py)의
 SC117 본체와 내장 blk.40 MTP를 사용한다. llama.cpp의 Multilingual Fix v3.1은 output.weight만
 수정한다. --lora 기본 강도 1.0과 alpha/rank = 37/37을 적용한다. Q6_K를 FP32로 풀어
