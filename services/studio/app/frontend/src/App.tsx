@@ -415,10 +415,10 @@ function App() {
         setControlAvailable(!!m.control_available)
         setAnimateAvailable(!!m.animate_available)
         setScailAvailable(!!m.scail_available)
-        // never leave a model selected that is not installed
+        // never leave a model selected that is not installed (SCAIL-2 first: it followed anime GIFs best)
         setVideoControlType((t) =>
           (t === 'animate' && !m.animate_available) || (t === 'scail' && !m.scail_available)
-            ? m.animate_available ? 'animate' : m.scail_available ? 'scail' : 'pose'
+            ? m.scail_available ? 'scail' : m.animate_available ? 'animate' : 'pose'
             : t,
         )
         setInterpAvailable(!!m.interpolation_available)
@@ -2282,10 +2282,10 @@ function App() {
                     className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs text-neutral-200"
                     value={videoControlType}
                     onChange={(e) => setVideoControlType(e.target.value as VideoControlType)}
-                    title="참고 영상에서 무엇을 따라 할지: 애니메이트(14B, 몸동작과 표정까지, 약 5분), SCAIL-2(14B, 뼈대 없이 영상을 그대로 따라 해서 포즈를 못 찾는 그림체에도 됨), 포즈(5B, 뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
+                    title="참고 영상에서 무엇을 따라 할지: SCAIL-2(14B, 약 5분, 뼈대 없이 영상을 그대로 따라 해서 애니·치비 GIF에 가장 잘 맞음), 애니메이트(14B, 몸동작과 표정까지, 사람 비율 영상에 적합), 포즈(5B, 뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
                   >
+                    {scailAvailable && <option value="scail">SCAIL-2 (14B, 추천)</option>}
                     {animateAvailable && <option value="animate">애니메이트 (14B, 표정까지)</option>}
-                    {scailAvailable && <option value="scail">SCAIL-2 (14B, 뼈대 없이)</option>}
                     {controlAvailable && (
                       <>
                     <option value="pose">포즈</option>
@@ -2329,8 +2329,8 @@ function App() {
                         } else if (f) {
                           setVideoControl(f)
                           setVideoControlStart(0)
-                          if (animateAvailable) setVideoControlType('animate')
-                          else if (scailAvailable) setVideoControlType('scail')
+                          if (scailAvailable) setVideoControlType('scail')
+                          else if (animateAvailable) setVideoControlType('animate')
                           else if (videoControlType === 'animate' || videoControlType === 'scail') setVideoControlType('pose')
                         }
                         e.target.value = ''
