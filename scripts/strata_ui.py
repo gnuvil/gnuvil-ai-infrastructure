@@ -19,7 +19,12 @@ def configure_strata(app, call, cookie):
         try:
             result = await call(request, "platform-builtin-gpu-access", {"id": "strata"}, gateway=True)
             if result.get("ok") is True:
-                return
+                # The shared gateway also accepts member-visible leases. Strata has no sharing UI.
+                queue = await call(request, "platform-gpu-queue", {})
+                lease = queue.get("active") or {}
+                if (queue.get("ok") is True and lease.get("builtin_key") == "strata"
+                        and lease.get("own") is True and lease.get("status") == "ready"):
+                    return
         except (PermissionError, OSError, TimeoutError, ValueError):
             pass
         raise HTTPException(403, "Strata GPU 사용권을 확인해 주세요.")

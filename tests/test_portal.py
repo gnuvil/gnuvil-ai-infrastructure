@@ -869,6 +869,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.request.call_args.args[0]["data"], {"id": "strata"})
         self.assertEqual(self.request.call_args.args[0]["action"], "platform-builtin-gpu-access")
         self.request.return_value = {"ok": True}
+        self.request.return_value = {"ok": True, "active": {"builtin_key": "strata", "status": "ready", "own": False}}
+        self.assertEqual(self.client.get("/strata/", headers=headers).status_code, 403)
+        self.request.return_value["active"]["own"] = True
         for path in ("unload", "config", "settings", "resume", "drain"):
             self.assertEqual(self.client.post("/strata/" + path, headers=headers, json={}).status_code, 404)
         self.assertEqual(self.client.get("/strata/web/index.html", headers=headers).status_code, 404)
@@ -877,6 +880,8 @@ class WebTests(unittest.TestCase):
         import httpx
         import strata_ui
         headers = self.model_headers(csrf=True)
+        self.request.side_effect = None
+        self.request.return_value = {"ok": True, "active": {"builtin_key": "strata", "status": "ready", "own": True}}
         def relay(request):
             self.assertEqual(str(request.url), "http://strata:8092/v1/chat/completions")
             self.assertEqual(request.headers["authorization"], "Bearer server-only")

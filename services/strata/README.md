@@ -122,7 +122,7 @@ Bearer 또는 x-api-key를 Strata에 전달한다. SSE는 스트리밍으로 중
 포털의 /strata/는 엔진과 같은 커밋의 공식 웹 클라이언트를 빌드 시 가져온다.
 서비스 카드 또는 사용권 화면의 ‘Strata 채팅 열기’로 접속한다. 채팅 기록은 브라우저에
 저장될 수 있으므로 공용 기기에서는 대화를 삭제한다. 모든 요청은 Controller에서 현재
-Strata 사용권과 실행 중인 컨테이너를 확인한다. 모델 제어, 서버 설정과 전체 요청 기록은
+Strata 사용권 소유자와 실행 중인 컨테이너를 확인한다. 모델 제어, 서버 설정과 전체 요청 기록은
 공유하지 않는다. 채팅은 기존 strata:8092 게이트웨이를 거쳐 스트리밍한다.
 
 VM 운영자는 /etc/gnuvil-ai/portal.env에 STRATA_PORTAL_KEY=/etc/gnuvil-ai/strata/api-key를
