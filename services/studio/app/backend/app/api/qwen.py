@@ -7,10 +7,11 @@ from typing import Optional
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from PIL import Image
 
+from app.api.admin import is_gpu_admin
 from app.core.comfyui_client import comfyui_client
 from app.core.config import OUTPUTS_DIR, UPLOADS_DIR
 from app.models.schemas import GenerateResponse, LoRAConfig, QwenEditParams, QwenGenerateParams
-from app.services import db, queue_service
+from app.services import db, lifecycle, queue_service
 from app.services.workflow_service import build_qwen_edit_workflow, build_qwen_txt2img_workflow
 from app.services.request_logging import log_generation_request
 
@@ -43,19 +44,31 @@ def _fit_edit_size(source: tuple[int, int]) -> tuple[int, int]:
     return max(512, min(1536, round(w / 16) * 16)), max(512, min(1536, round(h / 16) * 16))
 
 
+def pick_text_encoder(encoders: list[str], uncensored: bool) -> Optional[str]:
+    """The Qwen2.5-VL encoder for one request.
+
+    An abliterated encoder ("ablit" in the file name) is for operators only (STUDIO_GPU_ADMINS). Edit derives
+    its conditioning from this same VL model, so with it a photo of a real person is easier to turn into a
+    sexual image, and on a club server that is the operator's liability. Everyone else gets a regular encoder,
+    and none at all (an error) when only abliterated ones are installed.
+    """
+    regular = [n for n in encoders if "ablit" not in n.lower()]
+    if uncensored:
+        return next((n for n in encoders if "ablit" in n.lower()), regular[0] if regular else None)
+    return regular[0] if regular else None
+
+
 async def _pick_models(edit: bool) -> tuple[str, str, str]:
     unets = [n for n in await comfyui_client.get_gguf_unets() if ("edit" in n.lower()) == edit]
     label = "Qwen-Image-Edit 모델" if edit else "Qwen-Image 모델"
     unet = _pick(unets, "qwen", label, "models/diffusion_models")
-    # an abliterated Qwen2.5-VL encoder is preferred when present: Edit derives its conditioning
-    # from this same VL model, so an uncensored encoder affects both t2i and Edit mode.
     encoders = [n for n in await comfyui_client.get_text_encoders() if "qwen" in n.lower()]
-    if not encoders:
+    encoder = pick_text_encoder(encoders, uncensored=is_gpu_admin(lifecycle.CURRENT_ACTOR.get()))
+    if encoder is None:
         raise HTTPException(
             status_code=400,
-            detail=f"텍스트 인코더이(가) 없습니다. models/text_encoders 폴더에 파일을 넣고 ComfyUI를 재시작하세요. (현재 목록: {await comfyui_client.get_text_encoders()})",
+            detail="Qwen 텍스트 인코더가 없습니다. models/text_encoders 폴더에 qwen_2.5_vl_7b*.safetensors를 넣고 ComfyUI를 재시작하세요.",
         )
-    encoder = next((n for n in encoders if "ablit" in n.lower()), encoders[0])
     vae = _pick(await comfyui_client.get_vaes(), "qwen", "VAE", "models/vae")
     return unet, encoder, vae
 
