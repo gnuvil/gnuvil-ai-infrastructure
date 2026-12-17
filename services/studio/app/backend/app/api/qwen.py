@@ -27,6 +27,17 @@ FAST_EDIT_CFG = 1.0
 # TextEncodeQwenImageEditPlus takes three pictures: the one being edited plus two references.
 MAX_EDIT_REFS = 2
 
+# Community merges of Qwen-Image-Edit with Lightning and NSFW LoRAs baked in (Phr00t's "Qwen-Rapid-AIO"),
+# recognised by file name. They are for operators only, like the abliterated encoder, and never picked as the
+# regular text-to-image or edit model even though their names have "qwen" and no "edit".
+MERGE_HINTS = ("rapid-aio", "nsfw")
+# The merge author's settings: 4 steps, cfg 1, euler_ancestral/beta, and the model's own shift (ComfyUI's
+# Qwen-Image default) instead of the 3.1 the regular workflow sets.
+MERGE_STEPS = 4
+MERGE_SAMPLER = "euler_ancestral"
+MERGE_SCHEDULER = "beta"
+MERGE_SHIFT = 1.15
+
 
 def _pick(available: list[str], hint: str, label: str, folder: str) -> str:
     candidates = [n for n in available if hint in n.lower()]
@@ -61,9 +72,21 @@ def pick_text_encoder(encoders: list[str], uncensored: bool) -> Optional[str]:
     return regular[0] if regular else None
 
 
-async def _pick_models(edit: bool) -> tuple[str, str, str]:
-    unets = [n for n in await comfyui_client.get_gguf_unets() if ("edit" in n.lower()) == edit]
-    label = "Qwen-Image-Edit 모델" if edit else "Qwen-Image 모델"
+def is_edit_merge(name: str) -> bool:
+    return any(hint in name.lower() for hint in MERGE_HINTS)
+
+
+def qwen_unets(unets: list[str], kind: str) -> list[str]:
+    """Qwen GGUF models of one kind: "t2i", "edit" (the official Edit model) or "merge" (operator-only merges)."""
+    qwen = [n for n in unets if "qwen" in n.lower()]
+    if kind == "merge":
+        return [n for n in qwen if is_edit_merge(n)]
+    return [n for n in qwen if not is_edit_merge(n) and ("edit" in n.lower()) == (kind == "edit")]
+
+
+async def _pick_models(kind: str) -> tuple[str, str, str]:
+    unets = qwen_unets(await comfyui_client.get_gguf_unets(), kind)
+    label = {"t2i": "Qwen-Image 모델", "edit": "Qwen-Image-Edit 모델", "merge": "Qwen-Image-Edit 병합 모델"}[kind]
     unet = _pick(unets, "qwen", label, "models/diffusion_models")
     encoders = [n for n in await comfyui_client.get_text_encoders() if "qwen" in n.lower()]
     encoder = pick_text_encoder(encoders, uncensored=is_gpu_admin(lifecycle.CURRENT_ACTOR.get()))
@@ -114,6 +137,11 @@ def apply_fast_edit(
     return loras, fast_steps, FAST_EDIT_CFG
 
 
+def apply_merge(loras: list[LoRAConfig]) -> tuple[list[LoRAConfig], int, float]:
+    """A merge already carries Lightning: drop any Lightning LoRA from the request and use its 4 steps at cfg 1."""
+    return [l for l in loras if "lightning" not in l.name.lower()], MERGE_STEPS, FAST_EDIT_CFG
+
+
 def parse_generation_ids(text: str) -> list[int]:
     """'12, 34' -> [12, 34]; anything that is not a list of positive whole numbers is a 400."""
     parts = [p.strip() for p in text.split(",") if p.strip()]
@@ -158,8 +186,9 @@ async def qwen_models():
     if not await comfyui_client.is_available():
         raise HTTPException(status_code=503, detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.")
     unets = await comfyui_client.get_gguf_unets()
-    t2i_models = [n for n in unets if "qwen" in n.lower() and "edit" not in n.lower()]
-    edit_models = [n for n in unets if "qwen" in n.lower() and "edit" in n.lower()]
+    t2i_models = qwen_unets(unets, "t2i")
+    edit_models = qwen_unets(unets, "edit")
+    merges = qwen_unets(unets, "merge") if is_gpu_admin(lifecycle.CURRENT_ACTOR.get()) else []
     encoders = [n for n in await comfyui_client.get_text_encoders() if "qwen" in n.lower()]
     vaes = [n for n in await comfyui_client.get_vaes() if "qwen" in n.lower()]
     loras = await _qwen_loras()
@@ -167,6 +196,8 @@ async def qwen_models():
     return {
         "t2i_available": bool(t2i_models and encoders and vaes),
         "edit_available": bool(edit_models and encoders and vaes),
+        # operators only; None for everyone else
+        "edit_merge": merges[0] if merges and encoders and vaes else None,
         "loras": loras,
         "edit_fast_lora": fast[0] if fast else None,
         "edit_fast_steps": fast[1] if fast else None,
@@ -182,7 +213,7 @@ async def qwen_generate(req: QwenGenerateParams):
         )
 
     _validate_loras(req.loras, await _qwen_loras())
-    unet, encoder, vae = await _pick_models(edit=False)
+    unet, encoder, vae = await _pick_models("t2i")
     log_generation_request(
         "/api/qwen_generate",
         req,
@@ -222,12 +253,16 @@ async def qwen_edit(
     parent_image_id: Optional[int] = Form(None),
     source_generation_id: Optional[int] = Form(None),
     fast: bool = Form(True),
+    merge: bool = Form(False),
     ref_generation_ids: str = Form(""),
     file: Optional[UploadFile] = None,
     refs: Optional[list[UploadFile]] = File(None),
 ):
     """Edits Picture 1 (`file` or `source_generation_id`). Up to two more pictures (`refs` uploads, then
-    `ref_generation_ids`) become Picture 2 and 3, e.g. "put the outfit from Picture 2 on the character in Picture 1"."""
+    `ref_generation_ids`) become Picture 2 and 3, e.g. "put the outfit from Picture 2 on the character in Picture 1".
+    `merge` (operators only) edits with the installed NSFW merge instead of the official Edit model."""
+    if merge and not is_gpu_admin(lifecycle.CURRENT_ACTOR.get()):
+        raise HTTPException(status_code=403, detail="병합(NSFW) 편집 모델은 운영자만 쓸 수 있습니다.")
     if not await comfyui_client.is_available():
         raise HTTPException(
             status_code=503,
@@ -266,10 +301,13 @@ async def qwen_edit(
         raise HTTPException(status_code=400, detail="loras 필드는 [{name, weight}] 형식의 JSON이어야 합니다.")
 
     available_loras = await _qwen_loras()
-    lora_list, steps, cfg = apply_fast_edit(lora_list, steps, cfg, available_loras, fast)
+    if merge:
+        lora_list, steps, cfg = apply_merge(lora_list)
+    else:
+        lora_list, steps, cfg = apply_fast_edit(lora_list, steps, cfg, available_loras, fast)
     params = QwenEditParams(prompt=prompt, seed=seed, steps=steps, cfg=cfg, loras=lora_list, parent_image_id=parent_image_id)
     _validate_loras(params.loras, available_loras)
-    unet, encoder, vae = await _pick_models(edit=True)
+    unet, encoder, vae = await _pick_models("merge" if merge else "edit")
 
     upload_result = await comfyui_client.upload_image(filename, content)
     # ComfyUI's upload overwrites by name, and pasted pictures are often all "image.png": give each reference its own
@@ -292,7 +330,8 @@ async def qwen_edit(
     )
 
     workflow, seed_used = build_qwen_edit_workflow(
-        params, unet, encoder, vae, upload_result["name"], width, height, ref_names=ref_names
+        params, unet, encoder, vae, upload_result["name"], width, height, ref_names=ref_names,
+        **({"sampler": (MERGE_SAMPLER, MERGE_SCHEDULER), "shift": MERGE_SHIFT} if merge else {}),
     )
 
     generation_id = db.create_generation(
@@ -305,7 +344,7 @@ async def qwen_edit(
         cfg=params.cfg,
         width=width,
         height=height,
-        sampler="euler",
+        sampler=MERGE_SAMPLER if merge else "euler",
         parent_image_id=params.parent_image_id,
         status="queued",
     )

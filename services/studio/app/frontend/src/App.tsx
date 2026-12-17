@@ -210,6 +210,9 @@ function App() {
   // Lightning LoRA the server applies to edits when "빠른 편집" is on (null: not installed)
   const [qwenFast, setQwenFast] = useState<{ lora: string; steps: number } | null>(null)
   const [qwenFastEdit, setQwenFastEdit] = useState(true)
+  // operator-only NSFW merge of the Edit model (null for members), and whether the next edit uses it
+  const [qwenMerge, setQwenMerge] = useState<string | null>(null)
+  const [qwenUseMerge, setQwenUseMerge] = useState(false)
   // Picture 2 and 3 of a Qwen edit (Picture 1 is the attached image being edited)
   const [qwenRefs, setQwenRefs] = useState<{ file: File; previewUrl: string }[]>([])
 
@@ -326,11 +329,13 @@ function App() {
           setQwenAvailable({ t2i: m.t2i_available, edit: m.edit_available })
           setAvailableQwenLoras(m.loras)
           setQwenFast(m.edit_fast_lora ? { lora: m.edit_fast_lora, steps: m.edit_fast_steps ?? 4 } : null)
+          setQwenMerge(m.edit_merge ?? null)
         })
         .catch(() => {
           setQwenAvailable({ t2i: false, edit: false })
           setAvailableQwenLoras([])
           setQwenFast(null)
+          setQwenMerge(null)
         })
     }
 
@@ -779,7 +784,15 @@ function App() {
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
         const genSource = activeSource?.kind === 'generation' ? activeSource : null
         const res = await qwenEdit(
-          { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras, fast: qwenFastEdit },
+          {
+            prompt: fullPrompt,
+            seed: seedValue,
+            steps,
+            cfg,
+            loras: qwenSelectedLoras,
+            fast: qwenFastEdit,
+            merge: qwenUseMerge && !!qwenMerge,
+          },
           attachment ? { file: attachment.file } : { sourceGenerationId: genSource!.generationId },
           qwenRefs.map((r) => r.file),
         )
@@ -1573,7 +1586,20 @@ function App() {
               {qwenEnabled && !qwenAvailable.t2i && qwenAvailable.edit && (
                 <p className="text-xs text-neutral-500">텍스트→이미지 모델이 없어 이미지를 첨부해야 생성할 수 있습니다.</p>
               )}
-              {qwenEnabled && qwenAvailable.edit && qwenFast && (
+              {qwenEnabled && qwenMerge && (
+                <>
+                  <label className="flex items-center gap-2 text-xs text-amber-300" title={qwenMerge}>
+                    <input type="checkbox" checked={qwenUseMerge} onChange={(e) => setQwenUseMerge(e.target.checked)} />
+                    NSFW 병합 모델로 편집 (운영자 전용, 4스텝)
+                  </label>
+                  {qwenUseMerge && (
+                    <p className="text-xs text-neutral-500">
+                      이미지를 첨부한 편집만 {qwenMerge}로 돌아갑니다 (Lightning 내장, CFG 1). 실존 인물 사진에는 쓰지 마세요.
+                    </p>
+                  )}
+                </>
+              )}
+              {qwenEnabled && qwenAvailable.edit && qwenFast && !(qwenUseMerge && qwenMerge) && (
                 <>
                   <label className="flex items-center gap-2 text-xs text-neutral-400">
                     <input type="checkbox" checked={qwenFastEdit} onChange={(e) => setQwenFastEdit(e.target.checked)} />

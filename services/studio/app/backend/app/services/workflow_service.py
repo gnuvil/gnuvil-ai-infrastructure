@@ -568,12 +568,15 @@ def build_qwen_txt2img_workflow(
 def build_qwen_edit_workflow(
     params: QwenEditParams, unet: str, text_encoder: str, vae: str, image_name: str, width: int, height: int,
     ref_names: "list[str] | tuple[str, ...]" = (),
+    sampler: "tuple[str, str] | None" = None,
+    shift: "float | None" = None,
 ) -> tuple[dict, int]:
     """Qwen-Image-Edit: the reference image feeds TextEncodeQwenImageEditPlus (which derives its own
     reference latents), while the KSampler canvas is a plain empty latent at `width`/`height`.
 
     `ref_names` (up to 2 uploaded images) become Picture 2 and Picture 3 of both encode nodes, e.g. an
-    outfit for the character in Picture 1."""
+    outfit for the character in Picture 1. `sampler` (name, scheduler) and `shift` override the template's
+    euler/simple and 3.1, for merges tuned to other settings."""
     if len(ref_names) > 2:
         raise ValueError("Qwen-Image-Edit takes at most 3 pictures")
     workflow = copy.deepcopy(load_workflow("qwen_edit"))
@@ -589,6 +592,10 @@ def build_qwen_edit_workflow(
     workflow["3"]["inputs"]["seed"] = seed
     workflow["3"]["inputs"]["steps"] = params.steps
     workflow["3"]["inputs"]["cfg"] = params.cfg
+    if sampler is not None:
+        workflow["3"]["inputs"]["sampler_name"], workflow["3"]["inputs"]["scheduler"] = sampler
+    if shift is not None:
+        workflow["12"]["inputs"]["shift"] = shift
     workflow["12"]["inputs"]["model"] = apply_qwen_loras(workflow, params.loras, ["4", 0])
     for slot, name in enumerate(ref_names, start=2):
         node_id = str(max(int(k) for k in workflow) + 1)

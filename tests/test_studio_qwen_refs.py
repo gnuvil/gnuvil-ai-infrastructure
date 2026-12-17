@@ -94,7 +94,7 @@ class EditEndpointRefsTests(unittest.TestCase):
     def edit(self, refs, ref_generation_ids=""):
         return asyncio.run(qwen.qwen_edit(
             prompt="put the outfit from Picture 2 on the character in Picture 1", seed=1, steps=20, cfg=4.0, loras="[]",
-            parent_image_id=None, source_generation_id=None, fast=True, ref_generation_ids=ref_generation_ids,
+            parent_image_id=None, source_generation_id=None, fast=True, merge=False, ref_generation_ids=ref_generation_ids,
             file=UploadFile(io.BytesIO(png()), filename="image.png"),
             refs=[UploadFile(io.BytesIO(content), filename=name) for name, content in refs],
         ))

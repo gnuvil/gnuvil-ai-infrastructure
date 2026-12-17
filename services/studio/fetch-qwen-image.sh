@@ -1,8 +1,8 @@
 #!/bin/sh
 # Downloads the Qwen-Image (text-to-image) and Qwen-Image-Edit models used by Image AI Studio, pinned to a repository
 # revision and checked by SHA-256, into the read-only ComfyUI model folders.
-#   sudo sh services/studio/fetch-qwen-image.sh
-# Resumes partial downloads. ~35.1 GB in total. Requires services/studio/setup-data.sh first.
+#   sudo sh services/studio/fetch-qwen-image.sh [--operator-merge]
+# Resumes partial downloads. ~35.1 GB in total (+12.2 GB with --operator-merge). Requires services/studio/setup-data.sh first.
 # Edit needs ~22 GB of RAM for the unet and encoder (the AI VM had 50 GB when it was installed).
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo 'Run with sudo' >&2; exit 1; }
@@ -52,4 +52,11 @@ fetch diffusion_models qwen-image-edit-2511-Q4_K_S.gguf \
 fetch loras Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors \
     https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning/resolve/107d238d68b8387e32843d0b4a2e24ceb0d3ad86/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors \
     22226e8d05d354bb356627d428809f5afd7819399b077238a2b70a82883a904f
+# Operators only (Studio hides it from members, see README): Phr00t/Qwen-Image-Edit-Rapid-AIO NSFW v19
+# (Apache-2.0 base, merged community LoRAs), quantized by Novice25/Qwen-Image-Edit-Rapid-AIO-GGUF @ 4b9da2a6.
+if [ "${1:-}" = "--operator-merge" ]; then
+    fetch diffusion_models Qwen-Rapid-AIO-NSFW-v19_Q4_0.gguf \
+        https://huggingface.co/Novice25/Qwen-Image-Edit-Rapid-AIO-GGUF/resolve/4b9da2a6a8274398839821c8bad52ce70e974085/v19/Qwen-Rapid-AIO-NSFW-v19_Q4_0.gguf \
+        b3d8b95978a0a9a58e3d5b010b9f7f5f95a6bbe8c965ddae56437385f7a89936
+fi
 echo "Done. Restart ComfyUI (portal or make switch) so it lists the new files."
