@@ -20,3 +20,7 @@
 
 !services/strata/
 !services/strata/availability.json
+
+!scripts/strata_ui.py
+!services/polystrata/
+!services/polystrata/availability.json

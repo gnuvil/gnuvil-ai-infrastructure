@@ -2,7 +2,7 @@
 name: gnuvil-polystrata-prepare
 services:
   prepare:
-    image: gnuvil-ai/polystrata:013e729-cu129-sm70-avx
+    image: gnuvil-ai/polystrata:610521a-cu129-sm70-avx
     platform: linux/amd64
     pull_policy: never
     restart: "no"
@@ -13,9 +13,30 @@ services:
     environment:
       HOME: /data
       NVIDIA_VISIBLE_DEVICES: void
-    mem_limit: 10g
+      OPENBLAS_NUM_THREADS: "16"
+    mem_limit: 14g
     entrypoint: [python, -u, prepare.py]
     volumes:
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
+        target: /input/ple.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/private/qwen4-abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf
+        target: /input/sc117.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/private/qwen4-cyber/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+        target: /input/cyber.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/loras/qwen4-35b-a3b-multilingual-fix.gguf
+        target: /input/multilingual.gguf
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: /srv/ai-data/state/polystrata
         target: /data

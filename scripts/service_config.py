@@ -39,6 +39,13 @@ if type(POLYSTRATA["enabled"]) is not bool or not POLYSTRATA["reason"].strip() o
 START_BLOCKS = {name: policy["reason"] for name, policy in (("strata", STRATA), ("polystrata", POLYSTRATA)) if not policy["enabled"]}
 
 
+legacy = POLYSTRATA.get("disabled_legacy", [])
+if not isinstance(legacy, list) or any(key not in ("llamacpp", "strata") for key in legacy):
+    raise ValueError("Invalid legacy service policy")
+for key in legacy:
+    START_BLOCKS[key] = "이 서비스의 신규 신청을 중지했습니다. PolyStrata를 사용해 주세요."
+
+
 def strata_memory_block(service="strata"):
     """Check free RAM only at admission and startup, never to revoke an existing lease."""
     try:
@@ -59,6 +66,7 @@ def load_portal(path):
     portal["services"]["strata"]["url"] = portal["public_origin"].rstrip("/") + "/strata/"
     portal["services"]["polystrata"] = POLYSTRATA["card"].copy()
     portal["services"]["polystrata"]["url"] = portal["public_origin"].rstrip("/") + "/polystrata/"
+    portal["services"] = {"polystrata": portal["services"]["polystrata"], **portal["services"]}
     return portal
 
 

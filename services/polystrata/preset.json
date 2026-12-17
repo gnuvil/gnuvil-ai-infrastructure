@@ -1,8 +1,26 @@
 {
-  "context": 32768,
-  "parallel": 1,
-  "threads": 8,
-  "vram_reserve_mib": 700,
-  "conversation_cache_mib": 2048,
-  "mtp": false
+  "default": "sc117",
+  "models": {
+    "sc117": {
+      "id": "qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated",
+      "display_name": "Qwen4 35B · Abliterated",
+      "aliases": ["qwen4-35b-a3b", "qwen4-35b-a3b-gsq-rco-iq3_xxs"],
+      "context": 131072, "threads": 12, "reserve_mib": 700, "conversation_mib": 2048,
+      "kv": "q8_0", "resident": 20480, "mtp": true
+    },
+    "cyber": {
+      "id": "qwen4-35b-a3b-cyber-gsq-rco-iq3_xxs",
+      "display_name": "Qwen4 35B · Cyber",
+      "aliases": ["qwen4-cyber"],
+      "context": 131072, "threads": 12, "reserve_mib": 700, "conversation_mib": 2048,
+      "kv": "q8_0", "resident": 20480, "mtp": true
+    },
+    "gemma": {
+      "id": "gemma4-26b-a4b-qat-uncensored-q4_k_m",
+      "display_name": "Gemma 4 26B · Balanced",
+      "aliases": ["gemma4-26b-a4b"],
+      "context": 131072, "threads": 8, "reserve_mib": 700, "conversation_mib": 2048,
+      "kv": "int8", "resident": 0, "mtp": true
+    }
+  }
 }

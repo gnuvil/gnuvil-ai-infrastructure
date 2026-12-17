@@ -5,17 +5,23 @@ import secrets
 
 import httpx
 from fastapi import Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 WEB = Path("/app/strata-web")
 KEY = Path("/run/secrets/strata")
+POLY_KEY = Path("/run/secrets/polystrata")
 GATEWAY = "http://strata:8092"
 
 
 def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max_context=262144):
     prefix = "/" + service
-    key_path = Path("/run/secrets") / service
+    def api_key():
+        key = (POLY_KEY if service == "polystrata" else KEY).read_text().strip()
+        if not key:
+            raise HTTPException(503, "서비스 연결 키가 없습니다.")
+        return key
+
     gateway = "http://polystrata:8093" if service == "polystrata" else GATEWAY
     async def authorized(request: Request):
         try:
@@ -40,6 +46,8 @@ def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max
         if not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}", csrf):
             csrf = secrets.token_urlsafe(32)
         html = (WEB / "index.html").read_text().replace("__PORTAL_CSRF__", csrf)
+        if service == "polystrata":
+            html = html.replace("</body>", '<script src="/static/polystrata.js"></script></body>')
         response = HTMLResponse(html)
         if csrf != request.cookies.get(cookie):
             response.set_cookie(cookie, csrf, secure=True, httponly=True, samesite="strict")
@@ -51,15 +59,51 @@ def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max
             raise HTTPException(404)
         return await assets.get_response(path, request.scope)
 
+    if service == "polystrata":
+        async def registry(body=None):
+            try:
+                async with httpx.AsyncClient(trust_env=False, timeout=8) as client:
+                    result = await client.request("GET" if body is None else "POST",
+                        gateway + ("/api/models" if body is None else "/api/models/load"),
+                        content=body, headers={"Authorization": "Bearer " + api_key(), "Content-Type": "application/json"})
+                    if result.status_code in (400, 409):
+                        raise HTTPException(result.status_code, "모델 이름 또는 진행 중인 요청을 확인해 주세요.")
+                    result.raise_for_status()
+                    return result.json()
+            except (OSError, httpx.HTTPError, ValueError):
+                raise HTTPException(503, "모델 상태를 확인할 수 없습니다.")
+
+        @app.get(prefix + "/api/models", dependencies=access)
+        async def models():
+            return await registry()
+
+        @app.post(prefix + "/api/models/load", dependencies=access)
+        async def switch(request: Request):
+            if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                raise HTTPException(415)
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > 1024:
+                    raise HTTPException(413)
+            doc = await registry(bytes(body))
+            return JSONResponse(doc, status_code=202 if doc.get("switching") else 200)
+
     @app.get(prefix + "/health", dependencies=access)
     async def health():
+        if service == "polystrata":
+            doc = await registry()
+            row = next(m for m in doc["models"] if m["id"] == doc["current"])
+            return {"model": row["id"], "family": "gemma4" if row["backend"] == "gemma4" else "qwen4",
+                    "images": False, "max_context": row["context"], "loaded": row["status"] == "loaded",
+                    "busy": bool(doc["switching"] or doc["active"])}
         try:
             async with httpx.AsyncClient(trust_env=False, timeout=4) as client:
                 result = await client.get(gateway + "/health")
                 result.raise_for_status()
                 state = result.json()
                 models = await client.get(gateway + "/v1/models",
-                                          headers={"Authorization": "Bearer " + key_path.read_text().strip()})
+                                          headers={"Authorization": "Bearer " + api_key()})
                 models.raise_for_status()
                 model = models.json()["data"][0]["id"]
         except (httpx.HTTPError, ValueError, OSError, KeyError, IndexError, TypeError):
@@ -77,7 +121,7 @@ def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max
                 raise HTTPException(413)
             body.extend(chunk)
         try:
-            key = key_path.read_text().strip()
+            key = api_key()
         except OSError:
             key = ""
         if not key:

@@ -14,7 +14,7 @@
   {% if service.id == "comfyui" %}<img src="/static/comfyui-logo.svg" alt="" width="28" height="28">
   {% elif service.id == "studio" %}<img src="/static/studio-favicon.svg" alt="" width="28" height="28">
   {% elif service.id == "llamacpp" %}<img src="/static/llamacpp-logo.svg" alt="" width="28" height="28">
-  {% elif service.id == "strata" %}<img src="/static/strata-logo.svg" alt="" width="28" height="28">
+  {% elif service.id in ("strata", "polystrata") %}<img src="/static/strata-logo.svg" alt="" width="28" height="28">
   {% elif service.id == "bitda" %}<img src="/static/bitda-logo.svg" alt="" width="28" height="28">
   {% else %}{{ icon(service.icon) }}{% endif %}
 {% endmacro %}
@@ -119,7 +119,7 @@
             <button class="btn btn-secondary" type="button" disabled>GPU 사용 신청 일시 중지</button>
           {% else %}
             {% if service.url and lease and (lease.can_access|default(lease.own)) %}
-              {% if service.state in ['ready', 'busy'] %}<a class="btn btn-primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }}{{ 'Strata 채팅 열기' if service.id == 'strata' else '서비스 접속' }}</a>{% else %}<button class="btn btn-primary" disabled>서비스 접속</button>{% endif %}
+              {% if service.state in ['ready', 'busy'] %}<a class="btn btn-primary" href="{{ service.url }}" target="_blank" rel="noopener noreferrer">{{ icon('external') }}{{ 'PolyStrata 채팅 열기' if service.id == 'polystrata' else 'Strata 채팅 열기' if service.id == 'strata' else '서비스 접속' }}</a>{% else %}<button class="btn btn-primary" disabled>서비스 접속</button>{% endif %}
             {% endif %}
             {% if service.gpu_service is defined %}
               {% if lease and lease.own %}<a class="btn btn-secondary" href="/platform/queue">사용권 관리</a>
