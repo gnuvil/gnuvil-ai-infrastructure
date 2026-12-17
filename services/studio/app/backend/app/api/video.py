@@ -21,7 +21,9 @@ from app.services.workflow_service import (
     build_seedvr2_upscale_workflow,
     ANIMATE_STEPS,
     build_video_animate_workflow,
+    SCAIL_STEPS,
     build_video_control_workflow,
+    build_video_scail_workflow,
     build_video_hq_workflow,
     build_video_workflow,
 )
@@ -50,10 +52,14 @@ TEXT_ENCODER_HINT = "umt5"
 FAST_GGUF_HINTS = ("wan", "5b")  # Wan 2.2 TI2V 5B GGUF (e.g. Wan2.2-TI2V-5B-Q8_0.gguf)
 # Fine-tuned Wan variants (Fun Control/InP, VACE, camera, Animate) have "wan" and "5b"/"i2v" in their names too,
 # but they need their own conditioning nodes: never use them as the plain fast or 14B model.
-_WAN_VARIANT = re.compile(r"(^|[-_. /])(fun|vace|control|camera|animate|s2v)([-_. ]|$)")
+_WAN_VARIANT = re.compile(r"(^|[-_. /])(fun|vace|control|camera|animate|s2v|scail)([-_. ]|$)")
 CONTROL_LABELS = {"pose": "포즈", "depth": "깊이", "canny": "윤곽선", "none": "그대로"}
 CONTROL_MAX_BYTES = 200 * 1024 * 1024
 ANIMATE = "animate"  # control_type for Wan 2.2 Animate 14B (pose + face expression) instead of Fun 5B Control
+SCAIL = "scail"  # control_type for SCAIL-2 (raw driving video, no skeleton; SAM 3 masks say who the performer is)
+SCAIL_STAGE_NAMES = {
+    "3": "샘플링", "14": "동작 조건 준비 중", "30": "참고 영상에서 인물 추적 중 (SAM 3)", "31": "캐릭터 이미지에서 인물 찾는 중",
+}
 ANIMATE_STAGE_NAMES = {
     "3": "샘플링", "14": "동작·표정 조건 준비 중", "22": "참고 영상에서 포즈 추출 중", "23": "참고 영상에서 얼굴 찾는 중",
 }
@@ -80,6 +86,24 @@ def pick_animate_models(gguf_unets: list[str], unets: list[str], loras: list[str
     lora = next((n for n in loras if "lightx2v" in n.lower() and "i2v" in n.lower()), None)
     vision = next((n for n in clip_visions if "clip_vision_h" in n.lower()), None)
     return {"model": model, "lora": lora, "clip_vision": vision, "available": bool(model and lora and vision)}
+
+
+def pick_scail_models(
+    gguf_unets: list[str], unets: list[str], loras: list[str], clip_visions: list[str], checkpoints: list[str]
+) -> dict:
+    """SCAIL-2 (GGUF first), the lightx2v I2V distill LoRA, CLIP vision H and the SAM 3 checkpoint; its DPO
+    quality LoRA is used when present. SCAIL v1 (no "2" in the name) wants rendered 3D poses, so it is skipped."""
+    model = None
+    for name in [n for n in gguf_unets if _is_gguf(n)] + list(unets):
+        if re.search(r"scail[-_ ]?2", name.lower()):
+            model = name
+            break
+    lora = next((n for n in loras if "lightx2v" in n.lower() and "i2v" in n.lower()), None)
+    dpo = next((n for n in loras if "scail" in n.lower() and "dpo" in n.lower()), None)
+    vision = next((n for n in clip_visions if "clip_vision_h" in n.lower()), None)
+    sam = next((n for n in checkpoints if "sam3" in n.lower()), None)
+    return {"model": model, "lora": lora, "dpo_lora": dpo, "clip_vision": vision, "sam": sam,
+            "available": bool(model and lora and vision and sam)}
 
 
 def pick_control_model(gguf_unets: list[str], unets: list[str]) -> Optional[str]:
@@ -278,6 +302,10 @@ async def video_models():
     animate = pick_animate_models(
         gguf_unets, await comfyui_client.get_unets(), await comfyui_client.get_loras(), await comfyui_client.get_clip_visions()
     )
+    scail = pick_scail_models(
+        gguf_unets, await comfyui_client.get_unets(), await comfyui_client.get_loras(),
+        await comfyui_client.get_clip_visions(), await comfyui_client.get_checkpoints(),
+    )
     return {
         "models": models,
         "text_encoders": text,
@@ -293,6 +321,9 @@ async def video_models():
         # Wan 2.2 Animate 14B: the start image's character performs the reference clip, expression included
         "animate_available": bool(animate["available"] and text and any("2.1" in v for v in vaes)),
         "animate_model": animate["model"],
+        # SCAIL-2: follows the clip's frames directly, so it also works where no skeleton can be found
+        "scail_available": bool(scail["available"] and text and any("2.1" in v for v in vaes)),
+        "scail_model": scail["model"],
         "limits": {
             "max_pixels": MAX_PIXELS,
             "max_frames": MAX_FRAMES,
@@ -366,10 +397,11 @@ async def create_video_job(
         raise HTTPException(status_code=400, detail="끝 이미지를 지정하면 구간은 1개만 만들 수 있습니다.")
     control_model = None
     animate = None
+    scail = None
     if control_file is not None:
-        if control_type not in (*VIDEO_CONTROL_TYPES, ANIMATE):
+        if control_type not in (*VIDEO_CONTROL_TYPES, ANIMATE, SCAIL):
             raise HTTPException(
-                status_code=400, detail=f"동작 추출 방식은 {', '.join((*VIDEO_CONTROL_TYPES, ANIMATE))} 중 하나여야 합니다."
+                status_code=400, detail=f"동작 추출 방식은 {', '.join((*VIDEO_CONTROL_TYPES, ANIMATE, SCAIL))} 중 하나여야 합니다."
             )
         if not 0 <= control_start <= 3600:
             raise HTTPException(status_code=400, detail="참고 영상 시작 시각은 0~3600초 사이여야 합니다.")
@@ -392,6 +424,20 @@ async def create_video_job(
                     "services/studio/fetch-wan-video.sh --animate로 받으세요.",
                 )
             control_model = animate["model"]
+        elif control_type == SCAIL:
+            if not has_image:
+                raise HTTPException(status_code=400, detail="동작 SCAIL-2는 움직일 캐릭터 이미지(시작 이미지)가 필요합니다.")
+            scail = pick_scail_models(
+                await comfyui_client.get_gguf_unets(), await comfyui_client.get_unets(), await comfyui_client.get_loras(),
+                await comfyui_client.get_clip_visions(), await comfyui_client.get_checkpoints(),
+            )
+            if not scail["available"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail="동작 SCAIL-2 모델(SCAIL-2, lightx2v I2V LoRA, clip_vision_h, sam3.1)이 없습니다. "
+                    "services/studio/fetch-wan-video.sh --scail로 받으세요.",
+                )
+            control_model = scail["model"]
         else:
             control_model = pick_control_model(await comfyui_client.get_gguf_unets(), await comfyui_client.get_unets())
         if control_model is None:
@@ -440,7 +486,8 @@ async def create_video_job(
             text_encoder,
         )
     vae_names = [n for n in await comfyui_client.get_vaes() if n.lower().startswith("wan")]
-    vae = _pick(vae_names, "2.1" if use_hq or animate else "2.2", video_vae, "영상 VAE", "models/vae")
+    big = bool(animate or scail)  # 14B motion models: Wan 2.1 VAE, 16 fps, up to 81 frames, distill LoRA steps
+    vae = _pick(vae_names, "2.1" if use_hq or big else "2.2", video_vae, "영상 VAE", "models/vae")
 
     content: Optional[bytes] = None
     filename = "video_source.png"
@@ -501,10 +548,10 @@ async def create_video_job(
                 source_size = (info["width"], info["height"])
 
         w, h = fit_size(width, height, source_size)
-        frames = normalize_length(length, HQ_MAX_FRAMES if use_hq or animate else MAX_FRAMES)
+        frames = normalize_length(length, HQ_MAX_FRAMES if use_hq or big else MAX_FRAMES)
 
         if control_src is not None:
-            fps = fps or (HQ_FPS if animate else 24.0)
+            fps = fps or (HQ_FPS if big else 24.0)
             trimmed = Path(tmp) / "control.mp4"
             try:
                 got = await video_extend.prepare_control_video(
@@ -530,6 +577,26 @@ async def create_video_job(
             unet=unet,
             lora=animate["lora"],
             clip_vision=animate["clip_vision"],
+            text_encoder=encoder,
+            vae=vae,
+            width=w,
+            height=h,
+            length=frames,
+            seed=seed,
+            fps=fps,
+            control_video_name=control_name,
+            image_name=image_name,
+        )
+    elif control_name is not None and scail:
+        steps, cfg = SCAIL_STEPS, 1.0  # fixed by the distill LoRA
+        workflow, seed_used = build_video_scail_workflow(
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            unet=unet,
+            lora=scail["lora"],
+            dpo_lora=scail["dpo_lora"],
+            clip_vision=scail["clip_vision"],
+            sam_checkpoint=scail["sam"],
             text_encoder=encoder,
             vae=vae,
             width=w,
@@ -676,7 +743,7 @@ async def create_video_job(
         cfg=cfg,
         width=w,
         height=h,
-        sampler="euler" if use_hq or animate else "uni_pc",
+        sampler="euler" if use_hq or big else "uni_pc",
         parent_image_id=parent_image_id,
         status="queued",
         media_type="video",
@@ -691,7 +758,7 @@ async def create_video_job(
         dimensions=(w, h),
         free_before=True,
         progress_nodes=("15", "3") if use_hq else ("3",),
-        stage_names=HQ_STAGE_NAMES if use_hq else ANIMATE_STAGE_NAMES if animate
+        stage_names=HQ_STAGE_NAMES if use_hq else ANIMATE_STAGE_NAMES if animate else SCAIL_STAGE_NAMES if scail
         else CONTROL_STAGE_NAMES if control_name else {"3": "샘플링"},
         segment=(1, segments) if segments > 1 else None,
     )

@@ -19,6 +19,7 @@ try:
         apply_interpolation,
         build_video_animate_workflow,
         build_video_control_workflow,
+        build_video_scail_workflow,
     )
 except ModuleNotFoundError as error:
     if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
@@ -35,6 +36,10 @@ LIGHTNING = ["wan22_i2v_lightning_high_noise.safetensors", "wan22_i2v_lightning_
 ANIMATE = "Wan2.2-Animate-14B-Q4_K_S.gguf"
 DISTILL = "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
 VISION = "clip_vision_h.safetensors"
+SCAIL = "SCAIL-2-Q4_K_M.gguf"
+DPO = "wan2.1_SCAIL_2_DPO_lora_bf16.safetensors"
+SAM = "sam3.1_multiplex_fp16.safetensors"
+CKPTS = ["Illustrious-XL-v2.0.safetensors", "NoobAI-XL-Vpred-v1.0.safetensors", SAM]
 
 
 @unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
@@ -67,10 +72,12 @@ class ControlModelChoiceTests(unittest.TestCase):
             get_vaes=mock.AsyncMock(return_value=["wan2.2_vae.safetensors"]),
             get_loras=mock.AsyncMock(return_value=[]),
             get_clip_visions=mock.AsyncMock(return_value=[]),
+            get_checkpoints=mock.AsyncMock(return_value=[]),
             get_interpolation_models=mock.AsyncMock(return_value=[]),
         ):
             result = asyncio.run(video.video_models())
         self.assertFalse(result["animate_available"])
+        self.assertFalse(result["scail_available"])
         self.assertTrue(result["control_available"])
         self.assertEqual(result["control_model"], FUN)
         self.assertEqual(result["models"], [Q8])
@@ -181,6 +188,61 @@ class AnimateTests(unittest.TestCase):
         self.assertEqual(apply_interpolation(wf, 2, "rife.safetensors")["11"]["inputs"]["fps"], 32.0)
 
 
+@unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
+class ScailTests(unittest.TestCase):
+    def test_models_are_found_by_name(self):
+        found = video.pick_scail_models([FUN, ANIMATE, SCAIL], [], [*LIGHTNING, DISTILL, DPO], [VISION], CKPTS)
+        self.assertEqual(found, {"model": SCAIL, "lora": DISTILL, "dpo_lora": DPO, "clip_vision": VISION, "sam": SAM, "available": True})
+        # the DPO LoRA is optional, SAM 3 is not; SCAIL v1 wants rendered poses
+        self.assertTrue(video.pick_scail_models([SCAIL], [], [DISTILL], [VISION], CKPTS)["available"])
+        self.assertFalse(video.pick_scail_models([SCAIL], [], [DISTILL], [VISION], CKPTS[:2])["available"])
+        self.assertIsNone(video.pick_scail_models(["SCAIL-Preview-Q4_K_M.gguf"], [], [DISTILL], [VISION], CKPTS)["model"])
+
+    def test_scail_files_stay_out_of_other_lists(self):
+        from app.api import models
+
+        self.assertTrue(video.is_wan_variant("wan2.1_14B_SCAIL_2_fp8_scaled.safetensors"))
+        self.assertFalse(models.is_image_lora(DPO))
+        client = mock.MagicMock()
+        client.is_available = mock.AsyncMock(return_value=True)
+        client.get_checkpoints = mock.AsyncMock(return_value=CKPTS)
+        with mock.patch.object(models, "comfyui_client", client):
+            self.assertEqual(asyncio.run(models.get_models()), {"checkpoints": CKPTS[:2]})
+
+    def build(self, dpo=DPO):
+        return build_video_scail_workflow(
+            prompt="dancing", negative_prompt="", unet=SCAIL, lora=DISTILL, dpo_lora=dpo, clip_vision=VISION,
+            sam_checkpoint=SAM, text_encoder=TE, vae="wan_2.1_vae.safetensors", width=576, height=576, length=49,
+            seed=5, fps=16.0, control_video_name="control_ref.mp4", image_name="girl.png",
+        )[0]
+
+    def test_graph_feeds_the_clip_itself_and_sam3_masks(self):
+        wf = self.build()
+        self.assertEqual(wf["4"], {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": SCAIL}})
+        self.assertEqual(wf["27"]["inputs"], {"model": ["4", 0], "lora_name": DPO, "strength_model": 1.0})
+        self.assertEqual(wf["17"]["inputs"], {"model": ["27", 0], "lora_name": DISTILL, "strength_model": 0.8})
+        self.assertEqual(wf["10"]["inputs"], {"shift": 5.0, "model": ["17", 0]})
+        self.assertEqual(wf["28"]["inputs"]["ckpt_name"], SAM)
+        self.assertEqual(wf["29"]["inputs"], {"text": "human", "clip": ["28", 1]})
+        self.assertEqual((wf["30"]["inputs"]["images"], wf["31"]["inputs"]["images"]), (["16", 0], ["12", 0]))
+        mask = wf["32"]["inputs"]
+        self.assertEqual((mask["driving_track_data"], mask["ref_track_data"], mask["replacement_mode"]), (["30", 0], ["31", 0], False))
+        node = wf["14"]["inputs"]
+        self.assertEqual(wf["14"]["class_type"], "WanSCAILToVideo")
+        self.assertEqual((node["pose_video"], node["pose_video_mask"]), (["16", 0], ["32", 0]))  # raw frames, no skeleton
+        self.assertEqual((node["reference_image"], node["reference_image_mask"]), (["12", 0], ["32", 1]))
+        self.assertFalse(node["replacement_mode"])
+        sampler = wf["3"]["inputs"]
+        self.assertEqual((sampler["steps"], sampler["cfg"], sampler["sampler_name"], sampler["scheduler"]), (6, 1.0, "euler", "simple"))
+        self.assertEqual(wf["8"]["inputs"]["samples"], ["3", 0])
+        self.assertFalse(any(n["class_type"] == "DWPreprocessor" for n in wf.values()))
+
+    def test_without_the_dpo_lora(self):
+        wf = self.build(dpo=None)
+        self.assertNotIn("27", wf)
+        self.assertEqual(wf["17"]["inputs"]["model"], ["4", 0])
+
+
 def png():
     out = io.BytesIO()
     Image.new("RGB", (64, 64), "white").save(out, "PNG")
@@ -214,9 +276,10 @@ class ControlJobTests(unittest.TestCase):
         self.info = {"width": 1080, "height": 1920, "fps": 29.97, "duration": 12.5}
         client = mock.MagicMock()
         client.is_available = mock.AsyncMock(return_value=True)
-        client.get_gguf_unets = mock.AsyncMock(return_value=[FUN, ANIMATE, Q8, *HQ])
+        client.get_gguf_unets = mock.AsyncMock(return_value=[FUN, ANIMATE, SCAIL, Q8, *HQ])
         client.get_unets = mock.AsyncMock(return_value=[])
-        client.get_loras = mock.AsyncMock(return_value=[*LIGHTNING, DISTILL])
+        client.get_loras = mock.AsyncMock(return_value=[*LIGHTNING, DISTILL, DPO])
+        client.get_checkpoints = mock.AsyncMock(return_value=CKPTS)
         client.get_clip_visions = mock.AsyncMock(return_value=[VISION])
         client.get_gguf_text_encoders = mock.AsyncMock(return_value=[TE])
         client.get_text_encoders = mock.AsyncMock(return_value=[])
@@ -282,6 +345,27 @@ class ControlJobTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as caught:
             self.run_job(control_type="animate", file=FakeUpload("girl.png", png()))
         self.assertIn("Animate-14B", caught.exception.detail)
+        self.assertEqual(self.enqueued, [])
+
+    def test_scail_uses_its_model_sam3_and_the_character_image(self):
+        self.run_job(control_type="scail", file=FakeUpload("girl.png", png()), length=81)
+        workflow, _, kwargs = self.enqueued[0]
+        self.assertEqual(workflow["14"]["class_type"], "WanSCAILToVideo")
+        self.assertEqual((workflow["4"]["inputs"]["unet_name"], workflow["28"]["inputs"]["ckpt_name"]), (SCAIL, SAM))
+        self.assertEqual(workflow["13"]["inputs"]["vae_name"], "wan_2.1_vae.safetensors")
+        self.assertEqual((self.prepared["fps"], self.prepared["max_frames"]), (16.0, 81))
+        made = video.db.create_generation.call_args.kwargs
+        self.assertEqual((made["model"], made["steps"], made["cfg"], made["sampler"]), (SCAIL, 6, 1.0, "euler"))
+        self.assertEqual(kwargs["stage_names"], video.SCAIL_STAGE_NAMES)
+
+    def test_scail_needs_a_character_image_and_sam3(self):
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job(control_type="scail")
+        self.assertIn("캐릭터 이미지", caught.exception.detail)
+        self.client.get_checkpoints = mock.AsyncMock(return_value=CKPTS[:2])
+        with self.assertRaises(HTTPException) as caught:
+            self.run_job(control_type="scail", file=FakeUpload("girl.png", png()))
+        self.assertIn("sam3.1", caught.exception.detail)
         self.assertEqual(self.enqueued, [])
 
     def test_gif_reference_is_looped(self):

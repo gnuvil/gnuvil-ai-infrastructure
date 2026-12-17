@@ -371,7 +371,8 @@ export interface VideoParams {
 }
 
 // 'animate' = Wan 2.2 Animate 14B (pose and facial expression); the others drive Wan 2.2 Fun 5B Control
-export type VideoControlType = 'animate' | 'pose' | 'depth' | 'canny' | 'none'
+// 'scail' = SCAIL-2 (reads the clip directly, no skeleton)
+export type VideoControlType = 'animate' | 'scail' | 'pose' | 'depth' | 'canny' | 'none'
 
 export interface VideoModelsInfo {
   available: boolean
@@ -382,6 +383,8 @@ export interface VideoModelsInfo {
   control_model?: string | null
   animate_available?: boolean
   animate_model?: string | null
+  scail_available?: boolean
+  scail_model?: string | null
 }
 
 export async function videoUpscale(generationId: number, scale = 2): Promise<GenerateResponse> {
