@@ -138,6 +138,13 @@ class AnimateTests(unittest.TestCase):
         self.assertIsNone(video.pick_animate_models([], ["wan_animate_2_int8_convrot.safetensors"], [DISTILL], [VISION])["model"])
         self.assertFalse(video.pick_animate_models([ANIMATE], [], [DISTILL], [])["available"])
 
+    def test_video_loras_stay_out_of_the_image_lora_list(self):
+        from app.api import models
+
+        kept = [n for n in [DISTILL, *LIGHTNING, "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+                            "civitai/frieren.safetensors"] if models.is_image_lora(n)]
+        self.assertEqual(kept, ["civitai/frieren.safetensors"])
+
     def test_animate_is_never_a_plain_video_model(self):
         self.assertEqual(video.fast_model_choices([ANIMATE, Q8], [], [TE], [])[0], [Q8])
         self.assertFalse(video._hq_models([ANIMATE, *HQ], [DISTILL])["available"])  # no Lightning pair
