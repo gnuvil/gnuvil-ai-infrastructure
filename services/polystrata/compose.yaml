@@ -11,6 +11,7 @@ services:
     restart: "no"
     pull_policy: never
     gpus: all
+    shm_size: "1g"
     init: true
     user: "65534:65534"
     cap_drop: [ALL]
