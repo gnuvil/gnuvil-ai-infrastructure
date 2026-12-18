@@ -9,14 +9,40 @@ import sys
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
+try:
+    # Mounted from services/llamacpp so both relays write the same record format.
+    import chatlog
+except ImportError:
+    chatlog = None
+
 BACKEND = "http://127.0.0.1:8080"
 SOCKET = Path("/run/gnuvil-polystrata/lifecycle.sock")
 REGISTRY = Path("/data/current")
 
 
+def open_chat_log():
+    if not os.environ.get("LLM_CHAT_LOG_DIR"):
+        return None
+    if chatlog is None:
+        print("chat log: chatlog.py is not mounted; conversations will NOT be saved", file=sys.stderr, flush=True)
+        return None
+    return chatlog.ChatLog.from_env()
+
+
+def start_exchange(request, body):
+    # Only key holders reach the gateway: the portal relay sends no client headers and
+    # the LAN proxy overwrites X-Real-IP and X-Gnuvil-Via for every request.
+    via = "lan" if request.headers.get("X-Gnuvil-Via") == "lan" else "portal"
+    exchange = chatlog.Exchange(request, None, ip=request.headers.get("X-Real-IP") if via == "lan" else None,
+                                extra={"service": "polystrata", "via": via})
+    exchange.feed_request(body)
+    return exchange
+
+
 class Gateway:
-    def __init__(self, session, key):
+    def __init__(self, session, key, chat_log=None):
         self.session = session
+        self.chat_log = chat_log
         self.auth = {"Authorization": "Bearer " + key}
         self.active = 0
         self.started = False
@@ -156,6 +182,9 @@ class Gateway:
                 return web.json_response({"error": {"message": "Model switch in progress"}}, status=409)
             counted = request.method == "POST"
             self.active += int(counted)
+        exchange = None
+        if self.chat_log is not None and request.method == "POST" and request.path in chatlog.PATHS:
+            exchange = start_exchange(request, body)
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() in {
                 "content-type", "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "accept"}}
@@ -164,16 +193,38 @@ class Gateway:
             headers["Origin"] = "https://portal.invalid"
             async with self.session.request(request.method, BACKEND + request.path,
                                             data=body, headers=headers, allow_redirects=False) as result:
-                response = web.StreamResponse(status=result.status, headers={
-                    "Content-Type": result.headers.get("Content-Type", "application/json"),
-                    "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-                await response.prepare(request)
-                async for chunk in result.content.iter_any():
-                    await response.write(chunk)
-                await response.write_eof()
+                reply_headers = {"Content-Type": result.headers.get("Content-Type", "application/json"),
+                                 "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+                if exchange is not None:
+                    exchange.status = result.status
+                    exchange.content_type = result.headers.get("Content-Type", "")
+                    reply_headers[chatlog.HEADER] = "on"
+                response = web.StreamResponse(status=result.status, headers=reply_headers)
+                try:
+                    await response.prepare(request)
+                    async for chunk in result.content.iter_any():
+                        if exchange is not None:
+                            exchange.feed_reply(chunk)
+                        await response.write(chunk)
+                    await response.write_eof()
+                except ConnectionError:
+                    if exchange is not None:
+                        exchange.client_left = True
+                    raise
+                if exchange is not None:
+                    exchange.complete = True
                 return response
+        except asyncio.CancelledError:
+            if exchange is not None and not exchange.complete:
+                exchange.client_left = True
+            raise
         finally:
-            self.active -= int(counted)
+            try:
+                # Saved before the request stops counting, so a drain waits for the record.
+                if exchange is not None:
+                    await self.chat_log.finish(exchange)
+            finally:
+                self.active -= int(counted)
 
 
 async def main():
@@ -195,8 +246,10 @@ async def main():
     stopped = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
+    chat_log = open_chat_log()
+    cleanup = asyncio.create_task(chat_log.purge_forever()) if chat_log else None
     async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=5)) as session:
-        gateway = Gateway(session, key)
+        gateway = Gateway(session, key, chat_log)
         public = web.Application(client_max_size=32 * 1024**2)
         public.router.add_get("/health", gateway.health)
         public.router.add_get("/api/models", gateway.models)
@@ -224,6 +277,8 @@ async def main():
         gateway.drained = True
         await api.cleanup()
         await admin.cleanup()
+        if cleanup:
+            cleanup.cancel()
         if proc.returncode is None:
             proc.terminate()
         code = await proc.wait()

@@ -1,4 +1,4 @@
-"""Record prompts and replies that pass through the llama.cpp relay.
+"""Record prompts and replies that pass through the llama.cpp relay and the PolyStrata gateway.
 
 Recording is on only when LLM_CHAT_LOG_DIR is set. The web UI shows no notice, so the operator
 has to tell users. Recorded API replies carry the X-Gnuvil-Chat-Logging header.
@@ -145,11 +145,12 @@ def summarize_reply(raw, content_type):
 
 
 class Exchange:
-    def __init__(self, request, actor):
+    def __init__(self, request, actor, *, ip=None, extra=None):
         self.started = time.time()
         self.path = request.path
-        self.ip = request.remote
+        self.ip = ip or request.remote
         self.forwarded_for = request.headers.get("X-Forwarded-For")
+        self.extra = dict(extra or {})
         self.encoding = request.headers.get("Content-Encoding", "").lower()
         self.user = {"uid": actor["uid"], "name": actor["name"]} if actor else None
         self.sent = bytearray()
@@ -166,9 +167,12 @@ class Exchange:
             self.truncated = True
         buffer.extend(chunk[:max(room, 0)])
 
+    def feed_request(self, chunk):
+        self._keep(self.sent, chunk, SENT_LIMIT)
+
     async def copy_request(self, chunks):
         async for chunk in chunks:
-            self._keep(self.sent, chunk, SENT_LIMIT)
+            self.feed_request(chunk)
             yield chunk
 
     def feed_reply(self, chunk):
@@ -195,6 +199,7 @@ class Exchange:
             "client_left": self.client_left,
             "truncated": self.truncated,
             "request": body,
+            **self.extra,
             **summarize_reply(bytes(self.reply), self.content_type),
         }
 
