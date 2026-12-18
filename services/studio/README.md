@@ -14,6 +14,12 @@
 
 - 입력창 왼쪽 **🕘**를 누르면 이전에 만든 프롬프트가 최신순으로 나온다(같은 프롬프트는 한 번만, 영상 제외). 검색할 수 있고, Studio가 앞에 붙인 품질 접두어는 잘라서 보여 준다. **프롬프트 쓰기**는 입력창에 프롬프트만 채우고, **설정까지 쓰기**는 네거티브 프롬프트·체크포인트·시드·스텝·CFG·샘플러·크기·LoRA까지 불러온다(지금 선택할 수 없는 모델이면 비활성). 기록은 Studio 서버의 생성 기록(DB)이라 갤러리와 같이 모든 사용자의 것이 보인다.
 - 생성 버튼 옆 **− N장 +**로 한 번에 최대 8장을 요청한다. 한 장마다 별도 작업으로 대기열에 들어가 한 장씩 차례로 만들어지고(대기열은 모두가 같이 쓴다), 프롬프트 말풍선은 하나만 남는다. 시드를 비워 두면 장마다 무작위, 고정하면 시드·시드+1·시드+2…로 서로 다른 그림이 나온다. 영상과 Qwen에서는 숨겨진다.
+## Qwen-Image 편집
+
+Qwen-Image 카드에서 **Qwen-Image 사용**을 켜고 이미지를 첨부하면 Qwen-Image-Edit 2511로 말로 고친다(`sudo sh services/studio/fetch-qwen-image.sh`). Lightning LoRA가 있으면 **빠른 편집**이 기본으로 켜져 왼쪽 스텝·CFG 대신 4스텝·CFG 1로 돌고(V100 실측 약 2분, 처음 불러올 때 약 4분), 끄면 설정한 값으로 돈다(20스텝·CFG 4면 10분 넘게 걸림). API `POST /api/qwen_edit`도 `fast`(기본 true)로 같은 규칙을 따른다. Edit는 unet과 인코더만 약 22GB라 RAM이 넉넉한 VM에서만 쓴다. 편집할 그림을 첨부하면 입력창 위에 **Qwen 참고 그림** 칸이 생겨 그림을 2장 더 넣을 수 있다(첨부한 그림이 Picture 1, 추가한 순서대로 Picture 2·3). 프롬프트에서는 번호로 부르고, 2번 그림에 사람이 있으면 그 사람까지 그려 넣는 경우가 있으니 사람은 한 명뿐이라고 적는다. 2026-12-17 V100에서 `Put the red knit sweater from Picture 2 on the girl in Picture 1`은 소녀를 한 명 더 그렸고, `Replace the black shirt of the girl in Picture 1 with the red cable-knit sweater from Picture 2. There is only one person: the girl from Picture 1. Do not add the person from Picture 2.`는 옷만 바꿨다(그림 2장, 4스텝에 약 4분 30초~5분). API는 `refs`(파일, 여러 개) 또는 `ref_generation_ids`(쉼표 구분 생성 번호)를 받는다. 무검열(abliterated) 인코더가 있으면 `STUDIO_GPU_ADMINS` 계정만 그것을 쓴다.
+
+운영자(`STUDIO_GPU_ADMINS`)에게는 **NSFW 병합 모델로 편집** 체크박스가 더 보인다(`sudo sh services/studio/fetch-qwen-image.sh --operator-merge`, 12.2GB). Phr00t의 Qwen-Rapid-AIO NSFW v19를 Novice25가 GGUF로 바꾼 파일로, Lightning과 NSFW LoRA가 이미 섞여 있어 4스텝·CFG 1·euler_ancestral/beta·모델 기본 shift(1.15)로 돌고 빠른 편집 LoRA는 붙이지 않는다. 제작자는 편집 일관성은 v19, 프롬프트 준수는 v23을 권하고, v21부터는 실사 쪽으로 기운다고 적었다. 파일 이름에 `rapid-aio`나 `nsfw`가 들어간 모델은 일반 텍스트→이미지·편집 모델로 고르지 않으며, 회원이 API로 `merge=true`를 보내면 403이다. 실존 인물 사진을 성적으로 바꾸는 것은 범죄(성폭력처벌법 14조의2)이므로 회원에게 열지 않는다.
+
 ## VRAM 비우기 (운영자 전용)
 
 헤더의 **VRAM 비우기**는 ComfyUI에 올라간 모델을 모두 내려 VRAM과 서버 메모리를 비운다(`POST /api/gpu/unload`, ComfyUI `/free`). Studio는 `LOCAL_AI_IDLE_FREE_SECONDS=0`으로 모델을 계속 올려 두므로, 큰 작업 전이나 VM 메모리 보호가 걱정될 때 쓴다.
@@ -56,9 +62,19 @@
 
 ## 영상 모델 (빠른 모드)
 
-텍스트→영상과 빠른 이미지→영상은 Wan 2.2 TI2V 5B를 쓴다. `sudo sh services/studio/fetch-wan-video.sh`가 GGUF 5B(Q8_0, 5.4GB)·umt5 인코더(Q5_K_M, 4.1GB)·Wan 2.2 VAE·RIFE 4.26을 리비전과 SHA-256을 고정해 받는다. `diffusion_models`에 `wan`과 `5b`가 들어간 `.gguf`가, `text_encoders`에 `umt5`가 들어간 `.gguf`가 있으면 Studio는 ComfyUI-GGUF 로더(`UnetLoaderGGUF`, `CLIPLoaderGGUF`)로 이것을 먼저 쓰고, 없으면 safetensors(`UNETLoader`, `CLIPLoader`)를 쓴다. 고화질 14B 경로(`fetch-wan-video-hq.sh`)도 umt5 GGUF 인코더를 먼저 쓴다. 고화질은 화면에서 직접 골랐을 때(`quality=high`)만 쓰며, `auto`는 빠른 모드다. 이어 붙이기(구간)는 빠른 모드도 지원한다: 앞 구간의 마지막 프레임을 다음 구간의 시작 이미지로 써서 5B는 최대 5구간(2초씩, 약 10초), 14B는 최대 3구간까지 잇는다. 2026-12-08 AI VM에서 480×704 81프레임 1건이 약 14분 걸렸고 스왑 4GB가 가득 찼기 때문이다.
+텍스트→영상과 빠른 이미지→영상은 Wan 2.2 TI2V 5B를 쓴다. `sudo sh services/studio/fetch-wan-video.sh`가 GGUF 5B(Q8_0, 5.4GB)·umt5 인코더(Q5_K_M, 4.1GB)·Wan 2.2 VAE·RIFE 4.26을 리비전과 SHA-256을 고정해 받는다. `diffusion_models`에 `wan`과 `5b`가 들어간 `.gguf`가, `text_encoders`에 `umt5`가 들어간 `.gguf`가 있으면 Studio는 ComfyUI-GGUF 로더(`UnetLoaderGGUF`, `CLIPLoaderGGUF`)로 이것을 먼저 쓰고, 없으면 safetensors(`UNETLoader`, `CLIPLoader`)를 쓴다. 고화질 14B 경로(`fetch-wan-video-hq.sh`)도 umt5 GGUF 인코더를 먼저 쓴다. 고화질은 화면에서 직접 골랐을 때(`quality=high`)만 쓰며, `auto`는 빠른 모드다. 이어 붙이기(구간)는 빠른 모드도 지원한다: 앞 구간의 마지막 프레임을 다음 구간의 시작 이미지로 써서 5B는 최대 5구간(2초씩, 약 10초), 14B는 최대 3구간까지 잇는다. 2026-12-08 AI VM에서 480×704 81프레임 1건이 약 14분 걸렸고 스왑 4GB가 가득 찼기 때문이다. VM 메모리가 50GB가 된 뒤(2026-12-17)에는 같은 길이가 처음 5분 30초, 모델이 메모리에 남아 있으면 4분 32초였다.
 
 2026-12-08 AI VM(V100 16GB, RAM 15GB)에서 fp16 5B(10GB)와 fp8 인코더(6.7GB)로 704×480 49프레임을 만들었을 때 샘플링은 2분이었지만 가중치를 올리는 동안 RAM이 스왑까지 차서 전체 24분이 걸렸고, 그동안 ComfyUI가 응답하지 않아 사용권 점검이 몇 분간 실패했다. GGUF 두 파일은 합쳐 9.5GB라 GPU에 함께 올라간다. `video.py`와 `workflow_service.py`는 이미지를 다시 빌드하지 않고 바꾸도록 `compose.yaml`에서 읽기 전용으로 덮어쓴다.
+
+**동작 참고 영상(Wan 2.2 Fun 5B Control)**: `fetch-wan-video.sh --control`이 `Wan2.2-Fun-5B-Control-Q8_0.gguf`(5.4GB, 같은 umt5 인코더·Wan 2.2 VAE 사용)를 받는다. 영상 바의 **🕺 동작 참고 영상**에 영상을 올리면(200MB까지) Studio가 ffmpeg로 시작 시각부터 영상 길이만큼(최대 49프레임)만 잘라 같은 fps·크기로 맞춘 뒤 ComfyUI에 넘기고, 프레임마다 포즈(DWPose)·깊이(Depth Anything V2)·윤곽선(Canny)을 뽑아 `Wan22FunControlToVideo`에 넣는다. 선택한 이미지는 캐릭터 참고(`ref_image`)로 쓴다. 빠른 모드 1구간만 되고 끝 이미지와 같이 쓸 수 없다. ComfyUI는 영상 전체를 프레임으로 RAM에 올리므로 원본을 그대로 넘기지 않는다. 이 모델 이름에도 `wan`과 `5b`가 있어, Studio는 이름에 fun·vace·control·camera·animate가 든 Wan 변형을 빠른/14B 모델 후보에서 뺀다. 이 코드보다 먼저 설치하면 빠른 모드가 이 모델을 고르니 순서를 지킨다.
+
+**동작 애니메이트(Wan 2.2 Animate 14B)**: `fetch-wan-video.sh --animate`가 `Wan2.2-Animate-14B-Q4_K_S.gguf`(10.6GB)·lightx2v I2V distill LoRA(0.74GB)·`clip_vision_h`(1.26GB)를 받는다(Wan 2.1 VAE는 고화질 모드 것을 쓴다). 참고 영상 종류에서 **애니메이트**를 고르면 선택한 이미지의 캐릭터가 참고 영상의 몸동작과 표정을 따라 한다. 프레임마다 DWPose 뼈대(몸·손)를 `pose_video`로, DWPose 얼굴 랜드마크로 잡은 정사각형 얼굴 영역(`SDPoseFaceBBoxes`→`CropByBBoxes`, 512px)을 `face_video`로 `WanAnimateToVideo`에 넣는다. 16fps, 최대 81프레임, 6스텝·CFG 1 고정이고 시작 이미지가 꼭 필요하다. Wan Animate 2(`animate-2` 이름)는 노드가 달라 고르지 않는다.
+
+**동작 SCAIL-2**: `fetch-wan-video.sh --scail`이 `SCAIL-2-Q4_K_M.gguf`(10.9GB)·DPO LoRA(1.23GB)·`sam3.1_multiplex_fp16`(1.75GB, `checkpoints`)을 받는다. 참고 영상 종류에서 **SCAIL-2**를 고르면 뼈대 추출 없이 참고 영상 프레임을 그대로 `WanSCAILToVideo`의 `pose_video`로 넣는다. 대신 누가 움직이는 대상인지 알려 주려고 SAM 3이 참고 영상과 캐릭터 이미지에서 `human`을 찾아 `SCAIL2ColoredMask`로 색 마스크를 만든다(애니메이션 모드: 영상 마스크는 검은 배경, 이미지 마스크는 흰 배경). lightx2v LoRA 0.8, 6스텝·CFG 1·shift 5, 16fps, 최대 81프레임. SAM 3 체크포인트는 이미지 모델 목록(`/api/models`)에서 뺀다.
+
+**동작 참고 영상 품질 메모 (2026-12-18 밤 테스트, V100)**: 애니 GIF 5종(손으로 볼 감싸며 웃기, 머리에 손 얹고 흔들기, 치비 통통 튀기, 허리 위 리듬 춤, 치비 3D 전신 춤)에서 SCAIL-2가 모두 동작을 따라 하고 캐릭터를 지켰다. Wan Animate는 얼굴 가까이 든 손을 뼈대로 잘못 읽었고, Fun 5B 포즈는 치비 그림체에서 뼈대를 못 찾았으며, 깊이는 참고 캐릭터의 실루엣(뿔 등)까지 베꼈다. 그래서 화면은 SCAIL-2를 먼저 고른다. 품질에 가장 큰 차이는 해상도였다: 704²(**고해상도**, `hd=true`)는 576²보다 선이 가늘고 손이 깔끔했으며 작은 얼룩이 사라졌다(3초 영상 약 300초 → 450~510초). 스텝 6→8, SCAIL-2 공식 설정(shift 1, LoRA 1.0)은 템플릿 설정(shift 5, LoRA 0.8)과 거의 같았다. SeedVR2 2배 업스케일은 선명해지지만 생성 때 생긴 흠은 그대로 남는다. 캐릭터 이미지의 구도(상반신/전신)를 참고 영상과 맞추면 얼굴이 훨씬 낫다. 참고 영상은 컷·휙 넘기는 전환·줌이 없는 한 장면이어야 한다(그런 GIF는 결과에도 번진 프레임과 뒷모습 전환이 그대로 나온다; ffmpeg `blurdetect` 값이 평소의 2배 가까이 튀는 프레임이 그런 전환이다).
+
+**결과 나누기**: 영상 결과의 **🎞 GIF로 받기**/**🔁 왕복 GIF**(`/api/video_gif`, 기본 400px·12fps)와, 동작 참고 영상으로 만든 결과의 **🆚 원본과 나란히**(`/api/video_compare`, 참고 영상은 `outputs/motionref_<id>.mp4`로 남고 갤러리에서 지우면 같이 지워진다). 운영자는 `tuning` JSON으로 스텝·shift·LoRA 강도·해상도 등을 바꿔 시험할 수 있다(일반 회원은 403).
 
 ## 데이터 경로
 

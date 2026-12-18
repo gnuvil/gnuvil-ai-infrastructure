@@ -363,13 +363,41 @@ export interface VideoParams {
   /** last frame (first-last-frame on the 14B models): an image generation or an uploaded file */
   endGenerationId?: number
   endFile?: File
+  /** reference video whose motion the clip follows (Wan 2.2 Fun 5B Control); fast mode, one segment */
+  controlFile?: File
+  controlType?: VideoControlType
+  /** seconds into the reference video where the motion starts */
+  controlStart?: number
+  /** 704 px instead of 576 px for the 14B motion models (sharper, about 1.7x slower) */
+  hd?: boolean
 }
+
+// 'animate' = Wan 2.2 Animate 14B (pose and facial expression); the others drive Wan 2.2 Fun 5B Control
+// 'scail' = SCAIL-2 (reads the clip directly, no skeleton)
+// 'scail_replace' = SCAIL-2 replacement: the clip's scene stays and its person becomes the character
+export type VideoControlType = 'animate' | 'scail' | 'scail_replace' | 'pose' | 'depth' | 'canny' | 'none'
 
 export interface VideoModelsInfo {
   available: boolean
   hq_available: boolean
   interpolation_available?: boolean
   upscale_available?: boolean
+  control_available?: boolean
+  control_model?: string | null
+  animate_available?: boolean
+  animate_model?: string | null
+  scail_available?: boolean
+  scail_model?: string | null
+}
+
+/** Download URL of a finished video as a looping GIF; "pingpong" plays it forwards and then backwards. */
+export function videoGifUrl(generationId: number, mode: 'loop' | 'pingpong' = 'loop'): string {
+  return `/api/video_gif?generation_id=${generationId}&mode=${mode}`
+}
+
+/** Download URL of a motion-reference video next to the clip it followed. */
+export function videoCompareUrl(generationId: number, format: 'gif' | 'mp4' = 'gif'): string {
+  return `/api/video_compare?generation_id=${generationId}&format=${format}`
 }
 
 export async function videoUpscale(generationId: number, scale = 2): Promise<GenerateResponse> {
@@ -436,6 +464,12 @@ export async function videoGenerate(params: VideoParams): Promise<GenerateRespon
   else if (params.sourceGenerationId !== undefined) form.set('source_generation_id', String(params.sourceGenerationId))
   if (params.endFile) form.set('end_file', params.endFile)
   else if (params.endGenerationId !== undefined) form.set('end_generation_id', String(params.endGenerationId))
+  if (params.controlFile) {
+    form.set('control_file', params.controlFile)
+    form.set('control_type', params.controlType ?? 'pose')
+    form.set('control_start', String(params.controlStart ?? 0))
+    if (params.hd) form.set('hd', 'true')
+  }
   const res = await fetch('/api/video_generate', { method: 'POST', body: form })
   return handleJson<GenerateResponse>(res)
 }
@@ -444,6 +478,11 @@ export interface QwenModelsInfo {
   t2i_available: boolean
   edit_available: boolean
   loras: string[]
+  // Lightning LoRA that /api/qwen_edit applies when `fast` is on, and its step count
+  edit_fast_lora?: string | null
+  edit_fast_steps?: number | null
+  // operator-only Edit merge with Lightning and NSFW LoRAs baked in; null for everyone else
+  edit_merge?: string | null
 }
 
 export interface QwenGenerateParams {
@@ -463,6 +502,10 @@ export interface QwenEditParams {
   steps: number
   cfg: number
   loras: LoRAConfig[]
+  // on (the server default): Lightning LoRA, its step count and cfg 1 replace steps/cfg
+  fast?: boolean
+  // operators only: edit with the merge (4 steps, cfg 1) instead of the official Edit model
+  merge?: boolean
 }
 
 export async function getQwenModels(): Promise<QwenModelsInfo> {
@@ -481,6 +524,8 @@ export async function qwenGenerate(params: QwenGenerateParams): Promise<Generate
 export async function qwenEdit(
   params: QwenEditParams,
   source: { file: File } | { sourceGenerationId: number },
+  // Picture 2 and 3 (e.g. an outfit for the character in Picture 1), at most two
+  refs: File[] = [],
 ): Promise<GenerateResponse> {
   const form = new FormData()
   form.set('prompt', params.prompt)
@@ -488,6 +533,9 @@ export async function qwenEdit(
   form.set('steps', String(params.steps))
   form.set('cfg', String(params.cfg))
   form.set('loras', JSON.stringify(params.loras))
+  if (params.fast !== undefined) form.set('fast', params.fast ? 'true' : 'false')
+  if (params.merge) form.set('merge', 'true')
+  for (const ref of refs.slice(0, 2)) form.append('refs', ref)
   if ('file' in source) {
     form.set('file', source.file)
   } else {

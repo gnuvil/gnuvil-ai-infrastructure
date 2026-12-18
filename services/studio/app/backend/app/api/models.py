@@ -10,15 +10,21 @@ router = APIRouter()
 async def get_models():
     if not await comfyui_client.is_available():
         raise HTTPException(status_code=503, detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.")
-    return {"checkpoints": await comfyui_client.get_checkpoints()}
+    # SAM 3 (used by SCAIL-2 to find the performer) is loaded as a checkpoint but is not an image model
+    return {"checkpoints": [n for n in await comfyui_client.get_checkpoints() if "sam3" not in n.lower()]}
+
+
+def is_image_lora(name: str) -> bool:
+    low = name.lower()
+    return not low.startswith(("wan", "lightx2v")) and "qwen" not in low
 
 
 @router.get("/loras")
 async def get_loras():
     if not await comfyui_client.is_available():
         raise HTTPException(status_code=503, detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.")
-    # video acceleration LoRAs (wan*) and Qwen-Image LoRAs live in the same folder but are not SDXL LoRAs
-    return {"loras": [n for n in await comfyui_client.get_loras() if not n.lower().startswith("wan") and "qwen" not in n.lower()]}
+    # video acceleration LoRAs (wan*, lightx2v*) and Qwen-Image LoRAs live in the same folder but are not SDXL LoRAs
+    return {"loras": [n for n in await comfyui_client.get_loras() if is_image_lora(n)]}
 
 
 @router.get("/vaes")

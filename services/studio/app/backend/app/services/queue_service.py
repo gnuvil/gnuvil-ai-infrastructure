@@ -28,7 +28,10 @@ BATCHABLE_CLASSES = {
     "KSampler", "VAEDecode", "SaveImage", "LoraLoader", "LoraLoaderModelOnly", "VAELoader", "LatentUpscaleBy",
     "LatentUpscale", "RescaleCFG",
 }
-MAX_BATCH = max(1, int(os.environ.get("STUDIO_MAX_BATCH", "4")))
+# Off by default. Measured on the V100 (2026-12-17, SDXL 832x1216, 28 steps): a batch of 3 took 8.2 s per image
+# against 9.2 s one at a time, about 10% faster, while batch siblings' recorded seeds do not reproduce their images.
+# STUDIO_MAX_BATCH=4 turns it back on.
+MAX_BATCH = max(1, int(os.environ.get("STUDIO_MAX_BATCH", "1")))
 BATCH_GATHER_SECONDS = 0.5
 
 # ComfyUI keeps the last checkpoint in RAM, and on this 15 GB VM it reads a whole SDXL checkpoint (~7 GB) into
@@ -43,6 +46,10 @@ MODEL_LOADER_INPUTS = {
 }
 SWITCH_MIN_FREE_RAM = float(os.environ.get("STUDIO_SWITCH_MIN_FREE_RAM_GB", "9")) * 1024**3
 SWITCH_RAM_WAIT_SECONDS = 30.0
+# With this much RAM free the switch skips the drop: the new checkpoint (~7 GB) and the old model ComfyUI moves
+# out of VRAM (~7 GB) fit with room to spare, and the 8-9 s unload is saved. On the old 15 GB VM ComfyUI never
+# reports this much, so it keeps dropping first. Jobs with free_before (video, Qwen) still drop everything.
+SWITCH_KEEP_RAM = float(os.environ.get("STUDIO_SWITCH_KEEP_RAM_GB", "24")) * 1024**3
 _loaded_models: set[str] = set()  # model files the last job loaded, as far as Studio knows
 PROGRESS_CLASSES = SAMPLER_CLASSES + ("FrameInterpolate", "ImageUpscaleWithModel")
 # what the user sees while a ComfyUI node runs; unknown nodes keep the previous label
@@ -315,6 +322,16 @@ def switches_model(workflow: dict) -> bool:
     return bool(models) and bool(_loaded_models) and not models <= _loaded_models
 
 
+def keeps_models_on_switch(ram_free: object, free_before: bool) -> bool:
+    """True when a model switch can go ahead without first dropping ComfyUI's models."""
+    return not free_before and isinstance(ram_free, (int, float)) and ram_free >= SWITCH_KEEP_RAM
+
+
+async def _comfyui_ram_free() -> object:
+    stats = await comfyui_client.get_system_stats() or {}
+    return (stats.get("system") or {}).get("ram_free")
+
+
 async def _free_comfyui_memory(wait_for_ram: bool) -> None:
     """Unloads ComfyUI's models and clears its cache. ComfyUI does this on its own worker thread a moment
     later, so with wait_for_ram the call returns only once the VM has room for the next checkpoint."""
@@ -550,7 +567,14 @@ async def _worker_loop():
             if not await comfyui_client.is_available():
                 raise ComfyUIUnavailableError(COMFYUI_OFF_MESSAGE)
             async with gpu_lock:
-                if switches_model(job.workflow):
+                switching = switches_model(job.workflow)
+                ram_free = await _comfyui_ram_free() if switching else None
+                if switching and keeps_models_on_switch(ram_free, job.free_before):
+                    logger.info("generation %s switches model %s -> %s with %.1f GB RAM free: no drop needed",
+                                job.generation_id, sorted(_loaded_models), sorted(workflow_models(job.workflow)),
+                                ram_free / 1024**3)
+                    _loaded_models.clear()
+                elif switching:
                     logger.info("generation %s switches model %s -> %s: freeing ComfyUI memory first",
                                 job.generation_id, sorted(_loaded_models), sorted(workflow_models(job.workflow)))
                     for member in job.batch_jobs or [job]:

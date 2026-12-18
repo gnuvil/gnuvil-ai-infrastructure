@@ -246,6 +246,8 @@ class VideoModelsEndpointTests(unittest.TestCase):
             get_gguf_text_encoders=AsyncMock(return_value=[TE_GGUF]),
             get_vaes=AsyncMock(return_value=["wan2.2_vae.safetensors"]),
             get_loras=AsyncMock(return_value=[]),
+            get_clip_visions=AsyncMock(return_value=[]),
+            get_checkpoints=AsyncMock(return_value=[]),
             get_interpolation_models=AsyncMock(return_value=["rife_v4.26.safetensors"]),
         ):
             result = asyncio.run(video.video_models())
@@ -265,6 +267,8 @@ class VideoModelsEndpointTests(unittest.TestCase):
             get_vaes=AsyncMock(return_value=["wan2.2_vae.safetensors", "wan_2.1_vae.safetensors"]),
             get_loras=AsyncMock(return_value=["wan22_i2v_lightning_high_noise.safetensors",
                                               "wan22_i2v_lightning_low_noise.safetensors"]),
+            get_clip_visions=AsyncMock(return_value=[]),
+            get_checkpoints=AsyncMock(return_value=[]),
             get_interpolation_models=AsyncMock(return_value=[]),
         ):
             result = asyncio.run(video.video_models())

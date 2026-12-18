@@ -4,6 +4,8 @@ import {
   getVideoModels,
   videoInterpolate,
   videoUpscale,
+  videoGifUrl,
+  videoCompareUrl,
   getUpscaleModels,
   upscaleImage,
   getLoraInfo,
@@ -33,8 +35,9 @@ import {
   watchProgress,
 } from './services/api'
 import type { AppliedCharacter, Character, GenerationRecord, GpuStatus, LoRAConfig } from './types'
-import type { LoraInfo } from './services/api'
+import type { LoraInfo, VideoControlType } from './services/api'
 import MaskEditor from './components/MaskEditor'
+import { randomCharacterPrompt, todaysCharacterPrompt } from './lib/randomCharacter'
 import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
@@ -72,6 +75,8 @@ interface ChatMessage {
   elapsed?: number
   startedAt?: number
   segment?: [number, number] | null
+  /** made from a motion-reference clip: the side-by-side download exists */
+  motionRef?: boolean
   ahead?: number
   /** Batch id: AI cards that share it are drawn together in one bubble. */
   group?: string
@@ -207,6 +212,14 @@ function App() {
   const [qwenAvailable, setQwenAvailable] = useState({ t2i: false, edit: false })
   const [availableQwenLoras, setAvailableQwenLoras] = useState<string[]>([])
   const [qwenSelectedLoras, setQwenSelectedLoras] = useState<LoRAConfig[]>([])
+  // Lightning LoRA the server applies to edits when "빠른 편집" is on (null: not installed)
+  const [qwenFast, setQwenFast] = useState<{ lora: string; steps: number } | null>(null)
+  const [qwenFastEdit, setQwenFastEdit] = useState(true)
+  // operator-only NSFW merge of the Edit model (null for members), and whether the next edit uses it
+  const [qwenMerge, setQwenMerge] = useState<string | null>(null)
+  const [qwenUseMerge, setQwenUseMerge] = useState(false)
+  // Picture 2 and 3 of a Qwen edit (Picture 1 is the attached image being edited)
+  const [qwenRefs, setQwenRefs] = useState<{ file: File; previewUrl: string }[]>([])
 
   const [controlnetOpen, setControlnetOpen] = useState(false)
   const [controlnetEnabled, setControlnetEnabled] = useState(false)
@@ -233,6 +246,14 @@ function App() {
   const [videoSource, setVideoSource] = useState<{ generationId: number; imageUrl: string } | null>(null)
   // optional last frame: the clip ends on this image (first-last-frame, 14B only)
   const [videoEnd, setVideoEnd] = useState<{ generationId?: number; file?: File; imageUrl: string } | null>(null)
+  // optional reference video: the clip follows its motion (Wan 2.2 Fun 5B Control)
+  const [videoControl, setVideoControl] = useState<File | null>(null)
+  const [videoControlType, setVideoControlType] = useState<VideoControlType>('pose')
+  const [videoControlStart, setVideoControlStart] = useState(0)
+  const [videoControlHd, setVideoControlHd] = useState(false)
+  const [controlAvailable, setControlAvailable] = useState(false)
+  const [animateAvailable, setAnimateAvailable] = useState(false)
+  const [scailAvailable, setScailAvailable] = useState(false)
   const [videoLength, setVideoLength] = useState(49)
   const [videoQuality, setVideoQuality] = useState<'fast' | 'high'>('fast')
   const [hqAvailable, setHqAvailable] = useState(false)
@@ -247,6 +268,9 @@ function App() {
   const [gpu, setGpu] = useState<GpuStatus | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // "🕺 춤추게 하기" on an image result: pick a reference clip, then the image becomes the video source
+  const danceInputRef = useRef<HTMLInputElement>(null)
+  const dancePendingRef = useRef<{ generationId: number; imageUrl: string } | null>(null)
 
   const [historyOpen, setHistoryOpen] = useState(false)
   const [promptHistoryOpen, setPromptHistoryOpen] = useState(false)
@@ -320,10 +344,14 @@ function App() {
         .then((m) => {
           setQwenAvailable({ t2i: m.t2i_available, edit: m.edit_available })
           setAvailableQwenLoras(m.loras)
+          setQwenFast(m.edit_fast_lora ? { lora: m.edit_fast_lora, steps: m.edit_fast_steps ?? 4 } : null)
+          setQwenMerge(m.edit_merge ?? null)
         })
         .catch(() => {
           setQwenAvailable({ t2i: false, edit: false })
           setAvailableQwenLoras([])
+          setQwenFast(null)
+          setQwenMerge(null)
         })
     }
 
@@ -363,17 +391,44 @@ function App() {
   }, [anyRunning])
 
   // High quality (14B) is opt-in: on the AI VM it takes ~15 min and fills RAM and swap.
-  const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable
+  const videoHq = (videoQuality === 'high' || videoEnd !== null) && hqAvailable && !videoControl
+  // Wan 2.2 Animate 14B runs at 16 fps like the 14B path, so it shares that path's clip lengths
+  const videoAnimate =
+    videoControl !== null && (videoControlType === 'animate' || videoControlType === 'scail' || videoControlType === 'scail_replace')
+  const videoLong = videoHq || videoAnimate
 
   useEffect(() => {
-    if (!videoSource) setVideoEnd(null)
+    if (!videoSource) {
+      setVideoEnd(null)
+      setVideoControl(null)
+    }
   }, [videoSource])
+
+  useEffect(() => {
+    // an end image (14B) and a reference video (5B control) are different models
+    if (videoEnd) setVideoControl(null)
+  }, [videoEnd])
+
+  useEffect(() => {
+    // 16 fps paths offer 2/3/5 s, the 24 fps 5B paths 1/2 s; 49 frames exists in both
+    const allowed = videoLong ? [33, 49, 81] : [25, 49]
+    if (!allowed.includes(videoLength)) setVideoLength(49)
+  }, [videoLong, videoLength])
 
   useEffect(() => {
     if (!videoSource) return
     getVideoModels()
       .then((m) => {
         setHqAvailable(m.hq_available)
+        setControlAvailable(!!m.control_available)
+        setAnimateAvailable(!!m.animate_available)
+        setScailAvailable(!!m.scail_available)
+        // never leave a model selected that is not installed (SCAIL-2 first: it followed anime GIFs best)
+        setVideoControlType((t) =>
+          (t === 'animate' && !m.animate_available) || ((t === 'scail' || t === 'scail_replace') && !m.scail_available)
+            ? m.scail_available ? 'scail' : m.animate_available ? 'animate' : 'pose'
+            : t,
+        )
         setInterpAvailable(!!m.interpolation_available)
         setVideoUpscaleAvailable(!!m.upscale_available)
       })
@@ -538,12 +593,35 @@ function App() {
       .then((m) => {
         setInterpAvailable(!!m.interpolation_available)
         setVideoUpscaleAvailable(!!m.upscale_available)
+        setControlAvailable(!!m.control_available)
+        setAnimateAvailable(!!m.animate_available)
+        setScailAvailable(!!m.scail_available)
       })
       .catch(() => {
         setInterpAvailable(false)
         setVideoUpscaleAvailable(false)
       })
   }, [])
+
+  function pickDanceClip(generationId: number, imageUrl: string) {
+    dancePendingRef.current = { generationId, imageUrl }
+    danceInputRef.current?.click()
+  }
+
+  function onDanceClip(file: File | undefined) {
+    const target = dancePendingRef.current
+    dancePendingRef.current = null
+    if (!file || !target) return
+    if (file.size > 200 * 1024 * 1024) {
+      alert('참고 영상은 200 MB까지 올릴 수 있어요.')
+      return
+    }
+    startVideo(target.generationId, target.imageUrl)
+    setVideoControl(file)
+    setVideoControlStart(0)
+    setVideoControlType(scailAvailable ? 'scail' : animateAvailable ? 'animate' : 'pose')
+    setPrompt((p) => (p.trim() ? p : 'she dances happily, following the reference motion, plain background'))
+  }
 
   useEffect(() => {
     if (!comfyOnline) {
@@ -729,7 +807,15 @@ function App() {
     const effLoras = [...selectedLoras, ...charLoraList.filter((l) => !selectedLoras.some((s) => s.name === l.name))]
     const activeMask = maskBlob
     const aiMsgId = newId()
-    const aiMsg: ChatMessage = { id: aiMsgId, role: 'ai', status: 'queued', note: agentNote || undefined, aspect: width / Math.max(1, height), group }
+    const aiMsg: ChatMessage = {
+      id: aiMsgId,
+      role: 'ai',
+      status: 'queued',
+      note: agentNote || undefined,
+      aspect: width / Math.max(1, height),
+      group,
+      motionRef: videoPlan !== null && videoControl !== null ? true : undefined,
+    }
     setMessages((prev) => [...prev, ...(first ? [userMsg] : []), aiMsg])
     if (first) {
       setPrompt('')
@@ -762,18 +848,31 @@ function App() {
           length: videoLength,
           steps: videoSteps,
           quality: videoHq ? 'high' : 'fast',
-          segments: videoEnd ? 1 : videoSegments,
+          segments: videoEnd || videoControl ? 1 : videoSegments,
           interpolate: videoInterp,
           seed: seedValue,
           endGenerationId: videoEnd?.generationId,
           endFile: videoEnd?.file,
+          controlFile: videoControl ?? undefined,
+          controlType: videoControlType,
+          controlStart: videoControlStart,
+          hd: videoAnimate && videoControlHd && videoLength <= 49,
         })
         generationId = res.generation_id
       } else if (qwenEnabled && (attachment || activeSource?.kind === 'generation')) {
         const genSource = activeSource?.kind === 'generation' ? activeSource : null
         const res = await qwenEdit(
-          { prompt: fullPrompt, seed: seedValue, steps, cfg, loras: qwenSelectedLoras },
+          {
+            prompt: fullPrompt,
+            seed: seedValue,
+            steps,
+            cfg,
+            loras: qwenSelectedLoras,
+            fast: qwenFastEdit,
+            merge: qwenUseMerge && !!qwenMerge,
+          },
           attachment ? { file: attachment.file } : { sourceGenerationId: genSource!.generationId },
+          qwenRefs.map((r) => r.file),
         )
         generationId = res.generation_id
       } else if (qwenEnabled) {
@@ -1565,6 +1664,32 @@ function App() {
               {qwenEnabled && !qwenAvailable.t2i && qwenAvailable.edit && (
                 <p className="text-xs text-neutral-500">텍스트→이미지 모델이 없어 이미지를 첨부해야 생성할 수 있습니다.</p>
               )}
+              {qwenEnabled && qwenMerge && (
+                <>
+                  <label className="flex items-center gap-2 text-xs text-amber-300" title={qwenMerge}>
+                    <input type="checkbox" checked={qwenUseMerge} onChange={(e) => setQwenUseMerge(e.target.checked)} />
+                    NSFW 병합 모델로 편집 (운영자 전용, 4스텝)
+                  </label>
+                  {qwenUseMerge && (
+                    <p className="text-xs text-neutral-500">
+                      이미지를 첨부한 편집만 {qwenMerge}로 돌아갑니다 (Lightning 내장, CFG 1). 실존 인물 사진에는 쓰지 마세요.
+                    </p>
+                  )}
+                </>
+              )}
+              {qwenEnabled && qwenAvailable.edit && qwenFast && !(qwenUseMerge && qwenMerge) && (
+                <>
+                  <label className="flex items-center gap-2 text-xs text-neutral-400">
+                    <input type="checkbox" checked={qwenFastEdit} onChange={(e) => setQwenFastEdit(e.target.checked)} />
+                    빠른 편집 (Lightning {qwenFast.steps}스텝, 약 2분)
+                  </label>
+                  <p className="text-xs text-neutral-500">
+                    {qwenFastEdit
+                      ? `이미지를 첨부한 편집은 위의 스텝·CFG 대신 ${qwenFast.steps}스텝, CFG 1로 돌아갑니다. 끄면 설정한 값을 쓰지만 10분 넘게 걸릴 수 있습니다.`
+                      : '설정한 스텝·CFG로 편집합니다. 20스텝이면 10분 넘게 걸릴 수 있습니다.'}
+                  </p>
+                </>
+              )}
               {qwenEnabled && (
                 <>
                   <select
@@ -1573,10 +1698,13 @@ function App() {
                     onChange={(e) => addQwenLora(e.target.value)}
                   >
                     <option value="">
-                      {availableQwenLoras.length === 0 ? 'Qwen LoRA 없음 (models/loras에 파일 추가)' : '+ Qwen LoRA 추가'}
+                      {availableQwenLoras.every((l) => l === qwenFast?.lora)
+                        ? 'Qwen LoRA 없음 (models/loras에 파일 추가)'
+                        : '+ Qwen LoRA 추가'}
                     </option>
                     {availableQwenLoras
-                      .filter((l) => !qwenSelectedLoras.some((s) => s.name === l))
+                      // the Lightning LoRA is applied by "빠른 편집", and is made for the Edit model only
+                      .filter((l) => l !== qwenFast?.lora && !qwenSelectedLoras.some((s) => s.name === l))
                       .map((l) => (
                         <option key={l} value={l}>
                           {l}
@@ -2032,6 +2160,14 @@ function App() {
                     {p}
                   </button>
                 ))}
+                <button
+                  className="chip anim-in border-violet-500/40 text-violet-200"
+                  style={{ animationDelay: `${200 + EXAMPLE_PROMPTS.length * 80}ms` }}
+                  onClick={() => setPrompt(todaysCharacterPrompt())}
+                  title="날짜마다 바뀌는 오늘의 캐릭터: 오늘은 모두에게 같은 캐릭터가 나와요"
+                >
+                  📅 오늘의 캐릭터
+                </button>
               </div>
             </div>
             )
@@ -2114,6 +2250,26 @@ function App() {
                             🔍 2배 업스케일 (SeedVR2, 몇 분)
                           </button>
                         )}
+                        {m.generationId && (
+                          <>
+                            <a className="chip" href={videoGifUrl(m.generationId)} download title="반복 재생되는 GIF로 받기 (400px, 12fps, 디스코드에 올리기 좋은 크기)">
+                              🎞 GIF로 받기
+                            </a>
+                            <a
+                              className="chip"
+                              href={videoGifUrl(m.generationId, 'pingpong')}
+                              download
+                              title="앞으로 재생한 뒤 거꾸로 돌아오는 GIF: 처음과 끝이 달라도 끊김 없이 반복돼요"
+                            >
+                              🔁 왕복 GIF
+                            </a>
+                            {m.motionRef && (
+                              <a className="chip" href={videoCompareUrl(m.generationId)} download title="참고 영상과 결과를 나란히 놓은 GIF (자랑하기 좋아요)">
+                                🆚 원본과 나란히
+                              </a>
+                            )}
+                          </>
+                        )}
                       </div>
                     </>
                   )}
@@ -2133,6 +2289,15 @@ function App() {
                         >
                           🎬 영상으로 만들기
                         </button>
+                        {m.generationId && (scailAvailable || animateAvailable || controlAvailable) && (
+                          <button
+                            className="chip"
+                            title="참고 영상이나 움직이는 GIF를 골라 이 캐릭터가 그 동작을 따라 하게 해요"
+                            onClick={() => pickDanceClip(m.generationId!, m.imageUrl!)}
+                          >
+                            🕺 춤추게 하기
+                          </button>
+                        )}
                         {videoSource && hqAvailable && m.generationId && videoSource.generationId !== m.generationId && (
                           <button className="chip" onClick={() => setVideoEnd({ generationId: m.generationId!, imageUrl: m.imageUrl! })}>
                             🏁 영상의 끝 이미지로
@@ -2167,10 +2332,90 @@ function App() {
         <div className="relative px-6 pb-5 pt-2">
           <div className="max-w-3xl mx-auto space-y-2">
           {videoSource && (
-            <div className="flex items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
+            <div className="flex flex-wrap items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
               <img src={videoSource.imageUrl} alt="video source" className="w-10 h-10 object-cover rounded" />
-              <span className="text-xs text-neutral-400">🎬 이 이미지를 영상으로 (원하는 움직임을 입력)</span>
-              {videoEnd ? (
+              <span className="text-xs text-neutral-400">
+                {videoControl
+                  ? videoControlType === 'scail_replace'
+                    ? '🎬 참고 영상 속 사람을 이 캐릭터로 바꿔 넣습니다'
+                    : '🎬 이 캐릭터가 참고 영상의 동작을 따라 합니다'
+                  : '🎬 이 이미지를 영상으로 (원하는 움직임을 입력)'}
+              </span>
+              {videoControl ? (
+                <span className="flex items-center gap-1 text-xs text-sky-300" title={videoControl.name}>
+                  🕺 {videoControl.name.length > 18 ? `${videoControl.name.slice(0, 15)}…` : videoControl.name}
+                  <select
+                    className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs text-neutral-200"
+                    value={videoControlType}
+                    onChange={(e) => setVideoControlType(e.target.value as VideoControlType)}
+                    title="참고 영상에서 무엇을 따라 할지: SCAIL-2(14B, 약 5분, 뼈대 없이 영상을 그대로 따라 해서 애니·치비 GIF에 가장 잘 맞음), 애니메이트(14B, 몸동작과 표정까지, 사람 비율 영상에 적합), 포즈(5B, 뼈대만, 체형·옷은 이미지대로), 깊이(몸의 입체 윤곽까지), 윤곽선(선 모양까지 가장 비슷하게), 그대로(이미 포즈·깊이 영상일 때)"
+                  >
+                    {scailAvailable && <option value="scail">SCAIL-2 (14B, 추천)</option>}
+                    {scailAvailable && <option value="scail_replace">SCAIL-2 장면에 넣기 (참고 영상 배경 그대로)</option>}
+                    {animateAvailable && <option value="animate">애니메이트 (14B, 표정까지)</option>}
+                    {controlAvailable && (
+                      <>
+                    <option value="pose">포즈</option>
+                    <option value="depth">깊이</option>
+                    <option value="canny">윤곽선</option>
+                    <option value="none">그대로</option>
+                      </>
+                    )}
+                  </select>
+                  <label className="text-neutral-500" title="참고 영상의 몇 초부터 쓸지 (그 뒤로 영상 길이만큼만 씁니다)">
+                    시작{' '}
+                    <input
+                      type="number"
+                      min={0}
+                      max={3600}
+                      step={0.5}
+                      className="w-12 bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs text-neutral-200"
+                      value={videoControlStart}
+                      onChange={(e) => setVideoControlStart(Math.max(0, Math.min(3600, Number(e.target.value) || 0)))}
+                    />
+                    초
+                  </label>
+                  {videoAnimate && (
+                    <label
+                      className={`flex items-center gap-1 ${videoLength > 49 ? 'text-neutral-600' : 'text-neutral-400'}`}
+                      title={videoLength > 49 ? '고해상도는 3초까지만 돼요 (5초는 GPU 메모리가 모자라요)' : '704px로 만들어 선과 손이 더 또렷해요. 대신 1.7배쯤 오래 걸려요 (3초 영상 약 8분)'}
+                    >
+                      <input type="checkbox" checked={videoControlHd && videoLength <= 49} disabled={videoLength > 49} onChange={(e) => setVideoControlHd(e.target.checked)} />
+                      고해상도
+                    </label>
+                  )}
+                  <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoControl(null)}>✕</button>
+                </span>
+              ) : (
+                (controlAvailable || animateAvailable || scailAvailable) &&
+                !videoEnd && (
+                  <label
+                    className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
+                    title="참고 영상이나 움직이는 GIF(춤, 동작 등)를 올리면 이 이미지의 캐릭터가 그 움직임을 따라 합니다. 앞부분 몇 초만 쓰고, 짧은 GIF는 반복해서 채웁니다. 이미지와 참고 영상의 구도(전신/상반신)를 맞추고, 컷 전환이나 카메라 휙 돌리기가 없는 한 장면짜리 영상을 쓰면 결과가 좋아요"
+                  >
+                    🕺 동작 참고 영상
+                    <input
+                      type="file"
+                      accept="video/*,image/gif"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f && f.size > 200 * 1024 * 1024) {
+                          alert('참고 영상은 200 MB까지 올릴 수 있어요.')
+                        } else if (f) {
+                          setVideoControl(f)
+                          setVideoControlStart(0)
+                          if (scailAvailable) setVideoControlType('scail')
+                          else if (animateAvailable) setVideoControlType('animate')
+                          else if (videoControlType === 'animate' || videoControlType === 'scail' || videoControlType === 'scail_replace') setVideoControlType('pose')
+                        }
+                        e.target.value = ''
+                      }}
+                    />
+                  </label>
+                )
+              )}
+              {videoControl ? null : videoEnd ? (
                 <span className="flex items-center gap-1 text-xs text-neutral-400" title="이 장면에서 끝나도록 만듭니다 (고화질 14B)">
                   🏁 <img src={videoEnd.imageUrl} alt="video end" className="w-10 h-10 object-cover rounded" />
                   <button className="text-neutral-500 hover:text-neutral-300" onClick={() => setVideoEnd(null)}>✕</button>
@@ -2179,7 +2424,7 @@ function App() {
                 hqAvailable && (
                   <label
                     className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer"
-                    title="끝 이미지를 정하면 그 장면에서 끝나도록 이어 만듭니다 (고화질 14B, 약 15분). 기록의 🏁 버튼으로도 고를 수 있어요"
+                    title="끝 이미지를 정하면 그 장면에서 끝나도록 이어 만듭니다 (고화질 14B, 약 5분). 기록의 🏁 버튼으로도 고를 수 있어요"
                   >
                     🏁 끝 이미지
                     <input
@@ -2195,22 +2440,24 @@ function App() {
                   </label>
                 )
               )}
+              {!videoControl && (
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoEnd ? 'high' : videoQuality}
                 disabled={videoEnd !== null}
                 onChange={(e) => setVideoQuality(e.target.value as 'fast' | 'high')}
-                title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 15분이 걸리고 서버 메모리를 많이 씁니다"
+                title="빠름: Wan 2.2 5B, 약 2~3분. 고화질: Wan 2.2 14B(GGUF) + 4스텝 가속, 약 5분이 걸리고 서버 메모리를 많이 씁니다"
               >
                 <option value="fast">빠름 (5B, 약 2~3분)</option>
-                <option value="high" disabled={!hqAvailable}>고화질 (14B, 약 15분)</option>
+                <option value="high" disabled={!hqAvailable}>고화질 (14B, 약 5분)</option>
               </select>
+              )}
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoLength}
                 onChange={(e) => setVideoLength(Number(e.target.value))}
               >
-                {videoHq ? (
+                {videoLong ? (
                   <>
                     <option value={33}>2초</option>
                     <option value={49}>3초</option>
@@ -2234,12 +2481,12 @@ function App() {
                   <option value={2}>부드럽게 2배</option>
                 </select>
               )}
-              {!videoEnd && (
+              {!videoEnd && !videoControl && (
               <select
                 className="bg-neutral-950 border border-neutral-700 rounded px-1 py-0.5 text-xs"
                 value={videoSegments}
                 onChange={(e) => setVideoSegments(Number(e.target.value))}
-                title={`이어 붙이기: 앞 구간의 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 ${videoHq ? '약 9~15분' : '약 2~3분'}, 인물이 조금씩 변할 수 있습니다`}
+                title={`이어 붙이기: 앞 구간의 마지막 프레임에서 다음 구간을 이어 만듭니다. 구간마다 ${videoHq ? '약 5분' : '약 2~3분'}, 인물이 조금씩 변할 수 있습니다`}
               >
                 {Array.from({ length: videoHq ? 3 : 5 }, (_, i) => i + 1).map((n) => {
                   const seconds = Math.round(((videoLength - 1) / (videoHq ? 16 : 24)) * n)
@@ -2251,7 +2498,7 @@ function App() {
                 })}
               </select>
               )}
-              {!videoHq && (
+              {!videoLong && (
                 <label className="text-xs text-neutral-500">
                   스텝{' '}
                   <input
@@ -2301,6 +2548,45 @@ function App() {
               </button>
             </div>
           )}
+          {sourceImage && qwenEnabled && qwenAvailable.edit && !maskBlob && (
+            <div className="flex flex-wrap items-center gap-2 bg-neutral-900 border border-neutral-700 rounded-lg px-2 py-1.5 w-fit">
+              <span className="text-xs text-neutral-400" title="Qwen 편집에 그림을 2장 더 줄 수 있습니다. 위 그림이 Picture 1이고, 추가한 순서대로 Picture 2, 3이 됩니다.">
+                Qwen 참고 그림
+              </span>
+              {qwenRefs.map((r, i) => (
+                <span key={r.previewUrl} className="flex items-center gap-1 text-xs text-neutral-400">
+                  {i + 2}번 <img src={r.previewUrl} alt={`Picture ${i + 2}`} className="w-10 h-10 object-cover rounded" />
+                  <button
+                    className="text-neutral-500 hover:text-neutral-300"
+                    onClick={() => setQwenRefs((prev) => prev.filter((p) => p !== r))}
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+              {qwenRefs.length < 2 && (
+                <label className="chip !text-[11px] !px-2 !py-0.5 cursor-pointer">
+                  + {qwenRefs.length + 2}번 그림
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) setQwenRefs((prev) => [...prev, { file: f, previewUrl: URL.createObjectURL(f) }].slice(0, 2))
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+              )}
+              <span
+                className="text-[11px] text-neutral-500"
+                title="2번 그림에 사람이 있으면 그 사람까지 그려 넣는 경우가 있어서, 사람은 1번 그림의 한 명뿐이라고 적어 주면 잘 됩니다. 사람 없이 옷만 있는 그림이면 더 좋습니다."
+              >
+                예: Replace the outfit of the girl in Picture 1 with the outfit from Picture 2. Only one person: do not add the person from Picture 2.
+              </span>
+            </div>
+          )}
       {maskEditorOpen && sourceImage && (
             <MaskEditor
               imageUrl={sourceImageUrl()!}
@@ -2313,7 +2599,8 @@ function App() {
             />
           )}
           <div className="composer shadow-2xl shadow-black/40"><div className="composer-inner flex items-center gap-2 p-1.5">
-            <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={onFileSelected} />
+            <input ref={danceInputRef} type="file" accept="video/*,image/gif" className="hidden" onChange={(e) => { onDanceClip(e.target.files?.[0]); e.target.value = '' }} />
+      <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={onFileSelected} />
             <button
               className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"
               onClick={pickFile}
@@ -2329,6 +2616,16 @@ function App() {
             >
               🕘
             </button>
+            {!videoSource && !sourceImage && !qwenEnabled && (
+              <button
+                className="shrink-0 w-10 h-10 flex items-center justify-center rounded-xl text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"
+                onClick={() => setPrompt(randomCharacterPrompt())}
+                title="랜덤 캐릭터: 머리색·눈·옷·표정·포즈·배경을 무작위로 골라 프롬프트를 채워요 (누를 때마다 바뀜)"
+                aria-label="랜덤 캐릭터"
+              >
+                🎲
+              </button>
+            )}
             <TagSuggestField
               dropUp
               className="w-full bg-transparent border-0 px-2 py-2 text-sm focus:!shadow-none placeholder:text-neutral-500"
