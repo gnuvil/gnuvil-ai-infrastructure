@@ -142,8 +142,11 @@ function setupReservationForm(page) {
   const fields = form.querySelector('[data-reservation-fields]');
   const feedback = form.querySelector('[data-reservation-feedback]');
   const forecast = form.querySelector('[data-gpu-preview]');
-  const timeline = page.querySelector('[data-gpu-timeline]');
-  const originalTimeline = timeline.innerHTML;
+  // Polling replaces the timeline node, so query it fresh instead of keeping a
+  // reference that goes stale after the first refresh.
+  const timelineNode = () => page.querySelector('[data-gpu-timeline]');
+  let serverTimeline = timelineNode()?.innerHTML ?? '';
+  let previewTimeline = null;
   const submit = form.querySelector('button[type="submit"]');
   const formatter = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric',
     day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -151,11 +154,27 @@ function setupReservationForm(page) {
 
   const format = value => formatter.format(new Date(value));
   const allowedToSubmit = () => mode.value !== 'reservation' || Boolean(start.value);
-  const restoreTimeline = () => { timeline.innerHTML = originalTimeline; };
+  const restoreTimeline = () => { const node = timelineNode(); if (node) node.innerHTML = serverTimeline; };
+  const applyPreviewTimeline = html => {
+    previewTimeline = html;
+    const node = timelineNode();
+    if (!node) return;
+    node.innerHTML = html;
+    window.GnuvilUI.formatTimes(node);
+  };
+  // A live refresh restores the server timeline; put the pending preview back.
+  const afterLiveSwap = event => {
+    if (event.target.id !== 'queue-live') return;
+    const node = timelineNode();
+    if (node) serverTimeline = node.innerHTML;
+    if (previewTimeline) applyPreviewTimeline(previewTimeline);
+  };
+  document.body.addEventListener('htmx:afterSwap', afterLiveSwap);
 
   function refreshPreview() {
     clearTimeout(timer);
     previewRequest?.abort();
+    previewTimeline = null;
     restoreTimeline();
     forecast.textContent = '';
     submit.disabled = !allowedToSubmit();
@@ -195,8 +214,7 @@ function setupReservationForm(page) {
             : item.after_reservation ? ' · 다음 확정 예약 전에는 요청 시간이 들어가지 않습니다.' : '';
         forecast.textContent = '예상 시작 ' + format(item.estimated_start_at) + ' · 종료 ' + format(item.estimated_end_at)
           + ' (KST) · 대기 ' + item.wait_minutes + '분 · 할당 ' + item.estimated_minutes + '분' + note;
-        timeline.innerHTML = result.timeline;
-        window.GnuvilUI.formatTimes(timeline);
+        applyPreviewTimeline(result.timeline);
       } catch (error) {
         if (!current.signal.aborted) forecast.textContent = '예상 배정을 확인할 수 없습니다.';
       }
@@ -274,6 +292,7 @@ function setupReservationForm(page) {
     clearTimeout(timer);
     slotsRequest?.abort();
     previewRequest?.abort();
+    document.body.removeEventListener('htmx:afterSwap', afterLiveSwap);
   };
 }
 

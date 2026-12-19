@@ -294,8 +294,25 @@
   const asking = () => document.querySelector('dialog[open]') !== null;
   let opened = [];
   document.body.addEventListener('htmx:beforeSwap', event => {
-    if (asking()) { event.detail.shouldSwap = false; return; }
-    opened = Array.from(event.detail.target?.querySelectorAll('details[id][open]') || [], detail => detail.id);
+    const detail = event.detail;
+    if (asking()) { detail.shouldSwap = false; return; }
+    const live = detail.target;
+    opened = Array.from(live?.querySelectorAll('details[id][open]') || [], item => item.id);
+    // Live polls update in place: a whole-subtree swap repaints everything and
+    // detaches elements the page scripts still reference.
+    if (!live?.matches?.('#dashboard, [data-live]') || detail.isError) return;
+    const response = detail.serverResponse;
+    const text = typeof response === 'string' ? response
+      : typeof response?.responseText === 'string' ? response.responseText : null;
+    if (text === null) return;
+    const parsed = new DOMParser().parseFromString(text, 'text/html');
+    const incoming = live.id ? parsed.getElementById(live.id) : parsed.body?.firstElementChild;
+    if (!incoming) return;
+    UI.morph(live, incoming);
+    detail.shouldSwap = false;
+    UI.formatTimes(live);
+    for (const id of opened) { const item = document.getElementById(id); if (item) item.open = true; }
+    live.dispatchEvent(new Event('htmx:afterSwap', {bubbles: true}));
   });
   document.body.addEventListener('htmx:afterSettle', event => {
     for (const id of opened) { const detail = document.getElementById(id); if (detail) detail.open = true; }
