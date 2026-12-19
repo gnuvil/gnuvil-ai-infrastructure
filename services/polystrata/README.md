@@ -11,13 +11,13 @@ GPU에는 한 번에 하나만 올린다. 서비스 시작 시 기본값은 sc11
 
 ## 모델과 메모리
 
-| preset.json 키 | API ID | 128K 기본 프리셋 |
+| preset.json 키 | API ID | 기본 프리셋 |
 | --- | --- | --- |
-| sc117 | qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated | 10 threads, Q8_0 KV, 내장 MTP |
+| sc117 | qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated | 384K, 10 threads, Q8_0 KV, 내장 MTP |
 | cyber | qwen4-35b-a3b-cyber-gsq-rco-iq3_xxs | 10 threads, Q8_0 KV, 내장 MTP |
 | gemma | gemma4-26b-a4b-qat-uncensored-q4_k_m | 8 threads, int8 KV, Gemma assistant |
 
-각 프리셋은 독립적으로 조정한다. 한 슬롯, VRAM 여유 512 MiB, 자동 전문가 배치와 모델별 사용 빈도 파일, RAM 대화 캐시 2048 MiB를 사용한다. 캐시 디스크 저장은 설정하지 않는다. Qwen은 최근 20480개 KV를 GPU에 두고 과거 구간은 RAM에서 스트리밍한다. 긴 문맥에서 PCIe 전송량과 RAM 사용량을 관찰한다. Gemma의 SWA와 전역 캐시에는 이 옵션을 강제하지 않는다. Gemma 보조 모델의 한계가 131072라 262144에서는 자동으로 draft를 끈다. Gemma 장문에서 VRAM이 모자라면 먼저 MTP를 끄고 캐시와 전문가 배치를 재측정한다.
+SC117의 기본 컨텍스트는 393216토큰이다. Cyber와 Gemma는 131072토큰을 유지한다. V100에서 SC117의 384K 실측은 별도 검증이 필요하다. 각 프리셋은 독립적으로 조정한다. 한 슬롯, VRAM 여유 512 MiB, 자동 전문가 배치와 모델별 사용 빈도 파일, RAM 대화 캐시 2048 MiB를 사용한다. 캐시 디스크 저장은 설정하지 않는다. Qwen은 최근 20480개 KV를 GPU에 두고 과거 구간은 RAM에서 스트리밍한다. 긴 문맥에서 PCIe 전송량과 RAM 사용량을 관찰한다. Gemma의 SWA와 전역 캐시에는 이 옵션을 강제하지 않는다. Gemma 보조 모델의 한계가 131072라 262144에서는 자동으로 draft를 끈다. Gemma 장문에서 VRAM이 모자라면 먼저 MTP를 끄고 캐시와 전문가 배치를 재측정한다.
 
 입력은 prepare.yaml의 읽기 전용 마운트와 model.sha256으로 고정한다. 두 Qwen의 첫 shard는 헤더상 어휘 순서, PLE 설정과 911개 텐서 구조가 일치한다. 기존 IQ4_NL PLE를 공유하고 blk.40을 보존한다. 기존 Strata의 분리된 trunk 대신 원래 본체 각각에 Multilingual Fix v3.1을 적용한다. FP32로 output.weight에 B@A × alpha/rank (37/37)를 더하고 Q8_0으로 저장한다. 유효 변화, 유한값과 재독출 시 다른 텐서의 바이트 일치를 검사한다. 구조 일치만으로 Cyber의 언어 품질을 보장할 수 없다. Gemma와 MTP는 기존 [HauhauCS 파일](https://huggingface.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP/tree/f9093662a2e7ae0503f637088bc96f77a1a70c83)을 그대로 읽는다.
 

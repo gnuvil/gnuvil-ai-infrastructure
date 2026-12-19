@@ -148,7 +148,10 @@ def adapted_model(source, adapter, target):
 def config(key, p, body, draft, pack):
     gemma = key == "gemma"
     ctx = p["context"]
-    if (ctx not in (32768, 131072, 262144) or not 1 <= p["threads"] <= 20
+    allowed_contexts = (32768, 131072, 262144)
+    if key == "sc117":
+        allowed_contexts += (393216,)
+    if (ctx not in allowed_contexts or not 1 <= p["threads"] <= 20
             or not 0 <= p["expert_swaps"] <= 256
             or not 256 <= p["reserve_mib"] <= 4096 or not 0 <= p["conversation_mib"] <= 4096
             or type(p["mtp"]) is not bool or p["kv"] not in (("int8", "fp16") if gemma else ("q8_0", "fp16"))

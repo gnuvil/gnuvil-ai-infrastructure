@@ -110,8 +110,8 @@ class Profiles(TestCase):
     def test_contexts(self):
         self.assertEqual(len({FIRST, SECOND, THIRD}), 3)
         for k, p in PRESETS.items():
-            self.assertEqual(p["context"], 131072)
-            for ctx in (131072, 262144):
+            self.assertEqual(p["context"], 393216 if k == "sc117" else 131072)
+            for ctx in sorted({131072, 262144, p["context"]}):
                 cfg = prepare.config(k, dict(p, context=ctx), "body", "assistant", Path(k))
                 self.assertTrue(cfg["switch_on_request"])
                 self.assertTrue(cfg["vision"]["gpu"] and cfg["vision"]["elastic"])

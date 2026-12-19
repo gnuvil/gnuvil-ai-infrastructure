@@ -5,7 +5,7 @@
       "id": "qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated",
       "display_name": "Qwen4 35B · Abliterated",
       "aliases": ["qwen4-35b-a3b", "qwen4-35b-a3b-gsq-rco-iq3_xxs"],
-      "context": 131072, "threads": 10, "reserve_mib": 512, "conversation_mib": 2048,
+      "context": 393216, "threads": 10, "reserve_mib": 512, "conversation_mib": 2048,
       "expert_swaps": 128, "kv": "q8_0", "resident": 20480, "mtp": true
     },
     "cyber": {
