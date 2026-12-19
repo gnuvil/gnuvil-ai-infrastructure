@@ -2,13 +2,18 @@
 import asyncio
 import json
 from pathlib import Path
+import sys
+import tempfile
 from unittest import TestCase, IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp import web
 
-import gateway
-import prepare
+# The container mounts the shared recorder at /opt/gnuvil-shared.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "llamacpp"))
+import chatlog  # noqa: E402
+import gateway  # noqa: E402
+import prepare  # noqa: E402
 
 PRESETS = json.loads(Path(__file__).with_name("preset.json").read_text())["models"]
 FIRST, SECOND, THIRD = [p["id"] for p in PRESETS.values()]
@@ -104,6 +109,88 @@ class GatewayTests(IsolatedAsyncioTestCase):
                                         response([{"is_processing": False, "queued_requests": 1}])]
         with self.assertRaises(web.HTTPConflict):
             await self.g.load(self.req)
+
+
+class ChatLogTests(IsolatedAsyncioTestCase):
+    SSE = [b'data: {"choices":[{"index":0,"delta":{"content":"\xec\x95\x88\xeb\x85\x95"}}]}\n\n',
+           b'data: {"choices":[{"index":0,"delta":{"content":"\xed\x95\x98\xec\x84\xb8\xec\x9a\x94"}}],'
+           b'"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n',
+           b"data: [DONE]\n\n"]
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.session = Mock()
+        self.g = gateway.Gateway(self.session, "test", chatlog.ChatLog(self.folder.name))
+        body = {"model": FIRST, "stream": True, "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "hello"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 200}}]}]}
+        self.req = Mock(path="/v1/chat/completions", method="POST", remote="172.18.0.5",
+                        headers={**self.g.auth, "Content-Type": "application/json"},
+                        read=AsyncMock(return_value=json.dumps(body).encode()))
+
+    def upstream(self, chunks):
+        async def stream():
+            for chunk in chunks:
+                yield chunk
+
+        result = Mock(status=200, headers={"Content-Type": "text/event-stream"}, content=Mock(iter_any=stream))
+        self.session.request.return_value = Mock(__aenter__=AsyncMock(return_value=result),
+                                                 __aexit__=AsyncMock(return_value=False))
+
+    def records(self):
+        return [json.loads(line) for path in sorted(Path(self.folder.name).glob("*.jsonl"))
+                for line in path.read_text(encoding="utf-8").splitlines()]
+
+    async def test_lan_stream_is_saved_with_client_address(self):
+        self.req.headers.update({"X-Real-IP": "192.168.50.77", "X-Gnuvil-Via": "lan"})
+        self.upstream(self.SSE)
+        with patch.object(web, "StreamResponse") as stream:
+            stream.return_value = AsyncMock()
+            await self.g.relay(self.req)
+        self.assertEqual(stream.call_args.kwargs["headers"][chatlog.HEADER], "on")
+        [record] = self.records()
+        self.assertEqual((record["service"], record["via"], record["ip"]), ("polystrata", "lan", "192.168.50.77"))
+        self.assertEqual(record["reply"], "안녕하세요")
+        self.assertEqual(record["usage"], {"prompt_tokens": 3, "completion_tokens": 2})
+        self.assertEqual((record["complete"], record["client_left"], record["status"]), (True, False, 200))
+        self.assertEqual(record["model"], FIRST)
+        self.assertNotIn("AAAA", json.dumps(record))
+        self.assertNotIn("test", json.dumps(record))
+        self.assertEqual(self.g.active, 0)
+
+    async def test_portal_request_ignores_address_header_and_keeps_partial_reply(self):
+        self.req.headers["X-Real-IP"] = "10.0.0.1"
+        self.upstream(self.SSE)
+        writer = AsyncMock()
+        writer.write.side_effect = [None, ConnectionResetError()]
+        with patch.object(web, "StreamResponse", return_value=writer):
+            with self.assertRaises(ConnectionResetError):
+                await self.g.relay(self.req)
+        [record] = self.records()
+        self.assertEqual((record["via"], record["ip"]), ("portal", "172.18.0.5"))
+        self.assertEqual((record["complete"], record["client_left"]), (False, True))
+        self.assertEqual(record["reply"], "안녕하세요")
+        self.assertEqual(self.g.active, 0)
+
+    async def test_only_inference_posts_are_saved(self):
+        self.req.method, self.req.path = "GET", "/v1/models"
+        self.upstream([b'{"data": []}'])
+        with patch.object(web, "StreamResponse") as stream:
+            stream.return_value = AsyncMock()
+            await self.g.relay(self.req)
+        self.assertNotIn(chatlog.HEADER, stream.call_args.kwargs["headers"])
+        self.assertEqual(self.records(), [])
+
+    def test_recording_needs_directory_and_recorder(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertIsNone(gateway.open_chat_log())
+        with patch.dict("os.environ", {"LLM_CHAT_LOG_DIR": self.folder.name}), \
+                patch.object(gateway, "chatlog", None), patch("sys.stderr") as err:
+            self.assertIsNone(gateway.open_chat_log())
+            self.assertIn("NOT be saved", "".join(c.args[0] for c in err.write.call_args_list))
+        with patch.dict("os.environ", {"LLM_CHAT_LOG_DIR": self.folder.name}):
+            self.assertIsInstance(gateway.open_chat_log(), chatlog.ChatLog)
 
 
 class Profiles(TestCase):

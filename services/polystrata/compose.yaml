@@ -21,8 +21,19 @@ services:
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       HOME: /data
+      PYTHONPATH: /opt/gnuvil-shared
+      # Prompts and replies are saved here; tell users about it. Remove to turn recording off.
+      LLM_CHAT_LOG_DIR: /var/log/gnuvil-llm
+      LLM_CHAT_LOG_DAYS: ${LLM_CHAT_LOG_DAYS:-30}
     ports: ["127.0.0.1:8093:8093"]
     volumes:
+      # Gateway and recorder are mounted, so changing them needs no CUDA rebuild.
+      - ./gateway.py:/opt/PolyStrata/terminal/gateway.py:ro
+      - ../llamacpp/chatlog.py:/opt/gnuvil-shared/chatlog.py:ro
+      - type: bind
+        source: /srv/ai-data/logs/polystrata
+        target: /var/log/gnuvil-llm
+        bind: {create_host_path: false}
       - type: bind
         source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
         target: /input/qwen-vision.gguf

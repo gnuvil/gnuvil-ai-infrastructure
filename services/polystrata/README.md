@@ -79,6 +79,14 @@ sudo systemctl enable --now gnuvil-polystrata-lan-proxy
 - 위 다섯 /v1 경로만 중계한다. /api/models, /api/models/load, /health와 관리 소켓은 공개하지 않는다. 기존 인증과 drain은 로컬 게이트웨이에서 계속 적용한다. 프록시가 서버 키를 시작 시 root 전용 /run 파일로 읽어 주입한다. 실제 키를 저장소나 클라이언트로 보내지 않는다.
 - 검증 시 LAN 클라이언트에서 `curl -fsS http://192.168.50.14:8093/v1/models`로 조회하고, 비허용 출처와 관리 경로 거절, 스트리밍, 이미지 입력, 키 비노출과 사용권 반납 후 차단을 확인한다.
 
+## 대화 기록
+
+게이트웨이는 llama.cpp와 같은 `services/llamacpp/chatlog.py`로 `/v1/chat/completions`, `/v1/responses`, `/v1/messages` 요청과 답변을 `/srv/ai-data/logs/polystrata/날짜.jsonl`에 저장한다. 포털 채팅과 LAN API를 모두 기록한다. `/v1/models`와 `count_tokens`는 기록하지 않는다. 웹 화면에는 안내가 없으므로 운영자가 사용자에게 알린다. 기록된 응답에는 `X-Gnuvil-Chat-Logging: on` 헤더가 붙는다.
+
+- 각 기록의 `via`는 `portal` 또는 `lan`이다. 포털 채팅은 본인 사용권이 있어야 열리므로 그 시각의 사용권 보유자가 사용자다. LAN 기록의 `ip`는 LAN 프록시가 넘긴 실제 클라이언트 주소다.
+- 첨부 이미지의 base64는 저장하지 않는다. API 키와 요청 헤더도 저장하지 않는다. 30일이 지난 파일은 게이트웨이가 지운다(`LLM_CHAT_LOG_DAYS`).
+- 게이트웨이와 기록 모듈은 Compose로 마운트하므로 바꿔도 CUDA 이미지를 다시 빌드하지 않는다. 기록 디렉터리는 `sudo install -d -o 65534 -g 65534 -m 0700 /srv/ai-data/logs/polystrata`로 만든다. 기록을 끄려면 compose.yaml의 `LLM_CHAT_LOG_DIR`를 지운다.
+
 ## 운영 전 통과 조건
 
 검증용 포털에서 독점 사용권을 얻고 모델을 선택한 뒤 VM 루트 권한으로 각 키에 대해 실행한다. 전환이 끝날 때까지 기다린다. 장문 검사는 긴 시간과 높은 RAM을 사용할 수 있다.
