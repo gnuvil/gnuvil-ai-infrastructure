@@ -66,5 +66,47 @@
   }
   setInterval(tick, 1000);
 
-  window.GnuvilUI = {pages, register: init => pages.push(init), icon, toast, confirm, formatTimes, duration};
+  // Update an element from a freshly parsed one. Matched nodes are reused in
+  // place so a live refresh does not destroy and repaint the whole subtree.
+  function morph(target, source) {
+    for (const attribute of Array.from(target.attributes)) {
+      if (!source.hasAttribute(attribute.name)) target.removeAttribute(attribute.name);
+    }
+    for (const attribute of Array.from(source.attributes)) {
+      if (target.getAttribute(attribute.name) !== attribute.value) target.setAttribute(attribute.name, attribute.value);
+    }
+    if (!source.children.length) {
+      if (target.textContent !== source.textContent) target.textContent = source.textContent;
+      return;
+    }
+    const oldElements = Array.from(target.children);
+    const matched = new Map();
+    const taken = new Set();
+    for (const element of Array.from(source.children)) {
+      if (!element.id) continue;
+      const match = oldElements.find(candidate => !taken.has(candidate) && candidate.id === element.id);
+      if (match) { matched.set(element, match); taken.add(match); }
+    }
+    for (const element of Array.from(source.children)) {
+      if (matched.has(element)) continue;
+      const match = oldElements.find(candidate => !taken.has(candidate) && candidate.tagName === element.tagName);
+      if (match) { matched.set(element, match); taken.add(match); }
+    }
+    for (const element of oldElements) if (!taken.has(element)) element.remove();
+    for (const [element, match] of matched) if (!element.hasAttribute('hx-preserve')) morph(match, element);
+    // Text nodes hold no state, so rebuild them to keep conditional text fresh.
+    for (const node of Array.from(target.childNodes)) if (node.nodeType === Node.TEXT_NODE) node.remove();
+    let previous = null;
+    for (const node of Array.from(source.childNodes)) {
+      let current;
+      if (node.nodeType === Node.TEXT_NODE) current = document.createTextNode(node.data);
+      else if (node.nodeType === Node.ELEMENT_NODE) current = matched.get(node) || document.importNode(node, true);
+      else continue;
+      if (previous) { if (previous.nextSibling !== current) previous.after(current); }
+      else if (target.firstChild !== current) target.prepend(current);
+      previous = current;
+    }
+  }
+
+  window.GnuvilUI = {pages, register: init => pages.push(init), icon, toast, confirm, formatTimes, duration, morph};
 })();
