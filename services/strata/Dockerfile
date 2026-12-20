@@ -25,6 +25,14 @@ RUN --mount=type=cache,id=strata-0232-sm70-q4lite,target=/build,sharing=locked \
     && if test -f /build/libstrata_kq.so; then cp /build/libstrata_kq.so terminal/engine-cuda12/; fi \
     && cuobjdump --list-elf terminal/engine-cuda12/strata | grep 'sm_70' > /opt/sm70.txt \
     && readelf -d terminal/engine-cuda12/strata | grep -E 'lib(cudart|cublas).*so\.12'
+RUN --mount=type=cache,id=strata-0232-vision-sm70-avx,target=/vision,sharing=locked \
+    cmake -G Ninja -S terminal/tools/vision -B /vision -DCMAKE_BUILD_TYPE=Release \
+      -DSTRATA_VISION_CUDA=ON -DSTRATA_PORTABLE=OFF -DSTRATA_ISA_FLOOR="$STRATA_ISA_FLOOR" \
+      -DCMAKE_CUDA_ARCHITECTURES=70 -DCMAKE_CUDA_COMPILER="$STRATA_NVCC" \
+    && cmake --build /vision --target strata-vision -j "$STRATA_JOBS" \
+    && cp /vision/bin/strata-vision terminal/engine-cuda12/ \
+    && cuobjdump --list-elf terminal/engine-cuda12/strata-vision | grep 'sm_70' > /opt/vision-sm70.txt \
+    && readelf -d terminal/engine-cuda12/strata-vision | grep -E 'libcublas.*so\.12'
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /opt/Strata/terminal
 COPY pyproject.toml uv.lock ./

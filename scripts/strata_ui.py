@@ -110,7 +110,8 @@ def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max
                 reported_context = row.get("max_model_len")
         except (httpx.HTTPError, ValueError, OSError, KeyError, IndexError, TypeError):
             raise HTTPException(503, "Strata를 준비하고 있습니다.")
-        return {"model": model, "family": family, "images": False,
+        return {"model": model, "family": family,
+                "images": "image" in (row.get("architecture") or {}).get("input_modalities", []),
                 "max_context": reported_context if type(reported_context) is int and reported_context > 0 else max_context,
                 "loaded": state.get("loaded") is True, "busy": state.get("busy") is True}
 

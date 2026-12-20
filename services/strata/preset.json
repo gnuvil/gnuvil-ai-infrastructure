@@ -15,5 +15,17 @@
     "--vram-reserve-mib": "512",
     "--conversation-cache-mib": "2048"
   },
-  "flags": ["--no-prefill-borrow", "--no-kv-grow"]
+  "flags": [
+    "--no-prefill-borrow",
+    "--no-kv-grow"
+  ],
+  "vision": {
+    "exe": "/opt/Strata/terminal/engine-cuda12/strata-vision",
+    "mmproj": "/input/qwen-vision.gguf",
+    "gpu": true,
+    "elastic": true,
+    "elastic_idle_s": 60,
+    "elastic_mib": 2048,
+    "max_tokens": 1024
+  }
 }

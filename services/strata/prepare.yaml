@@ -2,7 +2,7 @@
 name: gnuvil-strata-prepare
 services:
   prepare:
-    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lite
+    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lite-vision1
     platform: linux/amd64
     pull_policy: never
     restart: "no"
@@ -19,6 +19,11 @@ services:
     mem_limit: 10g
     entrypoint: [python, -u, prepare.py]
     volumes:
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
+        target: /input/qwen-vision.gguf
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: /srv/ai-data/state/strata
         target: /data
