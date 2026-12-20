@@ -4,7 +4,9 @@
   "parallel": 1,
   "spec": 3,
   "options": {
-    "--max-context": "262144",
+    "--max-context": "393216",
+    "--rope-scaling": "yarn",
+    "--rope-scale": "1.5",
     "--kv": "int8",
     "--kv-resident": "20480",
     "--expert-cache": "auto",

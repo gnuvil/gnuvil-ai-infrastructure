@@ -103,8 +103,7 @@ expert-profile-40x256.bin, mtp-rt-blk40을 둔다. 설정은 setup.write_setup_c
 
 ## 실행 조건
 
-임시 잠금을 해제했다. enabled가 true여도 256K 프리셋은 VM의 MemAvailable이
-48 GiB 이상일 때만 시작한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
+384K 프리셋은 VM의 MemAvailable이 42 GiB 이상일 때 시작한다. 컨테이너에 같은 availability.json을 읽기 전용으로 마운트한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
 tmpfiles가 /run/gnuvil-strata를 만든다. 기존 GPU 사용권과 실행 중인 작업은 유지한다.
 시작할 때 cgroup 여유도 확인한다. RAM 여유가 생겨도 자동으로 기동하지 않는다.
 포털은 GPU 신청과 종료를 관리하며 API는 호스트 루프백에만 제공한다.
@@ -154,7 +153,9 @@ config -q를 실행해 설정을 검증하고, 로그인한 사용권 소유자�
 ## 메모리와 추후 검증
 
 - [엔진 옵션](https://github.com/Niko1221/Strata/blob/v0.2.32/engine/src/program/generate.cpp)은
-  --max-context 262144, parallel 1, --kv int8, --kv-resident 20480으로 설정한다.
+  --max-context 393216, parallel 1, --kv int8, --kv-resident 20480으로 설정한다.
+  학습 문맥 262144를 넘겨 사용하므로 --rope-scaling yarn --rope-scale 1.5를 추가한다.
+  [V100의 384K 동시 요청 실측](../../docs/qwen4-long-context-benchmark.md)을 참고한다.
   각 QSA 레이어에서 최소 20480개 셀을 VRAM에 유지하고 전체 KV를 pinned RAM에 둔다.
   [layer.cpp](https://github.com/Niko1221/Strata/blob/v0.2.32/engine/src/core/layer.cpp)의
   K8V4와 Q4_0 경로도 호스트 풀에 기록한다. K8V4의 스트리밍 속도 저하 사례가 있어 INT8부터 확인한다.

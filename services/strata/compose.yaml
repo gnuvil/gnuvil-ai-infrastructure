@@ -23,6 +23,11 @@ services:
     ports: ["127.0.0.1:8092:8092"]
     volumes:
       - type: bind
+        source: ./availability.json
+        target: /opt/Strata/terminal/availability.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
         source: /srv/ai-data/state/strata
         target: /data
         bind: {create_host_path: false}

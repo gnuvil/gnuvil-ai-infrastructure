@@ -306,7 +306,7 @@ class GPUTransitionTests(unittest.TestCase):
     @patch("service_config.Path.read_text", autospec=True, wraps=Path.read_text)
     def test_strata_memory_threshold(self, read):
         from service_config import strata_memory_block
-        for kib, blocked in ((48 * 1024**2 - 1, True), (48 * 1024**2, False)):
+        for kib, blocked in ((42 * 1024**2 - 1, True), (42 * 1024**2, False)):
             read.return_value = f"MemAvailable: {kib} kB"
             self.assertEqual(bool(strata_memory_block()), blocked)
 

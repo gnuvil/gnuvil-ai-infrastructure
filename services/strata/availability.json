@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "min_available_gib": 48,
+  "min_available_gib": 42,
   "reason": "운영자가 Strata 사용 신청을 일시 중지했습니다.",
   "card": {
     "name": "Strata",
