@@ -60,6 +60,9 @@ class Gateway:
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() in {
                 "content-type", "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "accept"}}
+            # Only inline image data may reach the engine via a shared gateway.
+            # A foreign Origin invokes upstream's local-path guard.
+            headers["Origin"] = "https://portal.invalid"
             body = await request.read()
             async with self.session.request(request.method, BACKEND + request.path,
                                             data=body, headers=headers, allow_redirects=False) as result:
@@ -112,7 +115,7 @@ async def main():
         SOCKET.chmod(0o600)
         await web.TCPSite(api, "0.0.0.0", 8092).start()
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "serve/server.py", "--engine", "strata", "--config", str(CONFIG),
+            sys.executable, "-u", "serve/server.py", "--engine", "strata", "--offline", "--config", str(CONFIG),
             "--host", "127.0.0.1", "--port", "8080", env={**os.environ, "STRATA_API_KEY": key})
         await asyncio.wait([asyncio.create_task(proc.wait()), asyncio.create_task(stopped.wait())],
                            return_when=asyncio.FIRST_COMPLETED)

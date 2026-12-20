@@ -168,7 +168,7 @@ config -q를 실행해 설정을 검증하고, 로그인한 사용권 소유자�
   40 × 256 = 10,240개 전체 상주 여부는 INFO의 expert_slots와 experts, 적중률,
   CPU 연산 비율로 판단한다. 단일 16 GiB V100에서 MTP를 포함한 전체 상주는 보장되지 않는다.
 - --ple-io ram, --prefill 2048, --vram-reserve-mib 512, --conversation-cache-mib 2048.
-  Vision, Loop, DFlash2를 요청하지 않는다. SM70 최적화는 upstream 기본값을 따른다.
+  Loop와 DFlash2를 요청하지 않는다. SM70 최적화는 upstream 기본값을 따른다.
   JSON의 기본 --spec 2는 일반 디코드용이다. [Control](https://github.com/Niko1221/Strata/blob/v0.2.32/terminal/serve/qwen4_kind.py)이
   qwen4_mtp_mode=on, qwen4_mtp_spec=3을 적용할 때 --mtp와 --spec 3으로 교체한다.
   실제 적용은 시작 로그에서 확인한다.
@@ -195,3 +195,7 @@ memory.events, swap, OOM 기록이 악화되면 확장을 중단한다. 먼저 S
 비활성 세션 복원 여부를 포함한다. MTP off/on, spec 2/3/4, prefill 2048/4096/8192,
 resident 20480/32768, reserve 256/512/768/1024 MiB, KV 형식, PLE ram/mmap,
 NUMA·affinity, 체크포인트와 PCIe 옵션은 한 번에 하나만 바꾼다.
+
+## GPU 이미지 입력
+
+공식 Strata 소스의 비전 인코더를 AVX 및 CUDA 12.9 SM70으로 빌드한다. 기존 Qwen4 BF16 프로젝터를 `/input/qwen-vision.gguf`에 읽기 전용으로 연결한다. 인코더는 첫 요청 시 GPU에 로드되고 유휴 시 전문가 캐시에 VRAM을 돌려준다. 384K·1슬롯과 INT8 KV 스트리밍은 유지한다. API 이미지는 base64 data URL로 보내며 로컬 경로와 외부 URL은 허용하지 않는다.
