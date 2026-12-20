@@ -106,7 +106,10 @@ expert-profile-40x256.bin, mtp-rt-blk40을 둔다. 설정은 setup.write_setup_c
 384K 프리셋은 VM의 MemAvailable이 42 GiB 이상일 때 시작한다. 컨테이너에 같은 availability.json을 읽기 전용으로 마운트한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
 tmpfiles가 /run/gnuvil-strata를 만든다. 기존 GPU 사용권과 실행 중인 작업은 유지한다.
 시작할 때 cgroup 여유도 확인한다. RAM 여유가 생겨도 자동으로 기동하지 않는다.
-포털은 GPU 신청과 종료를 관리하며 API는 호스트 루프백에만 제공한다.
+포털은 GPU 신청과 종료를 관리하며 API는 호스트 루프백과 LAN에 제공한다. LAN은
+`STRATA_LAN_BIND`(기본 `192.168.50.14`)의 별도 호스트 포트 8094로 게시한다 — 호스트
+8092는 멤버 게이트웨이가 사용하므로 Strata LAN은 8094를 쓴다. LAN 접속도 API 키
+인증은 우회하지 않는다. 루프백으로만 두려면 `STRATA_LAN_BIND`를 루프백 주소로 설정한다.
 운영자 명령은 다른 GPU 서비스가 중지된 상태에서 사용한다.
 
 ```bash

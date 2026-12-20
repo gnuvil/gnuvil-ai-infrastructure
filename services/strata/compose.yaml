@@ -20,7 +20,11 @@ services:
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       HOME: /data
-    ports: ["127.0.0.1:8092:8092"]
+    ports:
+      - "127.0.0.1:8092:8092"
+      # 외부 LAN 접속: 게이트웨이는 컨테이너 안에서 이미 0.0.0.0:8092로 listen한다.
+      # 8092는 호스트에서 멤버 게이트웨이가 사용하므로 Strata LAN은 별도 포트를 쓴다.
+      - "${STRATA_LAN_BIND:-192.168.50.14}:8094:8092"
     volumes:
       - type: bind
         source: ./availability.json
