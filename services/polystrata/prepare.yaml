@@ -38,6 +38,11 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
+        source: /srv/ai-data/models/llamacpp/private/qwen4-standard
+        target: /input/stock
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
         source: /srv/ai-data/models/llamacpp/private/qwen4-cyber
         target: /input/cyber
         read_only: true

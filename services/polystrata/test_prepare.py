@@ -2,6 +2,7 @@
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -49,3 +50,28 @@ class MergedModels(TestCase):
             disk.return_value.free = 8 * 2**30
             self.assertEqual(prepare.qwen_body("sc117", self.hashes), self.body)
         self.assertEqual(self.source.read_bytes(), b"raw")
+
+
+class Metadata(TestCase):
+    """verify_metadata with stand-ins for the GGUF headers."""
+    def check(self, *changed):
+        qwen = {"general.architecture": "qwen4exp", "qwen4exp.nextn_predict_layers": 1,
+                "tokenizer.ggml.tokens": range(248320)}
+        gemma = {"general.architecture": "gemma4", "tokenizer.ggml.tokens": [1], "gemma4.embedding_length": 8,
+                 "gemma4.attention.sliding_window": 4}
+        draft = {"general.architecture": "gemma4-assistant", "tokenizer.ggml.tokens": [1],
+                 "gemma4-assistant.embedding_length_out": 8, "gemma4-assistant.attention.sliding_window": 4}
+        files = {"gemma": (gemma, ()), "draft": (draft, ())}
+        for name in ("a", "b", "c"):
+            files[name] = (dict(qwen, extra=1) if name in changed else qwen, ("t",))
+
+        def reader(name):
+            return SimpleNamespace(metadata=files[name][0], tensors=files[name][1], find=lambda prefix: True)
+        with patch.dict("sys.modules", gguf_reader=SimpleNamespace(GGUFFile=reader)):
+            prepare.verify_metadata(["a", "b", "c"], "gemma", "draft")
+
+    def test_all_qwens_must_match(self):
+        self.check()
+        for name in ("a", "b", "c"):
+            with self.assertRaisesRegex(ValueError, "geometry changed"):
+                self.check(name)

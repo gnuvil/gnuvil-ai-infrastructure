@@ -14,20 +14,21 @@ GPU에는 한 번에 하나만 올린다. 서비스 시작 시 기본값은 sc11
 | preset.json 키 | API ID | 기본 프리셋 |
 | --- | --- | --- |
 | sc117 | qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated | 384K, 10 threads, Q8_0 KV, 내장 MTP |
+| stock | qwen4-35b-a3b-gsq-rco-iq3_xxs | 384K, 10 threads, Q8_0 KV, 내장 MTP. 원래(검열판) Qwen4 |
 | cyber | qwen4-35b-a3b-cyber-gsq-rco-iq3_xxs | 10 threads, Q8_0 KV, 내장 MTP |
 | gemma | gemma4-26b-a4b-qat-uncensored-q4_k_m | 8 threads, int8 KV, Gemma assistant |
 
 SC117의 기본 컨텍스트는 393216토큰이다. Cyber와 Gemma는 131072토큰을 유지한다. V100에서 SC117의 384K 실측은 별도 검증이 필요하다. 각 프리셋은 독립적으로 조정한다. 한 슬롯, VRAM 여유 512 MiB, 자동 전문가 배치와 모델별 사용 빈도 파일, RAM 대화 캐시 2048 MiB를 사용한다. 캐시 디스크 저장은 설정하지 않는다. Qwen은 최근 20480개 KV를 GPU에 두고 과거 구간은 RAM에서 스트리밍한다. 긴 문맥에서 PCIe 전송량과 RAM 사용량을 관찰한다. Gemma의 SWA와 전역 캐시에는 이 옵션을 강제하지 않는다. Gemma 보조 모델의 한계가 131072라 262144에서는 자동으로 draft를 끈다. Gemma 장문에서 VRAM이 모자라면 먼저 MTP를 끄고 캐시와 전문가 배치를 재측정한다.
 
-입력은 prepare.yaml의 읽기 전용 마운트와 model.sha256으로 고정한다. 두 Qwen의 첫 shard는 헤더상 어휘 순서, PLE 설정과 911개 텐서 구조가 일치한다. 기존 IQ4_NL PLE를 공유하고 blk.40을 보존한다. 기존 Strata의 분리된 trunk 대신 원래 본체 각각에 Multilingual Fix v3.1을 적용한다. FP32로 output.weight에 B@A × alpha/rank (37/37)를 더하고 Q8_0으로 저장한다. 유효 변화, 유한값과 재독출 시 다른 텐서의 바이트 일치를 검사한다. 구조 일치만으로 Cyber의 언어 품질을 보장할 수 없다. Gemma와 MTP는 기존 [HauhauCS 파일](https://huggingface.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP/tree/f9093662a2e7ae0503f637088bc96f77a1a70c83)을 그대로 읽는다.
+입력은 prepare.yaml의 읽기 전용 마운트와 model.sha256으로 고정한다. 세 Qwen(sc117, stock, cyber)의 첫 shard는 헤더상 어휘 순서, PLE 설정과 911개 텐서 구조가 일치한다. 기존 IQ4_NL PLE를 공유하고 blk.40을 보존한다. 기존 Strata의 분리된 trunk 대신 원래 본체 각각에 Multilingual Fix v3.1을 적용한다. FP32로 output.weight에 B@A × alpha/rank (37/37)를 더하고 Q8_0으로 저장한다. 유효 변화, 유한값과 재독출 시 다른 텐서의 바이트 일치를 검사한다. 구조 일치만으로 Cyber의 언어 품질을 보장할 수 없다. Gemma와 MTP는 기존 [HauhauCS 파일](https://huggingface.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP/tree/f9093662a2e7ae0503f637088bc96f77a1a70c83)을 그대로 읽는다.
 
 ### 병합본 보관과 복구
 
-두 Qwen은 각각 `/srv/ai-data/state/polystrata/packs/<원본 SHA-256>-<LoRA SHA-256>/multilingual-v3.1-IQ3_XXS.gguf`를 사용한다. 이 파일은 원본 삭제 후 유일한 본체이므로 캐시 정리 대상에서 제외하고 백업에 포함한다. 출력층이 이미 병합되어 있어 같은 LoRA를 다시 적용하지 않는다. 공유 PLE와 llama.cpp용 LoRA는 유지한다.
+세 Qwen은 각각 `/srv/ai-data/state/polystrata/packs/<원본 SHA-256>-<LoRA SHA-256>/multilingual-v3.1-IQ3_XXS.gguf`를 사용한다. 이 파일은 원본 삭제 후 유일한 본체이므로 캐시 정리 대상에서 제외하고 백업에 포함한다. 출력층이 이미 병합되어 있어 같은 LoRA를 다시 적용하지 않는다. 공유 PLE와 llama.cpp용 LoRA는 유지한다.
 
-- 일반 준비에서는 model.sha256의 `sc117.merged.gguf`, `cyber.merged.gguf` 값으로 병합본 전체를 검사한다. 원본이 없어도 프리셋과 토크나이저를 다시 만들 수 있다. prepare.yaml이 마운트하는 원본 디렉터리 두 곳은 비어 있어도 유지한다.
+- 일반 준비에서는 model.sha256의 `sc117.merged.gguf`, `stock.merged.gguf`, `cyber.merged.gguf` 값으로 병합본 전체를 검사한다. 원본이 없어도 프리셋과 토크나이저를 다시 만들 수 있다. prepare.yaml이 마운트하는 원본 디렉터리 세 곳은 비어 있어도 유지한다.
 - 병합본이 없을 때만 해당 원본 첫 샤드를 검사하고 병합한다. 해시가 다른 병합본이 있으면 중단한다. 파일을 보존한 채 원인을 확인한다. CPU나 수치 라이브러리가 바뀌면 양자화 결과를 다시 검증한다. 스크립트는 원본을 자동 삭제하지 않는다.
-- 복구 시 [SC117의 고정 리비전](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF/tree/a2172b7ef252d1e0a0b533fe8dfb5d57c03cbc6f)에서 [기존 Strata 준비 경로](../strata/README.md)의 첫 샤드를 복원한다. Cyber는 아래 fetch-cyber.sh로 준비한다. 기존 독립 Strata의 준비 데이터를 새로 만들 때도 SC117 원본이 필요하다. 이미 생성된 독립 Strata 실행 데이터에는 영향이 없다.
+- 복구 시 [SC117의 고정 리비전](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF/tree/a2172b7ef252d1e0a0b533fe8dfb5d57c03cbc6f)에서 [기존 Strata 준비 경로](../strata/README.md)의 첫 샤드를 복원한다. Cyber는 아래 fetch-cyber.sh로 준비한다. stock 원본은 [ISTA-DASLab의 고정 리비전](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/38e9fe264223145a2c0b52e77d569da0a1161e9f)에서 `private/qwen4-standard/`로 복원한다. llama.cpp가 쓰는 같은 이름의 파일은 alesha-pro의 Uncensored 판(SHA-256 187f5736…)이므로 쓰지 않는다. 기존 독립 Strata의 준비 데이터를 새로 만들 때도 SC117 원본이 필요하다. 이미 생성된 독립 Strata 실행 데이터에는 영향이 없다.
 
 ## 전문가 전송과 이미지 입력
 
@@ -52,13 +53,13 @@ sudo POLYSTRATA_JOBS=18 make build SERVICE=polystrata
 sudo python3 -B scripts/polystrata.py
 ```
 
-준비 컨테이너에는 네트워크와 GPU가 없다. /srv/ai-data/state/polystrata 아래 packs를 재사용하고 새 registry-*에 토크나이저와 strata-*.json을 만든다. 공식 discover에서 3개가 모두 available일 때만 current 링크를 원자적으로 교체한다. 256K는 사용권 반납 후 마지막 명령에 --context 262144를 추가한다. 기본 설정 복원은 옵션 없이 다시 준비한다. 이전 레지스트리로 복귀하려면 서비스 정지와 사용권 반납을 확인하고 이전 registry-*로 current 링크를 원자적으로 되돌린다.
+준비 컨테이너에는 네트워크와 GPU가 없다. /srv/ai-data/state/polystrata 아래 packs를 재사용하고 새 registry-*에 토크나이저와 strata-*.json을 만든다. 공식 discover에서 preset.json의 모델이 모두 available일 때만 current 링크를 원자적으로 교체한다. 256K는 사용권 반납 후 마지막 명령에 --context 262144를 추가한다. 기본 설정 복원은 옵션 없이 다시 준비한다. 이전 레지스트리로 복귀하려면 서비스 정지와 사용권 반납을 확인하고 이전 registry-*로 current 링크를 원자적으로 되돌린다.
 
 ## 접근 제어와 전환
 
 검증용 포털에서 기존 portal.env 값을 유지하고 POLYSTRATA_PORTAL_KEY=/etc/gnuvil-ai/polystrata/api-key를 설정한다. 키 본문은 전달하지 않는다. portal, portal-proxy 및 controller는 같은 리비전으로 맞춘다. 외부 HTTPS 프록시에서는 /polystrata/v1/chat/completions의 4 MiB 본문과 SSE를 허용한다. 포털 /polystrata/는 ready 상태 소유자만 접근한다. api/models 조회와 api/models/load 전환만 추가하며 변경 요청에는 CSRF와 동일 출처가 필요하다. 제어 소켓, 파일 경로, 설정 수정 API는 공개하지 않는다.
 
-호스트 127.0.0.1:8093의 별도 키로 /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens를 사용한다. 기존 8092 클라이언트는 주소와 키를 변경해야 한다. qwen4-35b-a3b, qwen4-cyber, gemma4-26b-a4b 별칭을 지원한다. API는 switch_on_request로 지정한 모델을 선택한다. 공식 gate가 작업 종료를 기다린다. 웹에서 명시적 전환은 스트림이나 대기 요청, 다른 전환이 있으면 409, drain 중에는 503이다. 202 뒤에는 상태를 폴링한다. 브라우저가 끊겨도 로드를 계속하고 실패 시 upstream이 이전 엔진을 다시 시작한다. 이전 ID와 loaded가 확인되어야 restored로 표시한다. unverified인 경우 운영 전환을 중단하고 로그와 사용권을 확인한다.
+호스트 127.0.0.1:8093의 별도 키로 /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens를 사용한다. 기존 8092 클라이언트는 주소와 키를 변경해야 한다. qwen4-35b-a3b(무검열판), qwen4-standard, qwen4-cyber, gemma4-26b-a4b 별칭을 지원한다. API는 switch_on_request로 지정한 모델을 선택한다. 공식 gate가 작업 종료를 기다린다. 웹에서 명시적 전환은 스트림이나 대기 요청, 다른 전환이 있으면 409, drain 중에는 503이다. 202 뒤에는 상태를 폴링한다. 브라우저가 끊겨도 로드를 계속하고 실패 시 upstream이 이전 엔진을 다시 시작한다. 이전 ID와 loaded가 확인되어야 restored로 표시한다. unverified인 경우 운영 전환을 중단하고 로그와 사용권을 확인한다.
 
 ## 사용권에 연동된 내부망 API
 

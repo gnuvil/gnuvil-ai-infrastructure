@@ -22,6 +22,7 @@ def digest(path):
 
 QWEN = {
     "sc117": Path("/input/sc117/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"),
+    "stock": Path("/input/stock/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
     "cyber": Path("/input/cyber/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
 }
 
@@ -64,16 +65,17 @@ def checked_files():
         else:
             # Rebuild sequentially to bound RAM and temporary disk usage.
             bodies = {key: qwen_body(key, hashes) for key in QWEN}
-    verify_metadata(bodies["sc117"], bodies["cyber"], gemma, draft)
+    verify_metadata(list(bodies.values()), gemma, draft)
     bodies["gemma"] = gemma
     return bodies, draft, DATA / "packs" / (hashes[gemma.name] + "-poly")
 
 
-def verify_metadata(sc117, cyber, gemma, draft):
+def verify_metadata(qwen, gemma, draft):
     from gguf_reader import GGUFFile
-    first, second, target, assistant = map(GGUFFile, (sc117, cyber, gemma, draft))
-    a, b = first.metadata, second.metadata
-    if (first.tensors != second.tensors or a != b or a["general.architecture"] != "qwen4exp"
+    first, *others = map(GGUFFile, qwen)
+    target, assistant = map(GGUFFile, (gemma, draft))
+    a = first.metadata
+    if (any(o.tensors != first.tensors or o.metadata != a for o in others) or a["general.architecture"] != "qwen4exp"
             or a["qwen4exp.nextn_predict_layers"] != 1 or not first.find("blk.40.")
             or len(a["tokenizer.ggml.tokens"]) != 248320):
         raise ValueError("Qwen tokenizer, MTP or PLE geometry changed")
@@ -149,7 +151,7 @@ def config(key, p, body, draft, pack):
     gemma = key == "gemma"
     ctx = p["context"]
     allowed_contexts = (32768, 131072, 262144)
-    if key == "sc117":
+    if key in ("sc117", "stock"):
         allowed_contexts += (393216,)
     if (ctx not in allowed_contexts or not 1 <= p["threads"] <= 20
             or not 0 <= p["expert_swaps"] <= 256
@@ -188,7 +190,7 @@ def main():
     sys.path.insert(0, str(ROOT / "tools"))
     from serve import models
     preset = json.loads((ROOT / "preset.json").read_text())
-    if set(preset["models"]) != {"sc117", "cyber", "gemma"} or preset["default"] not in preset["models"]:
+    if set(preset["models"]) != {*QWEN, "gemma"} or preset["default"] not in preset["models"]:
         raise ValueError("Unexpected registry members or default")
     if not os.access(ROOT / "engine-poly/strata-vision", os.X_OK):
         raise ValueError("Missing vision encoder")
@@ -211,7 +213,7 @@ def main():
             raise ValueError(f"Missing template: {key}")
         (registry / f"strata-{key}.json").write_text(json.dumps(cfg, indent=2))
     entries = models.discover(registry)
-    if (len(entries) != 3 or {e["id"] for e in entries} != {p["id"] for p in preset["models"].values()}
+    if (len(entries) != len(preset["models"]) or {e["id"] for e in entries} != {p["id"] for p in preset["models"].values()}
             or any(e["status"] != "available" or not e["multimodal"]
                    or e["mtp"] != json.loads(Path(e["config"]).read_text())["mtp"]
                    for e in entries)):

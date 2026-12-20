@@ -27,8 +27,9 @@ services:
       LLM_CHAT_LOG_DAYS: ${LLM_CHAT_LOG_DAYS:-30}
     ports: ["127.0.0.1:8093:8093"]
     volumes:
-      # Gateway and recorder are mounted, so changing them needs no CUDA rebuild.
+      # Gateway, model list and recorder are mounted, so changing them needs no CUDA rebuild.
       - ./gateway.py:/opt/PolyStrata/terminal/gateway.py:ro
+      - ./preset.json:/opt/PolyStrata/terminal/preset.json:ro
       - ../llamacpp/chatlog.py:/opt/gnuvil-shared/chatlog.py:ro
       - type: bind
         source: /srv/ai-data/logs/polystrata

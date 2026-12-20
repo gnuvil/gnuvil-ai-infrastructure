@@ -16,7 +16,7 @@ import gateway  # noqa: E402
 import prepare  # noqa: E402
 
 PRESETS = json.loads(Path(__file__).with_name("preset.json").read_text())["models"]
-FIRST, SECOND, THIRD = [p["id"] for p in PRESETS.values()]
+FIRST, SECOND, *OTHERS = [p["id"] for p in PRESETS.values()]
 
 
 def registry(current):
@@ -193,11 +193,25 @@ class ChatLogTests(IsolatedAsyncioTestCase):
             self.assertIsInstance(gateway.open_chat_log(), chatlog.ChatLog)
 
 
+class Registry(IsolatedAsyncioTestCase):
+    async def test_every_preset_must_be_registered(self):
+        g = gateway.Gateway(Mock(), "test")
+        g.session.get.return_value = response(registry(FIRST))
+        self.assertEqual({m["id"] for m in (await g.registry())["models"]}, {FIRST, SECOND, *OTHERS})
+        short = registry(FIRST)
+        del short["models"][1]
+        g.session.get.return_value = response(short)
+        with self.assertRaisesRegex(ValueError, "Unexpected registry"):
+            await g.registry()
+
+
 class Profiles(TestCase):
     def test_contexts(self):
-        self.assertEqual(len({FIRST, SECOND, THIRD}), 3)
+        names = [n for p in PRESETS.values() for n in (p["id"], *p["aliases"])]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(PRESETS), {*prepare.QWEN, "gemma"})
         for k, p in PRESETS.items():
-            self.assertEqual(p["context"], 393216 if k == "sc117" else 131072)
+            self.assertEqual(p["context"], 393216 if k in ("sc117", "stock") else 131072)
             for ctx in sorted({131072, 262144, p["context"]}):
                 cfg = prepare.config(k, dict(p, context=ctx), "body", "assistant", Path(k))
                 self.assertTrue(cfg["switch_on_request"])
