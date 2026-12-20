@@ -28,3 +28,6 @@ __pycache__/
 
 # UI build dependencies (build output in services/portal/static is committed)
 node_modules/
+
+# ZCode workspace file-search rules (auto-synced from .gitignore; local tool config)
+.zcodeignore
