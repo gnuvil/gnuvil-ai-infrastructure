@@ -2,6 +2,7 @@
 title: Gnuvil AI Lab
 public_origin: https://ai.gnuvil.org
 allowed_hosts: [ai.gnuvil.org, 192.168.50.14, localhost, 127.0.0.1]
+embed_origins: [https://192.168.50.178]
 services:
   gpu-smoke:
     name: GPU 동작 확인
@@ -15,7 +16,8 @@ services:
     description: 노드 기반 이미지 생성 · NoobAI XL
     category: 이미지 생성
     icon: image
-    url: https://comfyui.gnuvil.org
+    # No access button: ComfyUI only takes jobs from Image AI Studio (see docs/user-activity.md)
+    url: null
     gpu_service: comfyui
   studio:
     name: Image AI Studio

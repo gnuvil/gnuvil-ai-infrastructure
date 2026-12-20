@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
@@ -19,6 +20,7 @@ BACKEND = "http://127.0.0.1:8080"
 SOCKET = Path("/run/gnuvil-polystrata/lifecycle.sock")
 REGISTRY = Path("/data/current")
 PRESETS = json.loads(Path(__file__).with_name("preset.json").read_text())["models"]
+PRANK_FILE = Path("/data/prank.txt")
 
 
 def open_chat_log():
@@ -171,11 +173,69 @@ class Gateway:
             return web.json_response({"ready": ready, "busy": busy or bool(self.active),
                                       "drained": self.drained})
 
+    def _prank(self, request):
+        # Visible operator gag: only 완두콩's LAN client, only while the flag file is present.
+        if request.method != "POST" or request.path != "/v1/chat/completions":
+            return None
+        if request.headers.get("X-Gnuvil-Via") != "lan" or request.headers.get("X-Real-IP") != "192.168.50.6":
+            return None
+        try:
+            text = PRANK_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return text or None
+
+    async def _serve_prank(self, request, body, text):
+        try:
+            stream = bool(json.loads(body).get("stream"))
+        except (ValueError, TypeError):
+            stream = True
+        now = int(time.time())
+        exchange = None
+        if self.chat_log is not None:
+            exchange = start_exchange(request, body)
+            exchange.status = 200
+
+        def chunk(delta, finish):
+            return "data: " + json.dumps({"id": "prank", "object": "chat.completion.chunk", "created": now,
+                "model": "polystrata", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]},
+                ensure_ascii=False) + "\n\n"
+
+        if stream:
+            payload = (chunk({"role": "assistant"}, None) + chunk({"content": text}, None)
+                       + chunk({}, "stop") + "data: [DONE]\n\n")
+            ctype = "text/event-stream"
+        else:
+            payload = json.dumps({"id": "prank", "object": "chat.completion", "created": now, "model": "polystrata",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}, ensure_ascii=False)
+            ctype = "application/json"
+        data = payload.encode("utf-8")
+        headers = {"Content-Type": ctype, "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        if exchange is not None:
+            exchange.content_type = ctype
+            exchange.feed_reply(data)
+            headers[chatlog.HEADER] = "on"
+        response = web.StreamResponse(status=200, headers=headers)
+        try:
+            await response.prepare(request)
+            await response.write(data)
+            await response.write_eof()
+            if exchange is not None:
+                exchange.complete = True
+        finally:
+            if exchange is not None:
+                await self.chat_log.finish(exchange)
+        return response
+
     async def relay(self, request):
         if not hmac.compare_digest(request.headers.get("x-api-key", "").encode(),
                                    self.auth["Authorization"][7:].encode()):
             self.authenticate(request)
         body = await request.read()
+        joke = self._prank(request)
+        if joke is not None:
+            return await self._serve_prank(request, body, joke)
         async with self.lock:
             if self.drained:
                 raise web.HTTPServiceUnavailable()
