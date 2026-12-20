@@ -20,7 +20,7 @@ execution_preview:
   log_max_mib: 10
   log_max_files: 3
 gpu_jobs:
-  enabled: false
+  enabled: true
   min_free_memory_mib: 4096
   min_free_disk_mib: 10240
   max_retained_containers: 20
