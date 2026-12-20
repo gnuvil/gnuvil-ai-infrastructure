@@ -88,7 +88,7 @@ async def main():
         used = int(limit.with_name("memory.current").read_text())
         available = min(available, (int(cap) - used) // 1024)
     if available < policy["min_available_gib"] * 1024**2:
-        raise SystemExit("Insufficient available memory for the 256K preset")
+        raise SystemExit("Insufficient available memory for the Strata preset")
     stopped = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
