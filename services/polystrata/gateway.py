@@ -18,6 +18,7 @@ except ImportError:
 BACKEND = "http://127.0.0.1:8080"
 SOCKET = Path("/run/gnuvil-polystrata/lifecycle.sock")
 REGISTRY = Path("/data/current")
+PRESETS = json.loads(Path(__file__).with_name("preset.json").read_text())["models"]
 
 
 def open_chat_log():
@@ -52,7 +53,7 @@ class Gateway:
         self.catalog = None
         self.drained = False
         self.lock = asyncio.Lock()
-        self.allowed = {p["id"] for p in json.loads(Path(__file__).with_name("preset.json").read_text())["models"].values()}
+        self.allowed = {p["id"] for p in PRESETS.values()}
 
     def authenticate(self, request):
         supplied = request.headers.get("Authorization", "")
@@ -68,7 +69,7 @@ class Gateway:
         # Registry paths, engine options and raw backend errors are server-only.
         rows = [{k: item[k] for k in ("id", "display_name", "backend", "context", "status", "multimodal")}
                 for item in doc["models"]]
-        if len(rows) != 3 or {m["id"] for m in rows} != self.allowed or doc["current"] not in self.allowed:
+        if len(rows) != len(self.allowed) or {m["id"] for m in rows} != self.allowed or doc["current"] not in self.allowed:
             raise ValueError("Unexpected registry")
         self.catalog = {"models": rows, "current": doc["current"]}
         return self.catalog
@@ -234,7 +235,7 @@ async def main():
     key = Path("/run/secrets/polystrata").read_text().strip()
     default = (REGISTRY / "default").read_text().strip()
     config = REGISTRY / f"strata-{default}.json"
-    if not key or default not in {"sc117", "cyber", "gemma"} or not config.is_file():
+    if not key or default not in PRESETS or not config.is_file():
         raise SystemExit("Prepare PolyStrata and provision a private API key first")
     available = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0])
     limit = Path("/sys/fs/cgroup/memory.max")
