@@ -85,7 +85,7 @@ ISTA 본체와 내장 blk.40 MTP를 사용한다. `prepare`는 GPU와 네트워�
 
 ## 실행 조건
 
-8K 텍스트 프리셋은 availability.json에 설정된 가용 메모리 기준을 만족할 때 시작한다. 컨테이너에 같은 availability.json을 읽기 전용으로 마운트한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
+384K 텍스트 프리셋은 availability.json에 설정된 가용 메모리 기준을 만족할 때 시작한다. 컨테이너에 같은 availability.json을 읽기 전용으로 마운트한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
 tmpfiles가 /run/gnuvil-strata를 만든다. 기존 GPU 사용권과 실행 중인 작업은 유지한다.
 시작할 때 cgroup 여유도 확인한다. RAM 여유가 생겨도 자동으로 기동하지 않는다.
 포털은 GPU 신청과 종료를 관리하며 API는 호스트 루프백과 LAN에 제공한다. LAN은
@@ -137,7 +137,8 @@ config -q를 실행해 설정을 검증하고, 로그인한 사용권 소유자�
 
 ## 메모리와 추후 검증
 
-- 현재 프리셋은 8192 컨텍스트, 슬롯 1개, INT8 KV와 4096개 GPU 상주 셀을 사용한다.
+- 현재 프리셋은 393216 컨텍스트, 슬롯 1개, INT8 KV와 20480개 GPU 상주 셀을 사용한다.
+  기존 384K 운영 설정과 같이 YaRN 스케일 1.5, 대화 캐시 2048 MiB를 사용한다.
   [이전 구성의 V100 384K 동시 요청 실측](../../docs/qwen4-long-context-benchmark.md)은 참고용이다.
 - --expert-cache auto는 가용 VRAM에 맞춘다. --resident-experts는 CPU 쪽 복사본과
   페이지 고정을 요청하므로 제외했다. --no-prefill-borrow는 프롬프트 버퍼가 Expert 슬롯을

@@ -4,14 +4,16 @@
   "parallel": 1,
   "spec": 3,
   "options": {
-    "--max-context": "8192",
+    "--max-context": "393216",
+    "--rope-scaling": "yarn",
+    "--rope-scale": "1.5",
     "--kv": "int8",
-    "--kv-resident": "4096",
+    "--kv-resident": "20480",
     "--expert-cache": "auto",
     "--ple-io": "ram",
     "--prefill": "2048",
     "--vram-reserve-mib": "512",
-    "--conversation-cache-mib": "128"
+    "--conversation-cache-mib": "2048"
   },
   "flags": [
     "--no-prefill-borrow",
