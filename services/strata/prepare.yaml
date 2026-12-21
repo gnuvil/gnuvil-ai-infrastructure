@@ -2,7 +2,7 @@
 name: gnuvil-strata-prepare
 services:
   prepare:
-    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lite-vision1
+    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lp2
     platform: linux/amd64
     pull_policy: never
     restart: "no"
@@ -15,36 +15,14 @@ services:
       NVIDIA_VISIBLE_DEVICES: void
       STRATA_CONTROL_INSTALL: "1"
       STRATA_INSTALL_DIR: /data
-      OPENBLAS_NUM_THREADS: "18"
-    mem_limit: 10g
-    entrypoint: [python, -u, prepare.py]
+    entrypoint: [python, prepare.py]
     volumes:
       - type: bind
-        source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
-        target: /input/qwen-vision.gguf
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: /srv/ai-data/state/strata
+        source: /srv/ai-data/state/strata-q4lp
         target: /data
         bind: {create_host_path: false}
       - type: bind
-        source: ./prepare.py
-        target: /opt/Strata/terminal/prepare.py
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ./preset.json
-        target: /opt/Strata/terminal/preset.json
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: /srv/ai-data/models/llamacpp/loras/qwen4-35b-a3b-multilingual-fix.gguf
-        target: /input/adapter.gguf
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: /srv/ai-data/models/llamacpp/private/qwen4-abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf
+        source: /srv/ai-data/models/llamacpp/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
         target: /input/body.gguf
         read_only: true
         bind: {create_host_path: false}

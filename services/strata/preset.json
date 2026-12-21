@@ -1,31 +1,20 @@
 {
   "family": "qwen4-35b-a3b",
-  "build": "GSQ-RCO-IQ3_XXS-abliterated",
+  "build": "GSQ-RCO-IQ3_XXS",
   "parallel": 1,
   "spec": 3,
   "options": {
-    "--max-context": "393216",
-    "--rope-scaling": "yarn",
-    "--rope-scale": "1.5",
+    "--max-context": "8192",
     "--kv": "int8",
-    "--kv-resident": "20480",
+    "--kv-resident": "4096",
     "--expert-cache": "auto",
     "--ple-io": "ram",
     "--prefill": "2048",
     "--vram-reserve-mib": "512",
-    "--conversation-cache-mib": "2048"
+    "--conversation-cache-mib": "128"
   },
   "flags": [
     "--no-prefill-borrow",
     "--no-kv-grow"
-  ],
-  "vision": {
-    "exe": "/opt/Strata/terminal/engine-cuda12/strata-vision",
-    "mmproj": "/input/qwen-vision.gguf",
-    "gpu": true,
-    "elastic": true,
-    "elastic_idle_s": 60,
-    "elastic_mib": 2048,
-    "max_tokens": 1024
-  }
+  ]
 }

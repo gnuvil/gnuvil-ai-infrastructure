@@ -66,9 +66,12 @@ class Gateway:
             body = await request.read()
             async with self.session.request(request.method, BACKEND + request.path,
                                             data=body, headers=headers, allow_redirects=False) as result:
-                response = web.StreamResponse(status=result.status, headers={
+                response_headers = {
                     "Content-Type": result.headers.get("Content-Type", "application/json"),
-                    "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+                    "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+                if language_policy := result.headers.get("X-Strata-Lang-Policy"):
+                    response_headers["X-Strata-Lang-Policy"] = language_policy
+                response = web.StreamResponse(status=result.status, headers=response_headers)
                 await response.prepare(request)
                 async for chunk in result.content.iter_any():
                     await response.write(chunk)
