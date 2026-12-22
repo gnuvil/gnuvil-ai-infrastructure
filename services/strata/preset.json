@@ -1,6 +1,5 @@
 {
   "family": "qwen4-35b-a3b",
-  "build": "GSQ-RCO-IQ3_XXS",
   "parallel": 1,
   "spec": 3,
   "options": {
@@ -27,5 +26,28 @@
     "elastic_idle_s": 60,
     "elastic_mib": 2048,
     "max_tokens": 1024
+  },
+  "models": {
+    "standard": {
+      "id": "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+      "build": "GSQ-RCO-IQ3_XXS",
+      "sha256": "6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033",
+      "source": "/srv/ai-data/state/strata-qwen4-originals/qwen4-standard/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+    },
+    "abliterated": {
+      "id": "qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated",
+      "build": "GSQ-RCO-IQ3_XXS-abliterated",
+      "sha256": "8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3",
+      "source": "/srv/ai-data/models/llamacpp/private/qwen4-abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf"
+    },
+    "cyber": {
+      "id": "qwen4-35b-a3b-cyber-gsq-rco-iq3_xxs",
+      "build": "GSQ-RCO-IQ3_XXS",
+      "sha256": "14b2beb9d235c645d9fdc98b791c075d1fedadd06a919f104b84dd7f1bbf111a",
+      "source": "/srv/ai-data/state/strata-qwen4-originals/qwen4-cyber/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+      "options": {
+        "--max-context": "131072"
+      }
+    }
   }
 }

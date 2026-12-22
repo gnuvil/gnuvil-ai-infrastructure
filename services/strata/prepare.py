@@ -42,15 +42,18 @@ def prepare_korean_policy(tokenizer, directory):
 def main():
     data = Path("/data")
     preset = json.loads(Path("preset.json").read_text())
-    build = preset["build"]
-    if preset["family"] != family.FAMILY or build != "GSQ-RCO-IQ3_XXS":
-        raise SystemExit("Only the audited ISTA IQ3_XXS pair is supported")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("model", nargs="?", choices=preset["models"], default="standard")
+    key = parser.parse_args().model
+    model = preset["models"][key]
+    build = model["build"]
+    if preset["family"] != family.FAMILY:
+        raise SystemExit("Unexpected model family")
     files = setup.own_file_map(argparse.Namespace(
         gguf_file=["shard1=/input/body.gguf", "shard2=/input/ple.gguf"]))
     body, ple = files["shard1"], files["shard2"]
     quant = family.GGUF_QUANTS[build]
-    # This VM has the first ISTA release. Never graft the newer MTP in place.
-    digest = quant["mtp_patch"]["old_sha256"]
+    digest = model["sha256"]
     checked(body, quant["shard1"][1], digest)
     # Standalone per_layer_token_embd GGUF from this VM, not the UD shard header.
     checked(ple, 11_520_258_240, "da740466adc6ca45106b7bb1612a6f47be3c0079364be382c299aa001287ba2b")
@@ -66,14 +69,18 @@ def main():
     runtime = setup.qwen4_gguf_file_mtp_rt(prep, build, body, own=True)
     if not runtime or not (runtime / "dense.bin").is_file():
         raise SystemExit("Missing embedded blk.40 runtime")
-    prepare_korean_policy(tokenizer, data / "q4lp")
+    prepare_korean_policy(tokenizer, data / "q4lp" / key)
     try:
         with (data / "q4lp-state").open("x", encoding="utf-8") as stream:
             stream.write("on\n")
     except FileExistsError:
         pass  # Preserve the operator's existing choice when preparing again.
     args = family.gguf_engine_args(trunk, ple, pack=pack, profile=profile, backend="cuda")
-    for flag, value in preset["options"].items():
+    options = {**preset["options"], **model.get("options", {})}
+    if int(options["--max-context"]) <= 262144:
+        options.pop("--rope-scaling", None)
+        options.pop("--rope-scale", None)
+    for flag, value in options.items():
         if flag in args:
             args[args.index(flag) + 1] = value
         else:
@@ -81,8 +88,8 @@ def main():
     args.extend(preset["flags"])
     cfg = {
         "exe": str(setup.engine_dir(12) / "strata"), "cwd": str(setup.ROOT), "cuda": 12,
-        "args": args, "tokenizer": str(tokenizer), "model_name": family.model_key(build),
-        "arch": family.ARCH, "log": str(data / "engine.log"), "port": 8080,
+        "args": args, "tokenizer": str(tokenizer), "model_name": model["id"],
+        "arch": family.ARCH, "log": str(data / f"{key}.log"), "port": 8080,
         "lib_dirs": ["/usr/local/cuda/lib64"], "drafting": "off",
         "vision": {**preset["vision"], "model": str(trunk)}, "vram_elastic": True,
         "parallel": preset["parallel"], "env": family.gguf_run_env(build),
@@ -90,7 +97,9 @@ def main():
         family.MTP_SPEC_CONFIG_KEY: preset["spec"], "open_browser": False,
         **family.effort_keys("high"),
     }
-    setup.write_setup_config(data / "strata-qwen4.json", cfg)
+    cfg_path = data / "model-configs" / f"{key}.json"
+    cfg_path.parent.mkdir(exist_ok=True)
+    setup.write_setup_config(cfg_path, cfg)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 ARG STRATA_POLICY_BASE=compiled
 ARG STRATA_VISION_BASE=vision-compiled
+ARG STRATA_GATEWAY_BASE=runtime
 FROM ghcr.io/astral-sh/uv:0.10.9@sha256:10902f58a1606787602f303954cea099626a4adb02acbac4c69920fe9d278f82 AS uv
 FROM nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:e542739fcaa4f45da5add8c4cf5769783a61628b2518304a5bbe4ace468b8c8f AS compiled
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -66,5 +67,7 @@ COPY --from=vision-source /opt/Strata/terminal/engine-cuda12/strata-vision /opt/
 COPY --from=vision-source /opt/vision-sm70.txt /opt/vision-sm70.txt
 COPY configure-q4lp-default.py /tmp/configure-q4lp-default.py
 RUN python /tmp/configure-q4lp-default.py /opt/q4lp/qwen4_lang_policy/serving.py
-COPY prepare.py gateway.py preset.json availability.json ./
 USER 65534:65534
+
+FROM ${STRATA_GATEWAY_BASE} AS model-router
+COPY prepare.py gateway.py preset.json availability.json ./

@@ -2,13 +2,15 @@
 name: gnuvil-strata-prepare
 services:
   prepare:
-    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lp3
+    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lp4
     platform: linux/amd64
     pull_policy: never
     restart: "no"
     network_mode: none
     user: "65534:65534"
     cap_drop: [ALL]
+    cpus: 4
+    mem_limit: 10g
     security_opt: ["no-new-privileges:true"]
     environment:
       HOME: /data
@@ -22,12 +24,22 @@ services:
         target: /data
         bind: {create_host_path: false}
       - type: bind
-        source: /srv/ai-data/models/llamacpp/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+        source: ${STRATA_MODEL_FILE:-/srv/ai-data/state/strata-qwen4-originals/qwen4-standard/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf}
         target: /input/body.gguf
         read_only: true
         bind: {create_host_path: false}
       - type: bind
         source: /srv/ai-data/models/llamacpp/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
         target: /input/ple.gguf
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./prepare.py
+        target: /opt/Strata/terminal/prepare.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./preset.json
+        target: /opt/Strata/terminal/preset.json
         read_only: true
         bind: {create_host_path: false}
