@@ -57,13 +57,10 @@ class GpuQueue:
                     'can_manage': can_manage, 'own': own, 'has_workload': bool(row['has_workload']),
                     'work_status': row['work_status'], 'work_checked_at': row['checked_at'], 'builtin': bool(row['builtin']),
                     'builtin_key': row['builtin_key'], 'holder_name': row['holder_name']}
-            shareable = (row["builtin_key"] in {"comfyui", "llamacpp", "bitda"}
-                         or row["service_id"] in self.web_services)
-            if shareable:
-                item["visibility"] = row["visibility"]
-                item["can_access"] = can_access(row, principal, self.store.policy)
-                if own:
-                    item["shared_accounts"] = ", ".join(json.loads(row["shared_uids"]))
+            item["visibility"] = row["visibility"]
+            item["can_access"] = can_access(row, principal, self.store.policy)
+            if own:
+                item["shared_accounts"] = ", ".join(json.loads(row["shared_uids"]))
             if can_manage: item['reason'] = row['reason']
             if can_manage: item['exit_code'] = row['exit_code']
             if actor == "admin":
@@ -183,19 +180,12 @@ class GpuQueue:
         return {"slots": options, "reasons": sorted(reasons)}
 
     def request(self, principal, service_id, minutes, *, name=None, scheduled_at=None,
-                duration_mode="fixed", minimum_minutes=None, visibility="members", accounts=""):
+                duration_mode="fixed", minimum_minutes=None, visibility="private", accounts=""):
         visibility, shared_uids = sharing_values(visibility, accounts)
-        if visibility != "members" and not self.shareable(service_id):
-            raise ValueError("웹 서비스에서만 공개 범위를 설정할 수 있습니다.")
         lease_id = self._enqueue(principal, service_id, minutes, scheduled_at, duration_mode, minimum_minutes,
                                  visibility, shared_uids)
         self.store.record_lease_owner_name(principal, lease_id, name)
         return lease_id
-
-    def shareable(self, service_id):
-        return (isinstance(service_id, str)
-                and (service_id in ("builtin:comfyui", "builtin:llamacpp", "builtin:bitda")
-                     or service_id in self.web_services))
 
     def update_sharing(self, principal, lease_id, visibility, accounts):
         role(principal, self.store.policy)
@@ -207,8 +197,8 @@ class GpuQueue:
                 AND status IN ('ready','recovery_required') AND expires_at>?
                 AND NOT EXISTS (SELECT 1 FROM gpu_lease_events WHERE lease_id=leases.id AND event='release_requested')""",
                 (lease_id, principal.uid, timestamp(utcnow()))).fetchone()
-            if not row or not self.shareable(row["service_id"]):
-                raise PermissionError("사용 중인 웹 서비스의 소유자만 공개 범위를 변경할 수 있습니다.")
+            if not row:
+                raise PermissionError("사용 중인 사용권의 소유자만 공개 범위를 변경할 수 있습니다.")
             db.execute("UPDATE leases SET visibility=?, shared_uids=? WHERE id=?", (visibility, shared_uids, lease_id))
 
     def _enqueue(self, principal, service_id, minutes, scheduled_at, duration_mode, minimum_minutes,

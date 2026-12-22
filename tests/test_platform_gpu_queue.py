@@ -48,6 +48,18 @@ class GpuQueueTests(unittest.TestCase):
         self.assertTrue(handle(self.store, req('platform-gpu-cancel', {'lease_id': lease}, uid=MEMBER.uid), SECRET)['ok'])
         self.assertEqual(handle(self.store, req('platform-gpu-queue', {}, uid=MEMBER.uid), SECRET)['waiting'], [])
 
+    def test_scope_defaults_to_private_and_any_service_can_change_it(self):
+        lease = handle(self.store, self.request, SECRET, gpu_enabled=True)['lease_id']
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT visibility FROM leases WHERE id=?', (lease,)).fetchone()[0], 'private')
+        with self.store.transaction() as db:
+            db.execute("UPDATE leases SET status='ready', expires_at=? WHERE id=?",
+                       (timestamp(utcnow() + timedelta(minutes=60)), lease))
+        sharing = req('platform-gpu-sharing', {'lease_id': lease, 'visibility': 'members', 'accounts': ''}, uid=MEMBER.uid)
+        self.assertTrue(handle(self.store, sharing, SECRET, gpu_enabled=True)['ok'])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute('SELECT visibility FROM leases WHERE id=?', (lease,)).fetchone()[0], 'members')
+
     def test_active_actions_require_owner_and_running_scheduler(self):
         lease = handle(self.store, self.request, SECRET, gpu_enabled=True)['lease_id']
         with self.store.transaction() as db:

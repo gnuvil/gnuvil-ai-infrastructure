@@ -880,12 +880,12 @@ class WebTests(unittest.TestCase):
         import strata_ui
         headers = self.model_headers(csrf=True)
         self.request.side_effect = None
-        lease = {"builtin_key": "polystrata", "status": "ready", "own": False}
+        lease = {"builtin_key": "polystrata", "status": "starting"}
         self.request.return_value = {"ok": True, "active": lease}
         url = "/polystrata/api/models/load"
         self.assertEqual(self.client.get("/polystrata/api/models", headers=headers).status_code, 403)
         self.assertEqual(self.client.post(url, headers=headers, json={}).status_code, 403)
-        lease["own"] = True
+        lease["status"] = "ready"
         self.assertEqual(self.client.post(url, headers=self.headers, json={}).status_code, 403)
         self.assertEqual(self.client.post("/polystrata/api/models/unload", headers=headers, json={}).status_code, 404)
         self.assertEqual(self.client.post(url, headers=headers, json={"model": "a"*1025}).status_code, 413)
@@ -913,10 +913,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.client.post("/strata/v1/chat/completions", headers=headers, json={}).status_code, 403)
         self.assertEqual(self.request.call_args.args[0]["data"], {"id": "strata"})
         self.assertEqual(self.request.call_args.args[0]["action"], "platform-builtin-gpu-access")
-        self.request.return_value = {"ok": True}
-        self.request.return_value = {"ok": True, "active": {"builtin_key": "strata", "status": "ready", "own": False}}
+        self.request.return_value = {"ok": True, "active": {"builtin_key": "strata", "status": "starting"}}
         self.assertEqual(self.client.get("/strata/", headers=headers).status_code, 403)
-        self.request.return_value["active"]["own"] = True
+        self.request.return_value["active"]["status"] = "ready"
         for path in ("unload", "config", "settings", "resume", "drain"):
             self.assertEqual(self.client.post("/strata/" + path, headers=headers, json={}).status_code, 404)
         self.assertEqual(self.client.get("/strata/web/index.html", headers=headers).status_code, 404)

@@ -160,8 +160,8 @@
       <label class="field"><span class="label">서비스</span>
         <select class="select" name="id" required>
           <option value="">서비스 선택</option>
-          {% for key, name in builtins.items() %}<option value="builtin:{{ key }}"{% if key in ["comfyui", "llamacpp", "bitda"] %} data-shareable{% endif %}{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
-          {% for service in member_gpu_services %}<option value="{{ service.id }}"{% if service.id in gpu_queue.web_services %} data-shareable{% endif %}{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
+          {% for key, name in builtins.items() %}<option value="builtin:{{ key }}" data-shareable{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
+          {% for service in member_gpu_services %}<option value="{{ service.id }}" data-shareable{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
         </select>
       </label>
       <label class="field"><span class="label" data-duration-label>사용 시간</span>

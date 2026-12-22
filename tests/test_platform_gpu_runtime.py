@@ -143,7 +143,7 @@ class GpuRuntimeTests(unittest.TestCase):
         self.runtime.web_services = {service_id}
         self.runtime.inspector = lambda _: metadata(spec)
         queue = GpuQueue(self.store, available=True, web_services=self.runtime.web_services)
-        self.lease = queue.request(MEMBER, service_id, 60)
+        self.lease = queue.request(MEMBER, service_id, 60, visibility="members")
         project = f"gnuvil-gpu-lease-{self.lease}"
         network = project + "_isolated"
         self.command.obj['Config']['Labels'] = {GPU_LABEL: str(self.lease), 'com.docker.compose.project': project}

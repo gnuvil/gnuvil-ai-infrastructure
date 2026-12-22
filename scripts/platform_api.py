@@ -157,7 +157,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         with updater.reservation_admission() if updater and "scheduled_at" in data else nullcontext():
             return {"ok": True, "lease_id": queue.request(
                 principal, data["id"], data["minutes"], name=data.get("name"),
-                visibility=data.get("visibility", "members"), accounts=data.get("accounts", ""), **options)}
+                visibility=data.get("visibility", "private"), accounts=data.get("accounts", ""), **options)}
     if action == "platform-gpu-sharing" and set(data) == {"lease_id", "visibility", "accounts"}:
         queue = GpuQueue(store, available=gpu_enabled, web_services=getattr(gpu_runtime, "web_services", ()))
         queue.update_sharing(principal, data["lease_id"], data["visibility"], data["accounts"])
