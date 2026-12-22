@@ -57,7 +57,7 @@ sudo python3 -B scripts/polystrata.py
 
 ## 접근 제어와 전환
 
-검증용 포털에서 기존 portal.env 값을 유지하고 POLYSTRATA_PORTAL_KEY=/etc/gnuvil-ai/polystrata/api-key를 설정한다. 키 본문은 전달하지 않는다. portal, portal-proxy 및 controller는 같은 리비전으로 맞춘다. 외부 HTTPS 프록시에서는 /polystrata/v1/chat/completions의 4 MiB 본문과 SSE를 허용한다. 포털 /polystrata/는 ready 상태 소유자만 접근한다. api/models 조회와 api/models/load 전환만 추가하며 변경 요청에는 CSRF와 동일 출처가 필요하다. 제어 소켓, 파일 경로, 설정 수정 API는 공개하지 않는다.
+검증용 포털에서 기존 portal.env 값을 유지하고 POLYSTRATA_PORTAL_KEY=/etc/gnuvil-ai/polystrata/api-key를 설정한다. 키 본문은 전달하지 않는다. portal, portal-proxy 및 controller는 같은 리비전으로 맞춘다. 외부 HTTPS 프록시에서는 /polystrata/v1/chat/completions의 4 MiB 본문과 SSE를 허용한다. 포털 /polystrata/는 ready 상태 사용권의 공개 범위에 따라 접근한다. api/models 조회와 api/models/load 전환만 추가하며 변경 요청에는 CSRF와 동일 출처가 필요하다. 제어 소켓, 파일 경로, 설정 수정 API는 공개하지 않는다.
 
 호스트 127.0.0.1:8093의 별도 키로 /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens를 사용한다. 기존 8092 클라이언트는 주소와 키를 변경해야 한다. qwen4-35b-a3b(무검열판), qwen4-standard, qwen4-cyber, gemma4-26b-a4b 별칭을 지원한다. API는 switch_on_request로 지정한 모델을 선택한다. 공식 gate가 작업 종료를 기다린다. 웹에서 명시적 전환은 스트림이나 대기 요청, 다른 전환이 있으면 409, drain 중에는 503이다. 202 뒤에는 상태를 폴링한다. 브라우저가 끊겨도 로드를 계속하고 실패 시 upstream이 이전 엔진을 다시 시작한다. 이전 ID와 loaded가 확인되어야 restored로 표시한다. unverified인 경우 운영 전환을 중단하고 로그와 사용권을 확인한다.
 

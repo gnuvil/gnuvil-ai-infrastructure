@@ -194,8 +194,9 @@ class PlatformWebTests(unittest.TestCase):
         self.dispatcher.gpu_runtime, self.dispatcher.gpu_enabled = runtime, True
         request_form = {"id": "builtin:llamacpp", "minutes": "60", "visibility": "accounts", "accounts": "friend"}
         page = self.client.get("/platform/queue", headers=self.headers)
-        self.assertIn('<option value="members" selected>동아리원 공개</option>', page.text)
+        self.assertIn('<option value="private" selected>비공개</option>', page.text)
         self.assertNotIn('<option value="public"', page.text)
+        self.assertIn('<option value="builtin:llamacpp" data-shareable', page.text)
         headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
         self.assertEqual(self.client.post("/platform/gpu-request", headers=headers,
                                           data={**request_form, "visibility": "public"}).status_code, 400)
@@ -527,7 +528,7 @@ class PlatformWebTests(unittest.TestCase):
         detail = self.client.get('/services/member/member-gpu', headers=self.headers)
         self.assertIn('/platform/queue?service=member-gpu#gpu-request', detail.text)
         selected = self.client.get('/platform/queue?service=member-gpu', headers=self.headers)
-        self.assertIn('<option value="member-gpu" selected>', selected.text)
+        self.assertIn('<option value="member-gpu" data-shareable selected>', selected.text)
         self.assertIn('대기 중인 요청이 없습니다', selected.text)
         unknown = self.client.get('/platform/queue?service=missing', headers=self.headers)
         self.assertIn('지정한 서비스에 현재 사용권을 요청할 수 없습니다', unknown.text)

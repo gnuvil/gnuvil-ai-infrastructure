@@ -27,11 +27,12 @@ def configure_strata(app, call, cookie, *, service="strata", family="qwen4", max
         try:
             result = await call(request, "platform-builtin-gpu-access", {"id": service}, gateway=True)
             if result.get("ok") is True:
-                # The shared gateway also accepts member-visible leases. Strata has no sharing UI.
+                # The access check above enforces the lease's visibility scope, so a shared
+                # lease is reachable here just like the other GPU web services.
                 queue = await call(request, "platform-gpu-queue", {})
                 lease = queue.get("active") or {}
                 if (queue.get("ok") is True and lease.get("builtin_key") == service
-                        and lease.get("own") is True and lease.get("status") == "ready"):
+                        and lease.get("status") == "ready"):
                     return
         except (PermissionError, OSError, TimeoutError, ValueError):
             pass

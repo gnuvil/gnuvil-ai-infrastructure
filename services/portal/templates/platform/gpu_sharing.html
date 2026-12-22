@@ -4,7 +4,7 @@
     <label class="field"><span class="label">접속할 수 있는 사람</span>
       <select class="select" name="visibility">
         {% for value, label in [('private', '비공개'), ('members', '동아리원 공개'), ('accounts', '특정 계정에 공개')] %}
-          <option value="{{ value }}"{% if (visibility|default('members')) == value %} selected{% endif %}>{{ label }}</option>
+          <option value="{{ value }}"{% if (visibility|default('private')) == value %} selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
     </label>
