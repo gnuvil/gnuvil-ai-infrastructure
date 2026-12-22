@@ -84,6 +84,7 @@ def main():
         "args": args, "tokenizer": str(tokenizer), "model_name": family.model_key(build),
         "arch": family.ARCH, "log": str(data / "engine.log"), "port": 8080,
         "lib_dirs": ["/usr/local/cuda/lib64"], "drafting": "off",
+        "vision": {**preset["vision"], "model": str(trunk)}, "vram_elastic": True,
         "parallel": preset["parallel"], "env": family.gguf_run_env(build),
         family.MTP_CONFIG_KEY: str(runtime), family.MTP_MODE_KEY: "on",
         family.MTP_SPEC_CONFIG_KEY: preset["spec"], "open_browser": False,

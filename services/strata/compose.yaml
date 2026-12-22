@@ -1,7 +1,7 @@
 ---
 services:
   strata:
-    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lp2
+    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lp3
     platform: linux/amd64
     build:
       context: .
@@ -27,6 +27,11 @@ services:
       # 8092는 호스트에서 멤버 게이트웨이가 사용하므로 Strata LAN은 별도 포트를 쓴다.
       - "${STRATA_LAN_BIND:-192.168.50.14}:8094:8092"
     volumes:
+      - type: bind
+        source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
+        target: /input/qwen-vision.gguf
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: ./availability.json
         target: /opt/Strata/terminal/availability.json

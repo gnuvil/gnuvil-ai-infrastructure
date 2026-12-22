@@ -1,4 +1,5 @@
 ARG STRATA_POLICY_BASE=compiled
+ARG STRATA_VISION_BASE=vision-compiled
 FROM ghcr.io/astral-sh/uv:0.10.9@sha256:10902f58a1606787602f303954cea099626a4adb02acbac4c69920fe9d278f82 AS uv
 FROM nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:e542739fcaa4f45da5add8c4cf5769783a61628b2518304a5bbe4ace468b8c8f AS compiled
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -44,9 +45,25 @@ COPY prepare.py gateway.py preset.json availability.json ./
 USER 65534:65534
 ENTRYPOINT ["python", "-u", "gateway.py"]
 
+FROM compiled AS vision-compiled
+USER root
+WORKDIR /opt/Strata
+RUN --mount=type=cache,id=strata-0232-vision-sm70-avx,target=/vision,sharing=locked \
+    cmake -G Ninja -S terminal/tools/vision -B /vision -DCMAKE_BUILD_TYPE=Release \
+      -DSTRATA_VISION_CUDA=ON -DSTRATA_PORTABLE=OFF -DSTRATA_ISA_FLOOR="$STRATA_ISA_FLOOR" \
+      -DCMAKE_CUDA_ARCHITECTURES=70 -DCMAKE_CUDA_COMPILER="$STRATA_NVCC" \
+    && cmake --build /vision --target strata-vision -j "$STRATA_JOBS" \
+    && cp /vision/bin/strata-vision terminal/engine-cuda12/ \
+    && cuobjdump --list-elf terminal/engine-cuda12/strata-vision | grep 'sm_70' > /opt/vision-sm70.txt \
+    && readelf -d terminal/engine-cuda12/strata-vision | grep -E 'libcublas.*so\.12'
+
+FROM ${STRATA_VISION_BASE} AS vision-source
+
 # Apply the request default independently of the CUDA compilation.
 FROM ${STRATA_POLICY_BASE} AS runtime
 USER root
+COPY --from=vision-source /opt/Strata/terminal/engine-cuda12/strata-vision /opt/Strata/terminal/engine-cuda12/strata-vision
+COPY --from=vision-source /opt/vision-sm70.txt /opt/vision-sm70.txt
 COPY configure-q4lp-default.py /tmp/configure-q4lp-default.py
 RUN python /tmp/configure-q4lp-default.py /opt/q4lp/qwen4_lang_policy/serving.py
 COPY prepare.py gateway.py preset.json availability.json ./

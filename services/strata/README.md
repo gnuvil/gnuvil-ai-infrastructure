@@ -85,7 +85,7 @@ ISTA 본체와 내장 blk.40 MTP를 사용한다. `prepare`는 GPU와 네트워�
 
 ## 실행 조건
 
-384K 텍스트 프리셋은 availability.json에 설정된 가용 메모리 기준을 만족할 때 시작한다. 컨테이너에 같은 availability.json을 읽기 전용으로 마운트한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
+384K 프리셋은 availability.json에 설정된 가용 메모리 기준을 만족할 때 시작한다. 컨테이너에 같은 availability.json을 읽기 전용으로 마운트한다. 메모리가 부족해도 신청과 예약은 가능하다. VM 할당량을 늘린 뒤 재부팅하면
 tmpfiles가 /run/gnuvil-strata를 만든다. 기존 GPU 사용권과 실행 중인 작업은 유지한다.
 시작할 때 cgroup 여유도 확인한다. RAM 여유가 생겨도 자동으로 기동하지 않는다.
 포털은 GPU 신청과 종료를 관리하며 API는 호스트 루프백과 LAN에 제공한다. LAN은
@@ -176,4 +176,7 @@ NUMA·affinity, 체크포인트와 PCIe 옵션은 한 번에 하나만 바꾼다
 
 ## 이미지 입력
 
-현재 Q4LP 배포 프리셋은 텍스트 요청용이다.
+`q4lp3`는 기존 CUDA 12.9 SM70·AVX 비전 인코더와 Qwen4 BF16 프로젝터를 사용한다.
+프로젝터는 `/input/qwen-vision.gguf`에 읽기 전용으로 연결한다. 비전 설정의 모델 참조는
+Q4LP로 운영하는 원본 ISTA trunk를 가리킨다. API는 base64 data URL로 이미지 입력을 받으며,
+비전 인코더의 GPU 메모리 반환 설정은 기존 운영값을 사용한다.
