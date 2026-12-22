@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import socket
+import sqlite3
 import threading
 from types import SimpleNamespace
 import tempfile
@@ -118,6 +119,65 @@ class PlatformApiTests(unittest.TestCase):
                 dispatcher._gpu_stop.set()
                 dispatcher._gpu_thread.join(timeout=2)
             self.assertFalse(dispatcher.gpu_enabled)
+
+    def test_gpu_worker_retries_sqlite_busy_during_recovery_and_tick(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        policy = deepcopy(POLICY)
+        policy['gpu_jobs']['enabled'] = True
+        policy['gpu_jobs']['poll_seconds'] = 2
+        dispatcher = Dispatcher(Path(self.temp.name) / 'gpu-sqlite.db', policy, SECRET)
+        recovered, retried = threading.Event(), threading.Event()
+        class Scheduler:
+            def __init__(self, *args):
+                self.recoveries, self.calls = 0, 0
+            def recover_after_restart(self):
+                self.recoveries += 1
+                if self.recoveries == 1:
+                    raise sqlite3.OperationalError('database is locked')
+                recovered.set()
+            def tick(self):
+                self.calls += 1
+                if self.calls == 1:
+                    raise sqlite3.OperationalError('database is locked')
+                retried.set()
+        with patch('platform_identity_lookup.read_api_token', return_value='x' * 48), \
+             patch('platform_identity_lookup.AuthentikMembership'), \
+             patch('platform_gpu_runtime.GpuDockerRuntime'), \
+             patch('platform_scheduler.Scheduler', Scheduler):
+            self.assertTrue(dispatcher.start_gpu_worker(None, {}))
+            try:
+                self.assertTrue(recovered.wait(3))
+                self.assertTrue(retried.wait(6))
+                self.assertTrue(dispatcher.gpu_enabled)
+                self.assertIsNone(dispatcher.gpu_worker_failure)
+                self.assertTrue(dispatcher._gpu_thread.is_alive())
+            finally:
+                dispatcher._gpu_stop.set()
+                dispatcher._gpu_thread.join(timeout=2)
+            self.assertFalse(dispatcher.gpu_enabled)
+
+    def test_gpu_worker_reports_unexpected_failure(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        policy = deepcopy(POLICY)
+        policy['gpu_jobs']['enabled'] = True
+        dispatcher = Dispatcher(Path(self.temp.name) / 'gpu-failure.db', policy, SECRET)
+        class Scheduler:
+            def __init__(self, *args): pass
+            def recover_after_restart(self): pass
+            def tick(self): raise RuntimeError('boom')
+        with patch('platform_identity_lookup.read_api_token', return_value='x' * 48), \
+             patch('platform_identity_lookup.AuthentikMembership'), \
+             patch('platform_gpu_runtime.GpuDockerRuntime'), \
+             patch('platform_scheduler.Scheduler', Scheduler):
+            self.assertTrue(dispatcher.start_gpu_worker(None, {}))
+            dispatcher._gpu_thread.join(timeout=2)
+        self.assertFalse(dispatcher._gpu_thread.is_alive())
+        self.assertFalse(dispatcher.gpu_enabled)
+        self.assertEqual(dispatcher.gpu_worker_failure, 'RuntimeError')
+        with self.assertRaises(SystemExit):
+            controller_module.Server.service_actions(SimpleNamespace(controller=SimpleNamespace(platform=dispatcher)))
 
     def test_real_unix_socket_rechecks_identity(self):
         path = str(Path(self.temp.name) / "controller.sock")

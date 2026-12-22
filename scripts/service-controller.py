@@ -436,6 +436,12 @@ class Server(socketserver.ThreadingUnixStreamServer):
         finally:
             self.clients.release()
 
+    def service_actions(self):
+        failure = getattr(self.controller.platform, "gpu_worker_failure", None)
+        if failure:
+            LOG.critical("GPU worker failed (%s); exiting for service restart", failure)
+            raise SystemExit(1)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

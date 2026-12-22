@@ -375,6 +375,7 @@ class Dispatcher:
         self.discord_oauth = discord_oauth
         self.gpu_enabled = gpu_enabled
         self.gpu_runtime = None
+        self.gpu_worker_failure = None
         self._store = None
         self._lock = threading.Lock()
         self.legacy_stopped = legacy_stopped
@@ -453,6 +454,8 @@ class Dispatcher:
             logging.getLogger("gnuvil.controller").error("GPU worker unavailable: %s", type(error).__name__)
             return False
         self.gpu_runtime, self.gpu_enabled = runtime, False
+        self.gpu_worker_failure = None
+        log = logging.getLogger("gnuvil.controller")
         def loop():
             try:
                 while not self._gpu_stop.is_set():
@@ -460,6 +463,9 @@ class Dispatcher:
                         scheduler.recover_after_restart()
                         break
                     except (BlockingIOError, ControlRefused):
+                        self._gpu_stop.wait(self.policy["gpu_jobs"]["poll_seconds"])
+                    except sqlite3.OperationalError as error:
+                        log.warning("GPU worker database unavailable during recovery; retrying: %s", error)
                         self._gpu_stop.wait(self.policy["gpu_jobs"]["poll_seconds"])
                 if self._gpu_stop.is_set():
                     return
@@ -470,9 +476,14 @@ class Dispatcher:
                     except (BlockingIOError, ControlRefused):
                         # An administrator may be using the same GPU lock.
                         pass
+                    except sqlite3.OperationalError as error:
+                        # Slow disk commits can exceed SQLite's busy timeout. Keep
+                        # the scheduler alive so it resumes when the database does.
+                        log.warning("GPU worker database unavailable; retrying: %s", error)
                     self._gpu_stop.wait(self.policy["gpu_jobs"]["poll_seconds"])
             except Exception as error:
-                logging.getLogger("gnuvil.controller").error("GPU worker stopped: %s", type(error).__name__)
+                log.exception("GPU worker stopped unexpectedly: %s", type(error).__name__)
+                self.gpu_worker_failure = type(error).__name__
             finally:
                 self.gpu_enabled = False
         self._gpu_thread = threading.Thread(target=loop, name="gpu-job-worker", daemon=True)
