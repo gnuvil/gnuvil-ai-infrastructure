@@ -52,6 +52,14 @@ def main():
             if gpu.active_containers(project, spec["targets"]):
                 raise SystemExit("Stop Strata before preparing its files")
             provision()
+            models_ssd = Path("/srv/ai-data/models")
+            if not models_ssd.is_mount():
+                raise SystemExit("Mount the model SSD before preparing Strata")
+            for model in preset["models"].values():
+                if model.get("prepared_on_ssd"):
+                    path = models_ssd / "strata-q4lp" / "prepared" / model["sha256"]
+                    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    os.chown(path, 65534, 65534)
             source = preset["models"][args.model]["source"]
             subprocess.run([*gpu.DOCKER, "compose", "-f", str(gpu.ROOT / "services/strata/prepare.yaml"),
                             "run", "--rm", "--no-deps", "-T", "prepare", args.model],

@@ -24,6 +24,14 @@ services:
         target: /data
         bind: {create_host_path: false}
       - type: bind
+        source: /srv/ai-data/models/strata-q4lp/prepared/6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033
+        target: /data/prepared/6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/strata-q4lp/prepared/8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3
+        target: /data/prepared/8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3
+        bind: {create_host_path: false}
+      - type: bind
         source: ${STRATA_MODEL_FILE:-/srv/ai-data/state/strata-qwen4-originals/qwen4-standard/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf}
         target: /input/body.gguf
         read_only: true

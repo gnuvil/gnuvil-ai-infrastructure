@@ -77,6 +77,9 @@ sudo git checkout --detach "$REV"
 `/srv/ai-data/state/strata-q4lp/model-configs/<모델>.json`을 생성한다.
 이용권이 없는 Ubuntu VM의 현재 릴리스 루트에서 운영자는 `sudo python3 -B scripts/strata.py prepare --model standard`
 또는 `--model cyber`, `--model abliterated`로 원본에서 준비한다. 이미 준비된 SC117 팩은 로컬 원본을 다시 받지 않고 재사용했다.
+Standard와 abliterated의 준비 팩은 SSD의 `/srv/ai-data/models/strata-q4lp/prepared`에 둔다.
+Cyber는 SSD 용량이 확보될 때까지 상태 볼륨의 준비 팩을 사용한다. 모델별 설정과 Q4LP 테이블은
+상태 볼륨에 두고, 컨테이너의 팩 경로는 세 모델 모두 `/data/prepared/<SHA-256>`를 사용한다.
 
 ## 한국어 정책
 
