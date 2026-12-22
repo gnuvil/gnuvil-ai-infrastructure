@@ -273,6 +273,7 @@ class GpuQueue:
         query = """SELECT l.id, l.owner_uid, l.service_id, l.status, l.created_at, l.started_at,
                           l.ended_at, l.reason, l.scheduled_at, l.allocated_minutes, CASE WHEN r.lease_id IS NULL THEN coalesce(b.exit_code,w.exit_code) END AS exit_code,
                           coalesce(b.name,json_extract(s.spec,'$.name'),l.service_id) AS service_name,
+                          n.name AS owner_name,
                           CASE WHEN r.lease_id IS NULL THEN coalesce(b.work_status,w.work_status) END AS work_status,
                           ((w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AND c.lease_id IS NULL AND r.lease_id IS NULL) AS has_workload,
                           (w.lease_id IS NOT NULL AND l.status IN ('completed','failed') AND l.ended_at IS NOT NULL
@@ -282,7 +283,8 @@ class GpuQueue:
                    LEFT JOIN services s ON s.id=l.service_id
                    LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
                    LEFT JOIN gpu_lease_cleanup c ON c.lease_id=l.id
-                   LEFT JOIN gpu_idle_recovery_events r ON r.lease_id=l.id"""
+                   LEFT JOIN gpu_idle_recovery_events r ON r.lease_id=l.id
+                   LEFT JOIN lease_owner_names n ON n.lease_id=l.id"""
         clauses, params = [], []
         if actor != "admin":
             clauses.append("l.owner_uid=?")
