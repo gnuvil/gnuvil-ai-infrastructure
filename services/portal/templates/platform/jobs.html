@@ -27,7 +27,7 @@
     <tbody>
     {% for run in gpu_history['items'] %}
       <tr class="job-entry" data-job-created="{{ run.created_at }}" data-job-started="{{ run.started_at or '' }}" data-job-ended="{{ run.ended_at or '' }}">
-        <td data-label="작업"><strong>{{ run.service_name }}</strong> <span class="muted small">#{{ run.id }}</span>{% if role == 'admin' %}<div class="muted small break">{{ run.owner_uid }}</div>{% endif %}</td>
+        <td data-label="작업"><strong>{{ run.service_name }}</strong> <span class="muted small">#{{ run.id }}</span>{% if role == 'admin' %}<div class="muted small break" title="{{ run.owner_uid }}">{{ run.owner_name or run.owner_uid }}</div>{% endif %}</td>
         <td data-label="상태">{{ badge(lease_status(run.status), lease_tone(run.status)) }}
           {% if run.work_status and run.status != 'recovery_required' %}<div class="small muted">실제 작업 · {{ work_status(run.work_status) }}{% if run.exit_code is not none %} · 종료 코드 {{ run.exit_code }}{% endif %}</div>{% elif run.exit_code is not none %}<div class="small muted">종료 코드 {{ run.exit_code }}</div>{% endif %}
           {% if run.reason %}<div class="small muted">{{ reason_text(run.reason) }}</div>{% endif %}</td>

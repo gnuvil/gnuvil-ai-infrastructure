@@ -119,6 +119,18 @@ class GpuQueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             handle(self.store, req("platform-gpu-history", {**filters, "from": "2026-01-02"}, uid=MEMBER.uid), SECRET)
 
+    def test_history_shows_owner_names_with_uid_fallback(self):
+        handle(self.store, req('platform-gpu-request', {'id': SPEC['id'], 'minutes': 60, 'name': '홍길동'}, uid=MEMBER.uid),
+               SECRET, gpu_enabled=True)
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status, created_at)
+                          VALUES (?, ?, ?, 60, '', 'completed', ?)""", (OTHER.uid, SPEC['id'], SPEC['id'], timestamp(utcnow())))
+        admin = handle(self.store, req('platform-gpu-history', {'page': 1}, uid=ADMIN.uid, groups='gnuvil-admins'), SECRET)
+        self.assertEqual({item['owner_uid']: item['owner_name'] for item in admin['items']},
+                         {MEMBER.uid: '홍길동', OTHER.uid: None})
+        member = handle(self.store, req('platform-gpu-history', {'page': 1}, uid=MEMBER.uid), SECRET)
+        self.assertNotIn('owner_uid', member['items'][0])
+
     def test_idle_shutdown_is_fenced_from_active_lease(self):
         dispatcher = Dispatcher(self.store.path, POLICY, SECRET)
         dispatcher.guard_idle_stop()
