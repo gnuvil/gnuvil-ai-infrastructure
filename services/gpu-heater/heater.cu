@@ -6,6 +6,8 @@
 #include <string>
 #include <thread>
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
+#include <cublas_v2.h>
 #include <nvml.h>
 #include "thermal.h"
 
@@ -14,17 +16,19 @@ using namespace std::chrono_literals;
 static volatile std::sig_atomic_t stopping = 0;
 static void stop(int) { stopping = 1; }
 
-// Keep each launch short so the host can check the permit and temperature.
-__global__ void heat(float *output) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    float x = float(i), y = x + 1, z = x + 2, w = x + 3;
-    for (int n = 0; n < 4096; ++n) {
-        x = fmaf(x, 0.9999f, 0.01f);
-        y = fmaf(y, 0.9998f, 0.02f);
-        z = fmaf(z, 0.9997f, 0.03f);
-        w = fmaf(w, 0.9996f, 0.04f);
-    }
-    output[i] = (x + y) + (z + w);
+// Multiples of 16 with aligned FP16 inputs enable Volta Tensor Core GEMM.
+// One multiply is the largest unit queued between permit checks.
+constexpr int N = 4096;
+constexpr int elements = N * N;
+
+__global__ void initialize(__half *input) {
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= 2 * elements) return;
+    // Deterministic, non-uniform values in [-1, 1) for both input matrices.
+    unsigned value = i * 2654435761u;
+    value ^= value >> 16;
+    value *= 2246822519u;
+    input[i] = __float2half(float(value >> 8) * 0x1p-23f - 1.0f);
 }
 
 int main() {
@@ -42,9 +46,17 @@ int main() {
         std::fprintf(stderr, "Expected one sm_70 device with NVML telemetry\n");
         return 1;
     }
-    constexpr int blocks = 1024, threads = 256;
+    cublasHandle_t handle{};
+    __half *input = nullptr;
     float *output = nullptr;
-    if (cudaMalloc(&output, blocks * threads * sizeof(float)) != cudaSuccess) return 1;
+    if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS ||
+        cudaMalloc(&input, 2 * elements * sizeof(__half)) != cudaSuccess ||
+        cudaMalloc(&output, elements * sizeof(float)) != cudaSuccess) {
+        std::fprintf(stderr, "Failed to prepare cuBLAS or matrix storage\n");
+        return 1;
+    }
+    bool initialized = false;
+    const float alpha = 1.0f, beta = 0.0f;
 
     auto watchdog = Clock::now() + 60s;
     long long permit = 0;
@@ -82,13 +94,27 @@ int main() {
             std::this_thread::sleep_for(200ms);
             continue;
         }
+        if (!initialized) {
+            initialize<<<2 * elements / 256, 256>>>(input);
+            if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess)
+                return 1;
+            initialized = true;
+            continue;
+        }
         const auto end = Clock::now() + 100ms;
         do {
-            heat<<<blocks, threads>>>(output);
-            if (cudaDeviceSynchronize() != cudaSuccess) return 1;
+            const auto status = cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, N, N, N,
+                &alpha, input, CUDA_R_16F, N, input + elements, CUDA_R_16F, N,
+                &beta, output, CUDA_R_32F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+            if (status != CUBLAS_STATUS_SUCCESS || cudaDeviceSynchronize() != cudaSuccess) {
+                std::fprintf(stderr, "GEMM failed (cuBLAS %d)\n", int(status));
+                return 1;
+            }
         } while (!stopping && Clock::now() < end && Clock::now() < watchdog &&
                  std::time(nullptr) < permit);
     }
+    cublasDestroy(handle);
+    cudaFree(input);
     cudaFree(output);
     nvmlShutdown();
     if (!permit) std::fprintf(stderr, "No active lease permit received\n");
