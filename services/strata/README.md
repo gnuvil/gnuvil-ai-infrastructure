@@ -147,6 +147,21 @@ VM 운영자는 /etc/gnuvil-ai/portal.env에 STRATA_PORTAL_KEY=/etc/gnuvil-ai/st
 VM에서 sudo 권한으로 docker compose --env-file /etc/gnuvil-ai/portal.env --profile portal-access
 config -q를 실행해 설정을 검증하고, 로그인한 사용권 소유자가 /strata/health에서 loaded 값을 확인한다.
 
+## 대화 기록
+
+게이트웨이는 llama.cpp·PolyStrata와 같은 services/llamacpp/chatlog.py로 /v1/chat/completions,
+/v1/responses, /v1/messages의 요청과 답을 /srv/ai-data/logs/strata에 날짜별 JSONL로 남기고
+LLM_CHAT_LOG_DAYS(기본 30일)가 지나면 지운다. 기록에는 service=strata, via(portal 또는 lan),
+실제로 답한 served_model이 붙고, LAN 요청은 클라이언트 IP를 남긴다. 토큰 세기와 인증에 실패한
+요청은 남기지 않는다. 요청 헤더(API 키)는 쓰지 않는다. 포털 기록에는 사용자 이름이 없으므로 그 시각의
+사용권과 공개 범위로 사용자를 확인한다. 웹 화면에는 안내가 없으니 운영자가 사용자에게 알린다.
+기록된 응답에는 X-Gnuvil-Chat-Logging 헤더가 붙는다. 끄려면 compose의 LLM_CHAT_LOG_DIR을 지우며,
+다음 Strata 시작부터 적용된다.
+
+게이트웨이와 chatlog.py는 바인드 마운트라 바꿔도 CUDA 이미지를 다시 빌드하지 않는다. 처음 적용하기
+전에 VM에서 sudo install -d -o 65534 -g 65534 -m 0700 /srv/ai-data/logs/strata로 기록 폴더를 만든다.
+시험은 aiohttp가 있는 환경에서 python -m unittest services/strata/test_gateway.py로 한다.
+
 ## 메모리와 추후 검증
 
 - Standard와 abliterated는 393216 컨텍스트, 슬롯 1개, INT8 KV와 20480개 GPU 상주 셀을 사용한다. Cyber는 기존 131072 컨텍스트를 사용한다.

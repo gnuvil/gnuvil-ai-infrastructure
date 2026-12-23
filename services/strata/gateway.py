@@ -1,6 +1,7 @@
 """Expose only inference routes and keep lifecycle commands on the controller socket."""
 import asyncio
 from hmac import compare_digest
+import ipaddress
 import json
 import logging
 import os
@@ -11,17 +12,49 @@ import sys
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from serve.server_parts.base import CTX_SLACK
 
+try:
+    # Mounted from services/llamacpp so llama.cpp, PolyStrata and Strata write the same record format.
+    import chatlog
+except ImportError:
+    chatlog = None
+
 BACKEND = "http://127.0.0.1:8080"
 SOCKET = Path("/run/gnuvil-strata/lifecycle.sock")
 DATA = Path("/data")
 MODEL_CONFIGS = DATA / "model-configs"
 READY_TIMEOUT = 540
 LOG = logging.getLogger(__name__)
+# Docker's local proxy hands loopback connections (the portal, anything on the VM) to the
+# container from the bridge gateway. LAN clients on the published port keep their own address.
+LOCAL_NETS = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+              ipaddress.ip_network("::1/128"))
+
+
+def open_chat_log():
+    if not os.environ.get("LLM_CHAT_LOG_DIR"):
+        return None
+    if chatlog is None:
+        print("chat log: chatlog.py is not mounted; conversations will NOT be saved", file=sys.stderr, flush=True)
+        return None
+    return chatlog.ChatLog.from_env()
+
+
+def client_route(remote):
+    try:
+        address = ipaddress.ip_address(remote or "")
+    except ValueError:
+        return "portal", None
+    if getattr(address, "ipv4_mapped", None):
+        address = address.ipv4_mapped
+    if any(address in net for net in LOCAL_NETS if net.version == address.version):
+        return "portal", None
+    return "lan", str(address)
 
 
 class Gateway:
-    def __init__(self, session, key, models):
+    def __init__(self, session, key, models, chat_log=None):
         self.session = session
+        self.chat_log = chat_log
         self.key = key.encode()
         self.auth = {"Authorization": "Bearer " + key}
         self.models = models
@@ -158,9 +191,12 @@ class Gateway:
                     raise web.HTTPConflict(text="Wait for the current Strata request to finish")
                 switch = self.switching = asyncio.create_task(self.switch_to(requested))
             self.active += 1
+        exchange = None
         try:
             if switch and not await asyncio.shield(switch):
                 raise web.HTTPServiceUnavailable(text="Strata could not load the requested model")
+            if self.chat_log is not None and request.path in chatlog.PATHS:
+                exchange = self.start_exchange(request, body)
             headers = {k: v for k, v in request.headers.items() if k.lower() in {
                 "content-type", "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "accept"}}
             # Only inline image data may reach the engine via a shared gateway.
@@ -173,14 +209,44 @@ class Gateway:
                     "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
                 if language_policy := result.headers.get("X-Strata-Lang-Policy"):
                     response_headers["X-Strata-Lang-Policy"] = language_policy
+                if exchange is not None:
+                    exchange.status = result.status
+                    exchange.content_type = result.headers.get("Content-Type", "")
+                    response_headers[chatlog.HEADER] = "on"
                 response = web.StreamResponse(status=result.status, headers=response_headers)
-                await response.prepare(request)
-                async for chunk in result.content.iter_any():
-                    await response.write(chunk)
-                await response.write_eof()
+                try:
+                    await response.prepare(request)
+                    async for chunk in result.content.iter_any():
+                        if exchange is not None:
+                            exchange.feed_reply(chunk)
+                        await response.write(chunk)
+                    await response.write_eof()
+                except ConnectionError:
+                    if exchange is not None:
+                        exchange.client_left = True
+                    raise
+                if exchange is not None:
+                    exchange.complete = True
                 return response
+        except asyncio.CancelledError:
+            if exchange is not None and not exchange.complete:
+                exchange.client_left = True
+            raise
         finally:
-            self.active -= 1
+            try:
+                # Saved before the request stops counting, so a drain waits for the record.
+                if exchange is not None:
+                    await self.chat_log.finish(exchange)
+            finally:
+                self.active -= 1
+
+    def start_exchange(self, request, body):
+        # Only key holders get this far: the portal relays the lease holder's chat, LAN clients bring the API key.
+        via, ip = client_route(request.remote)
+        exchange = chatlog.Exchange(request, None, ip=ip,
+                                    extra={"service": "strata", "via": via, "served_model": self.model})
+        exchange.feed_request(body)
+        return exchange
 
 
 def model_catalog():
@@ -216,8 +282,10 @@ async def main():
     stopped = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
+    chat_log = open_chat_log()
+    cleanup = asyncio.create_task(chat_log.purge_forever()) if chat_log else None
     async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=5)) as session:
-        gateway = Gateway(session, key, models)
+        gateway = Gateway(session, key, models, chat_log)
         public = web.Application(client_max_size=32 * 1024**2)
         public.router.add_get("/health", gateway.health)
         public.router.add_get("/v1/models", gateway.models_response)
@@ -250,6 +318,8 @@ async def main():
                 await gateway.switching
             await api.cleanup()
             await admin.cleanup()
+            if cleanup:
+                cleanup.cancel()
             await gateway.stop_engine()
 
 

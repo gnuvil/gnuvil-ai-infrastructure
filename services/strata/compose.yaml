@@ -21,12 +21,24 @@ services:
     environment:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       HOME: /data
+      # The image sets /opt/q4lp; the shared recorder is appended after it.
+      PYTHONPATH: /opt/q4lp:/opt/gnuvil-shared
+      # Prompts and replies are saved here; tell users about it. Remove to turn recording off.
+      LLM_CHAT_LOG_DIR: /var/log/gnuvil-llm
+      LLM_CHAT_LOG_DAYS: ${LLM_CHAT_LOG_DAYS:-30}
     ports:
       - "127.0.0.1:8092:8092"
       # 외부 LAN 접속: 게이트웨이는 컨테이너 안에서 이미 0.0.0.0:8092로 listen한다.
       # 8092는 호스트에서 멤버 게이트웨이가 사용하므로 Strata LAN은 별도 포트를 쓴다.
       - "${STRATA_LAN_BIND:-192.168.50.14}:8094:8092"
     volumes:
+      # Gateway and recorder are mounted, so changing them needs no CUDA rebuild.
+      - ./gateway.py:/opt/Strata/terminal/gateway.py:ro
+      - ../llamacpp/chatlog.py:/opt/gnuvil-shared/chatlog.py:ro
+      - type: bind
+        source: /srv/ai-data/logs/strata
+        target: /var/log/gnuvil-llm
+        bind: {create_host_path: false}
       - type: bind
         source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
         target: /input/qwen-vision.gguf
