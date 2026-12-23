@@ -479,7 +479,7 @@
   .gpu-work-card + .gpu-work-card { margin-top: .75rem; }
   .gpu-work-summary { padding: .8rem 1.1rem; font-size: .875rem; }
   .gpu-work-summary p { color: var(--muted); font-size: .8125rem; }
-  p.gpu-work-summary { border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); color: var(--muted); }
+  p.gpu-work-summary { border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); color: var(--muted); margin-top: .5rem; }
   .service-activity { border-top: 1px solid var(--border); padding: .8rem 1.1rem; }
   .activity-heading { display: flex; justify-content: space-between; gap: .75rem; font-size: .8125rem; }
   .activity-heading > span { color: var(--muted); text-align: right; }
