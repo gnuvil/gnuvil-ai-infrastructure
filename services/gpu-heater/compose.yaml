@@ -2,7 +2,7 @@
 services:
   gpu-heater:
     platform: linux/amd64
-    image: gnuvil-ai/gpu-heater:cuda12.9.1-sm70
+    image: gnuvil-ai/gpu-heater:cuda12.9.1-sm70-gemm1
     build:
       context: .
     profiles: [gpu-heater]

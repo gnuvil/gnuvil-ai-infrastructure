@@ -3,7 +3,8 @@ WORKDIR /src
 COPY heater.cu thermal.h ./
 RUN nvcc -std=c++17 -O2 -gencode arch=compute_70,code=sm_70 \
     -Xcompiler=-march=ivybridge,-mno-avx2,-mno-avx512f \
-    --cudart=static -L/usr/local/cuda/lib64/stubs -o /gpu-heater heater.cu -lnvidia-ml
+    --cudart=static -L/usr/local/cuda/lib64/stubs -o /gpu-heater heater.cu -lnvidia-ml \
+    -lcublas_static -lcublasLt_static -lculibos -lpthread -ldl
 
 FROM nvidia/cuda:12.9.1-base-ubuntu24.04@sha256:5d2e53778e2180e01676aa8bac1aada242e95230ec97e21ecfb33de4e27cd1df
 COPY --from=build /gpu-heater /usr/local/bin/gpu-heater
