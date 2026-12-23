@@ -393,6 +393,7 @@ class Dispatcher:
         self.legacy_stopped = legacy_stopped
         self.updater = None
         self.image_worker = None
+        self.image_worker_failure = None
         self._image_thread = None
         self._gpu_thread = None
         self._gpu_stop = threading.Event()
@@ -506,7 +507,6 @@ class Dispatcher:
         import logging
         import os
         import threading
-        import time
         from platform_identity_lookup import AuthentikMembership, read_api_token
         from platform_image_download import ImageDownloadWorker
         if os.environ.get("PLATFORM_IMAGE_DOWNLOADS") != "1":
@@ -523,21 +523,36 @@ class Dispatcher:
 
         self.image_worker = worker
 
-        def loop():
-            while True:
-                try:
-                    worker.tick()
-                except BlockingIOError:
-                    pass
-                except Exception as error:
-                    log.error("Image worker failed: %s", type(error).__name__)
-                    self.image_worker = None
-                    return
-                time.sleep(3)
-
-        self._image_thread = threading.Thread(target=loop, name="image-download-worker", daemon=True)
+        self._image_thread = threading.Thread(target=self.run_image_worker, args=(worker,),
+                                              name="image-download-worker", daemon=True)
         self._image_thread.start()
         return True
+
+    def run_image_worker(self, worker, stop=None):
+        """Poll the download queue until the worker stops.
+
+        Transient errors retry on the next tick. An unexpected error is surfaced as a
+        failure so the service restarts and recovery resumes the queued downloads,
+        instead of silently leaving them disabled.
+        """
+        import logging
+        import threading
+        log = logging.getLogger("gnuvil.controller")
+        stop = stop if stop is not None else threading.Event()
+        while not stop.is_set():
+            try:
+                worker.tick()
+            except BlockingIOError:
+                pass  # Another lock is held; retry on the next tick.
+            except sqlite3.OperationalError as error:
+                # Slow disk commits can exceed SQLite's busy timeout.
+                log.warning("Image worker database unavailable; retrying: %s", error)
+            except Exception as error:
+                log.exception("Image worker stopped unexpectedly: %s", type(error).__name__)
+                self.image_worker = None
+                self.image_worker_failure = type(error).__name__
+                return
+            stop.wait(3)
 
     def dispatch(self, request):
         from platform_sandbox import RuntimeRefused
