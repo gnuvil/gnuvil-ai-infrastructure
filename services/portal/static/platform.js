@@ -6,18 +6,13 @@
     if (!root) return undefined;
     for (const fieldset of root.querySelectorAll('[data-lease-sharing]')) {
       const form = fieldset.closest('form');
-      const service = form.matches('[data-reservation-form]') ? form.elements.namedItem('id') : null;
       const visibility = form.elements.namedItem('visibility');
       const accounts = form.elements.namedItem('accounts');
       const accountsField = fieldset.querySelector('[data-shared-accounts]');
       const updateSharing = () => {
-        const shareable = !service || service.selectedOptions[0]?.hasAttribute('data-shareable');
-        fieldset.hidden = !shareable;
-        fieldset.disabled = !shareable;
         accountsField.hidden = visibility.value !== 'accounts';
-        accounts.required = shareable && visibility.value === 'accounts';
+        accounts.required = visibility.value === 'accounts';
       };
-      service?.addEventListener('change', updateSharing);
       visibility.addEventListener('change', updateSharing);
       updateSharing();
     }
@@ -208,12 +203,29 @@ function setupReservationForm(page) {
           forecast.textContent = 'GPU 반환이 확인된 뒤에 시작 시각을 예상할 수 있습니다.';
           return;
         }
-        const note = item.fallback ? ' · 다음 예약 전에는 배정할 수 없어 이후 기본 사용 시간을 예상합니다.'
+        const note = item.fallback ? '다음 예약 전에는 배정할 수 없어 이후 기본 사용 시간을 예상합니다.'
           : selection === 'flexible' && item.estimated_minutes < item.requested_minutes
-            ? ' · 희망 시간보다 ' + (item.requested_minutes - item.estimated_minutes) + '분 단축 예상'
-            : item.after_reservation ? ' · 다음 확정 예약 전에는 요청 시간이 들어가지 않습니다.' : '';
-        forecast.textContent = '예상 시작 ' + format(item.estimated_start_at) + ' · 종료 ' + format(item.estimated_end_at)
-          + ' (KST) · 대기 ' + item.wait_minutes + '분 · 할당 ' + item.estimated_minutes + '분' + note;
+            ? '희망 시간보다 ' + (item.requested_minutes - item.estimated_minutes) + '분 단축 예상'
+            : item.after_reservation ? '다음 확정 예약 전에는 요청 시간이 들어가지 않습니다.' : '';
+        forecast.replaceChildren();
+        const chip = (label, value) => {
+          const span = document.createElement('span');
+          span.className = 'preview-item';
+          const strong = document.createElement('b');
+          strong.textContent = label;
+          span.append(strong, value);
+          forecast.append(span);
+        };
+        chip('예상 시작', format(item.estimated_start_at));
+        chip('종료', format(item.estimated_end_at) + ' (KST)');
+        chip('대기', item.wait_minutes + '분');
+        chip('할당', item.estimated_minutes + '분');
+        if (note) {
+          const aside = document.createElement('span');
+          aside.className = 'preview-note';
+          aside.textContent = note;
+          forecast.append(aside);
+        }
         applyPreviewTimeline(result.timeline);
       } catch (error) {
         if (!current.signal.aborted) forecast.textContent = '예상 배정을 확인할 수 없습니다.';

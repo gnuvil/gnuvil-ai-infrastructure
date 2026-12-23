@@ -155,44 +155,56 @@
         and (not selected.startswith('builtin:') or selected[8:] not in builtins) %}
   {% call alert('warning') %}지정한 서비스에 현재 사용권을 요청할 수 없습니다. 다른 서비스를 선택할 수 있습니다.{% endcall %}
   {% endif %}
-  <form action="/platform/gpu-request" method="post" class="platform-form" data-reservation-form>
-    <div class="form-grid">
-      <label class="field"><span class="label">서비스</span>
-        <select class="select" name="id" required>
-          <option value="">서비스 선택</option>
-          {% for key, name in builtins.items() %}<option value="builtin:{{ key }}" data-shareable{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
-          {% for service in member_gpu_services %}<option value="{{ service.id }}" data-shareable{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
-        </select>
+  <form action="/platform/gpu-request" method="post" class="platform-form stack" data-reservation-form>
+    <div class="form-rows">
+      <label class="form-row"><span class="label">서비스</span>
+        <span class="form-row-control">
+          <select class="select" name="id" required>
+            <option value="">서비스 선택</option>
+            {% for key, name in builtins.items() %}<option value="builtin:{{ key }}" data-shareable{% if selected == 'builtin:' ~ key %} selected{% endif %}>{{ name }}</option>{% endfor %}
+            {% for service in member_gpu_services %}<option value="{{ service.id }}" data-shareable{% if selected == service.id %} selected{% endif %}>{{ service.spec.name }}</option>{% endfor %}
+          </select>
+        </span>
       </label>
-      <label class="field"><span class="label" data-duration-label>사용 시간</span>
-        <select class="select" name="minutes">{% for minutes in policy.leases.durations_minutes %}<option value="{{ minutes }}" {{ 'selected' if minutes == policy.leases.default_minutes else '' }}>{{ minutes|minutes }}</option>{% endfor %}</select>
+      <label class="form-row"><span class="label">이용 방식</span>
+        <span class="form-row-control">
+          <select class="select" name="mode"><option value="queue">일반 대기열</option><option value="reservation">시간 지정 예약</option></select>
+        </span>
+      </label>
+      <label class="form-row"><span class="label" data-duration-label>사용 시간</span>
+        <span class="form-row-control">
+          <select class="select" name="minutes">{% for minutes in policy.leases.durations_minutes %}<option value="{{ minutes }}" {{ 'selected' if minutes == policy.leases.default_minutes else '' }}>{{ minutes|minutes }}</option>{% endfor %}</select>
+        </span>
+      </label>
+      <label class="form-row" data-duration-mode><span class="label">사용 시간 방식</span>
+        <span class="form-row-control">
+          <select class="select" name="duration_mode"><option value="fixed">고정 시간</option><option value="flexible">유연한 시간</option><option value="until">다음 예약 전까지 사용</option></select>
+        </span>
+      </label>
+      <label class="form-row" data-minimum-duration hidden><span class="label">최소 사용 시간 (분)</span>
+        <span class="form-row-control">
+          <input class="input" name="minimum_minutes" type="number" disabled min="{{ policy.leases.durations_minutes|min }}" value="{{ policy.leases.durations_minutes|min }}">
+          <span class="hint">최소 시간 이상이면 희망 시간보다 짧게 배정될 수 있습니다.</span>
+        </span>
       </label>
     </div>
-    <div class="form-grid">
-      <label class="field"><span class="label">이용 방식</span>
-        <select class="select" name="mode"><option value="queue">일반 대기열</option><option value="reservation">시간 지정 예약</option></select>
-      </label>
-      <label class="field" data-duration-mode><span class="label">사용 시간 방식</span>
-        <select class="select" name="duration_mode"><option value="fixed">고정 시간</option><option value="flexible">유연한 시간</option><option value="until">다음 예약 전까지 사용</option></select>
-      </label>
-      <label class="field" data-minimum-duration hidden><span class="label">최소 사용 시간 (분)</span>
-        <input class="input" name="minimum_minutes" type="number" disabled min="{{ policy.leases.durations_minutes|min }}" value="{{ policy.leases.durations_minutes|min }}">
-        <span class="hint">최소 시간 이상이면 희망 시간보다 짧게 배정될 수 있습니다.</span>
-      </label>
-    </div>
-    {% include 'platform/gpu_sharing.html' %}
     <p class="hint" data-until-hint hidden>다음 예약 전의 남는 시간을 정책 범위까지 사용합니다. 차례가 올 때 남은 예약이 없으면 기본 사용 시간을 적용합니다.</p>
     <div class="stack-sm" data-reservation-fields hidden>
-      <div class="form-grid">
-        <label class="field"><span class="label">예약 날짜 (KST)</span><input class="input" type="date" name="date" min="{{ gpu_queue.reservation_from }}" max="{{ gpu_queue.reservation_until }}"></label>
-        <label class="field"><span class="label">예약 가능한 시작 시각</span><select class="select" name="scheduled_at"><option value="">날짜를 선택하세요</option></select></label>
+      <div class="form-rows">
+        <label class="form-row"><span class="label">예약 날짜 (KST)</span>
+          <span class="form-row-control"><input class="input" type="date" name="date" value="{{ gpu_queue.reservation_from }}" min="{{ gpu_queue.reservation_from }}" max="{{ gpu_queue.reservation_until }}"></span>
+        </label>
+        <label class="form-row"><span class="label">예약 가능한 시작 시각</span>
+          <span class="form-row-control"><select class="select" name="scheduled_at" data-slimsearch><option value="">날짜를 선택하세요</option></select></span>
+        </label>
       </div>
       <p class="hint">최대 {{ policy.leases.reservations.horizon_days }}일 앞까지, 1인당 {{ policy.leases.reservations.max_per_member }}건을 예약할 수 있습니다. 예약 시작 시 서비스가 준비되며 지연 시에도 종료 예정 시각은 유지됩니다.</p>
       {% if 480 in policy.leases.durations_minutes %}<p class="hint">8시간 예약은 한국시간 00:00부터 05:00 전까지 시작할 수 있습니다.</p>{% endif %}
       <p class="small" data-reservation-feedback role="status" aria-live="polite"></p>
     </div>
+    {% include 'platform/gpu_sharing.html' %}
     <div class="stack-sm">
-      <p class="small" data-gpu-preview role="status" aria-live="polite"></p>
+      <p class="preview-strip" data-gpu-preview role="status" aria-live="polite"></p>
       <p class="hint">미리보기는 예상 일정입니다. 배정 시간과 GPU 사용권은 실행 시점의 대기열 및 GPU 상태에 따라 결정됩니다.</p>
     </div>
     <div class="form-actions"><button class="btn btn-primary" type="submit">{{ icon('plus') }}GPU 사용권 요청</button></div>

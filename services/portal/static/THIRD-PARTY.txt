@@ -24,6 +24,11 @@ Source: https://github.com/lucide-icons/lucide ; licence: LUCIDE-LICENSE.txt
 app.css is generated with Tailwind CSS 4.3.5 from services/portal/ui/app.css.
 Source: https://github.com/tailwindlabs/tailwindcss ; licence: TAILWINDCSS-LICENSE.txt
 
+SlimSelect 4.8.0 dropdown component, vendored at vendor/slimselect/.
+Source: https://github.com/brianvoe/slim-select/tree/v4.8.0 ; MIT licence (slimselect/LICENSE.txt)
+SHA-256: slimselect.js 6e1d382e356c70f009a295bf071245865bf33c2b87f2c2e9af38b64518b90c34
+         slimselect.css 1b86b78331bc409b50372cd65e8e758c7267f61ac3e46764771d9823e8bcfa33
+
 Strata v0.2.32 web favicon (strata-logo.svg)
 Source: https://github.com/Niko1221/Strata/blob/5b5df5c206da229f3b68069034b8f85d7eff482b/app/host/public/favicon.svg
 MIT licence: STRATA-LICENSE.txt
