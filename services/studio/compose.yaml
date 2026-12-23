@@ -2,7 +2,8 @@
 services:
   studio:
     platform: linux/amd64
-    image: gnuvil-ai/studio:20261204-toonout
+    # Built on the AI VM from this tree (motion video, Qwen edit; PR #30 and #43).
+    image: gnuvil-ai/studio:20261218-video-final
     build:
       context: .
     # Companion of the comfyui GPU group (configs/gpu-policy.yaml): started and stopped with ComfyUI.
@@ -34,6 +35,9 @@ services:
       STUDIO_CUTOUT_MODEL: birefnet_finetuned_toonout.pth
       # 0 = keep models in VRAM: ComfyUI owns the GPU while it runs, and reloading from disk is slow on this VM
       LOCAL_AI_IDLE_FREE_SECONDS: "0"
+      # Generation requests (prompts included) go to the console log and the operator request dashboard.
+      # "off" keeps them out of both; tell users when it is on.
+      STUDIO_REQUEST_LOG: ${STUDIO_REQUEST_LOG:-on}
     ports:
       - "127.0.0.1:8190:8000"
       - "${GNUVIL_GPU_PROXY_BIND:-127.0.0.2}:8190:8000"
@@ -54,6 +58,7 @@ services:
       - ./app/backend/app/core/comfyui_client.py:/app/backend/app/core/comfyui_client.py:ro
       - ./app/backend/app/api/video.py:/app/backend/app/api/video.py:ro
       - ./app/backend/app/services/workflow_service.py:/app/backend/app/services/workflow_service.py:ro
+      - ./app/backend/app/services/request_logging.py:/app/backend/app/services/request_logging.py:ro
       - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
       - type: bind
         source: /etc/gnuvil-ai/studio-identity-token
