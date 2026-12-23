@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% from 'ui/icons.html' import icon %}
+{% set active_page = 'jobs' if back_url == '/platform/jobs' else 'queue' %}
+{% block title %}GPU 작업 #{{ lease_id }} 로그{% endblock %}
+{% block crumbs %}<a href="{{ back_url }}">{{ back_label }}</a>{{ icon('chevron-right') }}{% endblock %}
+{% block page_name %}GPU 작업 로그{% endblock %}
+{% block content %}
+<div class="platform">
+  <div class="page-header">
+    <div><h1>GPU 작업 #{{ lease_id }} 로그</h1><p>새 출력은 자동으로 이어집니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p></div>
+    <a class="btn btn-secondary" href="{{ back_url }}">{{ icon('arrow-left') }}{{ back_label }}</a>
+  </div>
+  <section class="card card-body" data-gpu-log-stream data-stream-url="{{ stream_url }}"
+           data-cursor-us="{{ cursor if cursor is not none else '' }}" data-cursor-seen="{{ seen }}">
+    <div class="card-header">
+      <div><h2 class="card-title">{{ icon('terminal') }}실시간 로그</h2><p class="card-desc">최근 200줄부터 시작합니다. 작업이 종료되면 스트림이 자동으로 끝납니다.</p></div>
+      {% if running %}<span class="badge badge-success" id="log-status">실행 중</span>
+      {% elif exit_code %}<span class="badge badge-warning" id="log-status">종료 · 종료 코드 {{ exit_code }}</span>
+      {% else %}<span class="badge badge-info" id="log-status">종료</span>{% endif %}
+    </div>
+    <label class="check"><input type="checkbox" class="checkbox" id="log-follow" checked> 새 로그가 오면 자동으로 아래로 따라가기</label>
+    <pre class="code" id="gpu-log-body">{{ log_text }}</pre>
+    <div class="row" id="log-jump" hidden>
+      <button class="btn btn-secondary btn-sm" type="button" id="log-jump-button">{{ icon('chevron-down', 'icon-sm') }}최신으로</button>
+      <span class="small muted" id="log-jump-count"></span>
+    </div>
+    <div class="stack-sm" id="log-error" hidden>
+      <p class="small" id="log-error-message"></p>
+      <div><button class="btn btn-secondary btn-sm" type="button" id="log-retry">{{ icon('history', 'icon-sm') }}다시 시도</button></div>
+    </div>
+  </section>
+</div>
+{% endblock %}

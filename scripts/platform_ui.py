@@ -1,8 +1,10 @@
 """GPU service registration, lease queue and notification portal routes."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import json
 from math import ceil
 import os
 import re
@@ -11,7 +13,7 @@ import secrets
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from identity import proxy_profile_field
@@ -31,6 +33,39 @@ MEMBER_ROUTE_TOKEN = os.environ.get("PORTAL_MEMBER_ROUTE_TOKEN", "")
 MEMBER_DOMAIN = os.environ.get("PORTAL_MEMBER_DOMAIN", "")
 if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+", MEMBER_DOMAIN) or len(MEMBER_DOMAIN) > 200:
     MEMBER_DOMAIN = ""
+
+# The log stream polls the bounded Controller action on this cadence and keeps
+# idle SSE connections alive with a comment frame this many polls apart.
+LOG_STREAM_SECONDS = 1.5
+LOG_STREAM_FAILURE_LIMIT = 5
+LOG_HEARTBEAT_TICKS = 10
+
+
+def merge_log_tail(cursor, seen, lines):
+    """Split a --since reply into the lines a viewer has not received yet.
+
+    Docker re-includes the boundary timestamp, and several rows can share one
+    timestamp, so the first `seen` rows at `cursor` are already on screen and
+    are skipped. Returns (emitted, cursor, seen): the resume point for the next
+    poll. `cursor` is microseconds since the epoch, or None before the first batch.
+    """
+    if cursor is None:
+        if not lines:
+            return [], None, 0
+        last = lines[-1]["ts"]
+        return lines, last, sum(1 for item in lines if item["ts"] == last)
+    emitted, skipped = [], 0
+    for item in lines:
+        if item["ts"] == cursor and skipped < seen:
+            skipped += 1
+            continue
+        if item["ts"] < cursor:
+            continue
+        emitted.append(item)
+    if not emitted:
+        return [], cursor, seen
+    last = emitted[-1]["ts"]
+    return emitted, last, sum(1 for item in lines if item["ts"] == last)
 
 
 def humanize_minutes(value):
@@ -192,7 +227,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     configure_strata(app, call, COOKIE)
     configure_strata(app, call, COOKIE, service="polystrata")
 
-    async def page(request, *, message="", review=None, values=None, inspection=None, gpu_logs=None, status=200, section=None):
+    async def page(request, *, message="", review=None, values=None, inspection=None, status=200, section=None):
         try:
             result = await call(request, "platform-list", {})
         except PermissionError:
@@ -265,7 +300,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             "review": review, "csrf": csrf, "policy": POLICY, "values": values or {}, "inspection": inspection,
             "section": section,
             "requested_gpu_service": request.query_params.get("service", "") if section == "queue" else "",
-            "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue, "gpu_logs": gpu_logs,
+            "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue,
             "deletion_history": result.get("deletion_history", []),
             "resource_policy": result.get("resource_policy"), "gpu_available": result.get("gpu_available", False),
             "gpu_history": gpu_history, "gpu_filters": gpu_filters, "member_domain": MEMBER_DOMAIN, "jobs_query": urlencode(gpu_filters),
@@ -585,25 +620,91 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                           else result.get("message", "컨테이너 정리에 실패했습니다."),
                           status=200 if result.get("ok") else 403 if result.get("code") == "forbidden" else 400)
 
-    @app.post("/platform/gpu-logs", response_class=HTMLResponse)
-    async def platform_gpu_logs(request: Request):
+    @app.get("/platform/gpu-logs/{lease_id}", response_class=HTMLResponse)
+    async def platform_gpu_log_page(request: Request, lease_id: str):
         try:
             identity(request)
-            fields = await form(request)
-            value = fields.get("lease_id", "")
-            section = fields.get("section", "queue")
-            if set(fields) - {"lease_id", "section"} or "lease_id" not in fields or section not in {"queue", "jobs"} or not value.isascii() or not value.isdigit() or len(value) > 18 or int(value) < 1:
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", lease_id):
                 raise ValueError("Invalid lease")
-            result = await call(request, "platform-gpu-logs", {"lease_id": int(value)})
+            back = request.query_params.get("from", "queue")
+            if back not in {"queue", "jobs"}:
+                raise ValueError("Invalid back target")
+            result = await call(request, "platform-gpu-log-tail", {"lease_id": int(lease_id)})
         except PermissionError:
             return HTMLResponse("작업 로그 권한을 확인해 주세요.", status_code=403)
         except (ValueError, UnicodeError):
-            return await page(request, section="queue", message="사용권 번호를 확인하세요.", status=400)
+            return HTMLResponse("요청을 확인하세요.", status_code=400)
         except (OSError, TimeoutError):
             return HTMLResponse("GPU 작업 로그를 불러올 수 없습니다.", status_code=503)
         if not result.get("ok"):
-            return await page(request, section=section, message=result.get("message", "로그를 확인할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, section=section, gpu_logs=result)
+            return HTMLResponse(result.get("message", "로그를 확인할 수 없습니다."),
+                                status_code=403 if result.get("code") == "forbidden" else 503)
+        lines = result["lines"]
+        cursor = lines[-1]["ts"] if lines else None
+        seen = sum(1 for item in lines if item["ts"] == cursor) if lines else 0
+        return templates.TemplateResponse(request=request, name="platform/gpu_log.html", context={
+            "lease_id": lease_id, "log_text": "".join(item["text"] + "\n" for item in lines),
+            "cursor": cursor, "seen": seen, "running": result["running"], "exit_code": result.get("exit_code"),
+            "back_url": "/platform/queue" if back == "queue" else "/platform/jobs",
+            "back_label": "GPU 작업 큐" if back == "queue" else "작업 이력",
+            "stream_url": f"/platform/gpu-logs/{lease_id}/stream"})
+
+    @app.get("/platform/gpu-logs/{lease_id}/stream")
+    async def platform_gpu_log_stream(request: Request, lease_id: str):
+        try:
+            assertion = identity(request)
+            if not re.fullmatch(r"[1-9][0-9]{0,17}", lease_id):
+                raise ValueError("Invalid lease")
+            after_values, seen_values = request.query_params.getlist("after"), request.query_params.getlist("seen")
+            if after_values or seen_values:
+                if (len(after_values) != 1 or len(seen_values) != 1
+                        or not after_values[0].isascii() or not after_values[0].isdigit()
+                        or not seen_values[0].isascii() or not seen_values[0].isdigit()):
+                    raise ValueError("Invalid cursor")
+                after, seen = int(after_values[0]), int(seen_values[0])
+                if not 0 < after <= 10 ** 16 or seen > 100000:
+                    raise ValueError("Invalid cursor")
+            else:
+                after = seen = None
+        except PermissionError:
+            return HTMLResponse("작업 로그 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return HTMLResponse("로그 스트림 요청을 확인하세요.", status_code=400)
+        lease = int(lease_id)
+
+        def frame(payload):
+            return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+        async def events():
+            cursor, seen_count, failures, ticks = after, seen, 0, 0
+            while True:
+                try:
+                    result = await controller_request({"action": "platform-gpu-log-tail", "identity": assertion,
+                                                       "data": {"lease_id": lease} if cursor is None else {"lease_id": lease, "after": cursor}})
+                except (OSError, TimeoutError, ValueError):
+                    failures += 1
+                    if failures >= LOG_STREAM_FAILURE_LIMIT:
+                        yield frame({"type": "error", "message": "로그 스트림을 유지할 수 없습니다. 다시 시도해 주세요."})
+                        return
+                    await asyncio.sleep(LOG_STREAM_SECONDS)
+                    continue
+                if not result.get("ok"):
+                    yield frame({"type": "error", "message": result.get("message", "로그를 확인할 수 없습니다.")})
+                    return
+                failures = 0
+                emitted, cursor, seen_count = merge_log_tail(cursor, seen_count, result.get("lines") or [])
+                ticks += 1
+                if emitted:
+                    yield frame({"type": "lines", "lines": emitted, "cursor": cursor, "seen": seen_count})
+                if not result.get("running"):
+                    yield frame({"type": "done", "exit_code": result.get("exit_code")})
+                    return
+                if ticks % LOG_HEARTBEAT_TICKS == 0:
+                    yield ": hb\n\n"
+                await asyncio.sleep(LOG_STREAM_SECONDS)
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @app.get("/platform/settings", response_class=HTMLResponse)
     async def platform_settings(request: Request):

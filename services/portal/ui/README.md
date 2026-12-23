@@ -25,6 +25,8 @@ npm run build
 - CSP(`script-src 'self'; style-src 'self'`)를 완화하지 않습니다. 인라인 스타일·스크립트와
   외부 CDN이 없습니다.
 - 화면 전환은 `static/shell.js`가 본문만 교체합니다. 포털 페이지가 아닌 응답(인증 만료 등)은
-  일반 이동으로 되돌립니다. 실시간 갱신은 기존 HTMX 폴링을 사용합니다.
+  일반 이동으로 되돌립니다. 실시간 갱신은 기존 HTMX 폴링을 사용합니다. 예외는 GPU 작업 로그
+  스트림입니다: 단방향·지속 출력이라 `static/gpu-log.js`가 EventSource(SSE)를 쓰고, nginx에
+  버퍼 없는 스트림 location이 있습니다.
 
 지원 브라우저는 Tailwind 4 기준(Chrome/Edge 111+, Safari 16.4+, Firefox 128+)입니다.

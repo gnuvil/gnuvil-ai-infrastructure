@@ -34,7 +34,7 @@
         <td data-label="요청·시작·종료" class="small"><div>요청 <time datetime="{{ run.created_at }}" data-local-time>{{ run.created_at }}</time></div>{% if run.started_at %}<div>시작 <time datetime="{{ run.started_at }}" data-local-time>{{ run.started_at }}</time></div>{% endif %}{% if run.ended_at %}<div>종료 <time datetime="{{ run.ended_at }}" data-local-time>{{ run.ended_at }}</time></div>{% endif %}</td>
         <td data-label="사용 시간" class="small job-duration tabular"></td>
         <td data-label="기록"><div class="item-body">
-          {% if run.has_workload and gpu_history.logs_available %}<form action="/platform/gpu-logs?{{ jobs_query }}" method="post"><input type="hidden" name="lease_id" value="{{ run.id }}"><input type="hidden" name="section" value="jobs"><button class="btn btn-secondary btn-sm" type="submit">{{ icon('terminal', 'icon-sm') }}로그 보기</button></form>{% endif %}
+          {% if run.has_workload and gpu_history.logs_available %}<a class="btn btn-secondary btn-sm" href="/platform/gpu-logs/{{ run.id }}?from=jobs">{{ icon('terminal', 'icon-sm') }}로그 보기</a>{% endif %}
           {% if run.idle_recovered_at %}<small class="muted">컨테이너 부재와 GPU 유휴 확인 후 복구 <time data-local-time datetime="{{ run.idle_recovered_at }}">{{ run.idle_recovered_at }}</time></small>{% endif %}
           {% if run.cleaned_at %}<small class="muted">컨테이너 정리 완료 <time data-local-time datetime="{{ run.cleaned_at }}">{{ run.cleaned_at }}</time></small>
           {% elif run.cleanup_requested_at %}<small>정리 결과 확인 필요</small>{% endif %}

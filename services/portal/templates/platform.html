@@ -15,7 +15,7 @@
     {% elif section == 'admin' %}<div class="row"><a class="btn btn-secondary" href="/platform/admin/updates">{{ icon('settings') }}업데이트 관리</a><a class="btn btn-secondary" href="/platform/admin/audit">{{ icon('history') }}운영 감사 이력</a></div>{% endif %}
   </div>
   {% if message %}{% call alert(message_tone, flash=true) %}{{ message }}{% endcall %}{% endif %}
-  {% if gpu_logs or inspection %}{% include 'platform/results.html' %}{% endif %}
+  {% if inspection %}{% include 'platform/results.html' %}{% endif %}
   {% if section == 'queue' %}{% include 'platform/queue.html' %}
   {% elif section == 'settings' %}{% include 'platform/settings.html' %}
   {% elif section == 'new' %}{% include 'platform/register.html' %}
