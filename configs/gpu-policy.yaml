@@ -1,6 +1,7 @@
 ---
 services:
   gpu-smoke: job
+  gpu-heater: job
   comfyui:
     mode: service
     ready_url: http://127.0.0.1:8188/system_stats

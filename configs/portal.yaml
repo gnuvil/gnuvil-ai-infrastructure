@@ -11,6 +11,13 @@ services:
     icon: chip
     url: null
     gpu_service: gpu-smoke
+  gpu-heater:
+    name: 동아리방 난방
+    description: 예약 시간 동안 V100에서 CUDA 연산으로 열을 냅니다. GPU 최대 소비 전력은 250W이며 사용권을 반납하면 자동으로 멈춥니다.
+    category: 난방
+    icon: chip
+    url: null
+    gpu_service: gpu-heater
   comfyui:
     name: ComfyUI
     description: 노드 기반 이미지 생성 · NoobAI XL
