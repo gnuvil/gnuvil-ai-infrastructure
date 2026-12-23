@@ -76,7 +76,11 @@ class FakeCommand:
             self.obj['State']['Status'] = 'exited'
             self.obj['State']['ExitCode'] = 143
             return CONTAINER_ID
-        if args[0] == 'logs': return 'result\n<script>text</script>\x1b'
+        if args[0] == 'logs':
+            if '--timestamps' in args:
+                return ('2026-01-01T00:00:01.000000001Z result\n'
+                        '2026-01-01T00:00:02.000000002Z <script>text</script>\x1b\n')
+            return 'result\n<script>text</script>\x1b'
         raise AssertionError(args)
 
 
@@ -335,6 +339,47 @@ class GpuRuntimeTests(unittest.TestCase):
         self.command.obj['Config']['Labels'][GPU_LABEL] = '999'
         with self.assertRaises(RuntimeRefused):
             handle(self.store, payload, SECRET, gpu_runtime=self.runtime)
+
+    def test_log_tail_parses_timestamps_and_resume_cursor(self):
+        self.scheduler.tick(self.now)
+        result = handle(self.store, req('platform-gpu-log-tail', {'lease_id': self.lease}, uid=MEMBER.uid),
+                        SECRET, gpu_runtime=self.runtime)
+        self.assertTrue(result['ok'])
+        self.assertEqual([(item['ts'], item['text']) for item in result['lines']],
+                         [(1767225601000000, 'result'), (1767225602000000, '<script>text</script>')])
+        self.assertTrue(result['running'])
+        self.assertEqual(result['exit_code'], 0)
+        logs = [args for args, _ in self.command.calls if args[0] == 'logs']
+        self.assertEqual(logs[-1], ('logs', '--tail', '200', '--timestamps', '--', CONTAINER_ID))
+        resumed = handle(self.store, req('platform-gpu-log-tail', {'lease_id': self.lease, 'after': 1767225601500000},
+                                         uid=MEMBER.uid), SECRET, gpu_runtime=self.runtime)
+        self.assertTrue(resumed['ok'])
+        logs = [args for args, _ in self.command.calls if args[0] == 'logs']
+        self.assertEqual(logs[-1], ('logs', '--since', '1767225601.500000000', '--timestamps', '--', CONTAINER_ID))
+
+    def test_log_tail_reports_exit_state(self):
+        self.scheduler.tick(self.now)
+        self.command.obj['State'] = {'Status': 'exited', 'StartedAt': STARTED, 'ExitCode': 3}
+        result = handle(self.store, req('platform-gpu-log-tail', {'lease_id': self.lease}, uid=MEMBER.uid),
+                        SECRET, gpu_runtime=self.runtime)
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['running'])
+        self.assertEqual(result['exit_code'], 3)
+
+    def test_log_tail_requires_owner_and_bounded_cursor(self):
+        self.scheduler.tick(self.now)
+        with self.assertRaises(PermissionError):
+            handle(self.store, req('platform-gpu-log-tail', {'lease_id': self.lease}, uid='other'),
+                   SECRET, gpu_runtime=self.runtime)
+        for after in (0, -1, 10 ** 17, '1767225601500000', 1.5, True):
+            with self.assertRaises(ValueError):
+                handle(self.store, req('platform-gpu-log-tail', {'lease_id': self.lease, 'after': after},
+                                      uid=MEMBER.uid), SECRET, gpu_runtime=self.runtime)
+        self.command.obj['Config']['Labels'][GPU_LABEL] = '999'
+        result = handle(self.store, req('platform-gpu-log-tail', {'lease_id': self.lease}, uid=MEMBER.uid),
+                        SECRET, gpu_runtime=self.runtime)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['code'], 'unavailable')
 
     def test_v12_migration_does_not_invent_workload_identity(self):
         with self.store.transaction() as db:

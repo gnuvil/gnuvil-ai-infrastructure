@@ -1200,6 +1200,103 @@ class WebTests(unittest.TestCase):
     def test_host_header_restricted(self):
         self.assertEqual(self.client.get("/", headers={**self.headers, "Host": "evil.example"}).status_code, 400)
 
+    def test_gpu_log_page_renders_tail_and_resume_cursor(self):
+        headers = self.model_headers()
+        self.request.side_effect = None
+        self.request.return_value = {"ok": True, "lease_id": 12,
+                                     "lines": [{"ts": 1767225601000000, "text": "hello <b>"},
+                                               {"ts": 1767225601000000, "text": "second"}],
+                                     "running": True, "exit_code": 0}
+        response = self.client.get("/platform/gpu-logs/12?from=jobs", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("hello &lt;b&gt;", response.text)
+        self.assertIn('data-cursor-us="1767225601000000"', response.text)
+        self.assertIn('data-cursor-seen="2"', response.text)
+        self.assertIn("/platform/gpu-logs/12/stream", response.text)
+        self.assertIn("실행 중", response.text)
+        self.assertIn('href="/platform/jobs"', response.text)
+        payload = self.request.call_args.args[0]
+        self.assertEqual(payload["action"], "platform-gpu-log-tail")
+        self.assertEqual(payload["data"], {"lease_id": 12})
+
+    def test_gpu_log_page_rejects_bad_input_and_reports_failures(self):
+        headers = self.model_headers()
+        self.request.side_effect = None
+        self.request.return_value = {"ok": True, "lines": [], "running": True, "exit_code": 0}
+        self.assertEqual(self.client.get("/platform/gpu-logs/01", headers=headers).status_code, 400)
+        self.assertEqual(self.client.get("/platform/gpu-logs/12?from=admin", headers=headers).status_code, 400)
+        self.request.return_value = {"ok": False, "code": "unavailable", "message": "로그를 확인할 수 없습니다."}
+        self.assertEqual(self.client.get("/platform/gpu-logs/12", headers=headers).status_code, 503)
+        self.request.return_value = {"ok": False, "code": "forbidden", "message": "작업을 볼 권한이 없습니다."}
+        self.assertEqual(self.client.get("/platform/gpu-logs/12", headers=headers).status_code, 403)
+        self.request.reset_mock()
+        self.assertEqual(self.client.get("/platform/gpu-logs/12", headers=self.headers).status_code, 403)
+        self.request.assert_not_called()
+
+    def test_gpu_log_stream_emits_frames_and_ends_when_container_exits(self):
+        headers = self.model_headers()
+        self.request.side_effect = None
+        self.request.return_value = {"ok": True, "lease_id": 12, "lines": [{"ts": 5, "text": "done work"}],
+                                     "running": False, "exit_code": 0}
+        response = self.client.get("/platform/gpu-logs/12/stream", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"].split(";")[0], "text/event-stream")
+        self.assertEqual(response.headers["x-accel-buffering"], "no")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertIn('"type": "lines"', response.text)
+        self.assertIn('"type": "done"', response.text)
+        payload = self.request.call_args.args[0]
+        self.assertEqual(payload["action"], "platform-gpu-log-tail")
+        self.assertEqual(payload["data"], {"lease_id": 12})
+
+    def test_gpu_log_stream_resumes_from_cursor_and_validates_it(self):
+        headers = self.model_headers()
+        self.request.side_effect = None
+        self.request.return_value = {"ok": True, "lease_id": 12, "lines": [], "running": False, "exit_code": 0}
+        response = self.client.get("/platform/gpu-logs/12/stream?after=1767225601000000&seen=2", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.request.call_args.args[0]["data"], {"lease_id": 12, "after": 1767225601000000})
+        self.request.reset_mock()
+        self.assertEqual(self.client.get("/platform/gpu-logs/12/stream?after=0&seen=0", headers=headers).status_code, 400)
+        self.assertEqual(self.client.get("/platform/gpu-logs/12/stream?after=abc", headers=headers).status_code, 400)
+        self.assertEqual(self.client.get("/platform/gpu-logs/12/stream?seen=1", headers=headers).status_code, 400)
+        self.request.assert_not_called()
+        self.request.return_value = {"ok": False, "code": "unavailable", "message": "로그를 확인할 수 없습니다."}
+        self.assertIn('"type": "error"', self.client.get("/platform/gpu-logs/12/stream", headers=headers).text)
+
+
+class GpuLogTailTests(unittest.TestCase):
+    """The stream resume point: --since repeats the boundary timestamp and rows can share it."""
+
+    def setUp(self):
+        import platform_ui
+        self.merge = platform_ui.merge_log_tail
+
+    def test_first_batch_sets_the_resume_point(self):
+        lines = [{"ts": 5, "text": "a"}, {"ts": 5, "text": "b"}, {"ts": 7, "text": "c"}]
+        emitted, cursor, seen = self.merge(None, 0, lines)
+        self.assertEqual([item["text"] for item in emitted], ["a", "b", "c"])
+        self.assertEqual((cursor, seen), (7, 1))
+
+    def test_boundary_rows_already_on_screen_are_skipped(self):
+        lines = [{"ts": 7, "text": "c"}, {"ts": 7, "text": "d"}, {"ts": 9, "text": "e"}]
+        emitted, cursor, seen = self.merge(7, 1, lines)
+        self.assertEqual([item["text"] for item in emitted], ["d", "e"])
+        self.assertEqual((cursor, seen), (9, 1))
+
+    def test_a_grown_boundary_group_and_repeated_polls_stay_exact(self):
+        emitted, cursor, seen = self.merge(7, 2, [{"ts": 7, "text": "c"}, {"ts": 7, "text": "d"}])
+        self.assertEqual(emitted, [])
+        self.assertEqual((cursor, seen), (7, 2))
+        lines = [{"ts": 7, "text": "c"}, {"ts": 7, "text": "d"}, {"ts": 7, "text": "f"}]
+        emitted, cursor, seen = self.merge(7, 2, lines)
+        self.assertEqual([item["text"] for item in emitted], ["f"])
+        self.assertEqual((cursor, seen), (7, 3))
+
+    def test_empty_replies_never_move_the_resume_point(self):
+        self.assertEqual(self.merge(None, 0, []), ([], None, 0))
+        self.assertEqual(self.merge(7, 2, []), ([], 7, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

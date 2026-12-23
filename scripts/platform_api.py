@@ -175,6 +175,18 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         if gpu_runtime is None:
             raise GpuQueueUnavailable("GPU 작업 로그를 확인할 수 없습니다.")
         return {"ok": True, "lease_id": lease["id"], "logs": gpu_runtime.logs(lease["service_id"], lease["id"])}
+    if action == "platform-gpu-log-tail" and {"lease_id"} <= set(data) <= {"lease_id", "after"}:
+        from platform_sandbox import RuntimeRefused
+        lease = GpuQueue(store, available=gpu_enabled).owned(principal, data["lease_id"])
+        if gpu_runtime is None:
+            raise GpuQueueUnavailable("GPU 작업 로그를 확인할 수 없습니다.")
+        after = data.get("after")
+        if after is not None and (type(after) is not int or not 0 < after <= 10 ** 16):
+            raise ValueError("Invalid cursor")
+        try:
+            return {"ok": True, "lease_id": lease["id"], **gpu_runtime.tail(lease["service_id"], lease["id"], after)}
+        except RuntimeRefused:
+            return {"ok": False, "code": "unavailable", "message": "로그를 확인할 수 없습니다."}
     if action == "platform-gpu-history" and "page" in data and not set(data) - {"page", "service", "status", "from", "to"}:
         history = GpuQueue(store).history(principal, data["page"], service=data.get("service", ""), status=data.get("status", ""),
                                           start=data.get("from", ""), end=data.get("to", ""))

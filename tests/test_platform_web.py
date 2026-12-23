@@ -243,6 +243,33 @@ class PlatformWebTests(unittest.TestCase):
             self.assertEqual(self.client.get(path, headers=member).status_code, 403)
             self.assertEqual(self.client.get(path, headers={**gateway, **self.headers}).status_code, 204)
 
+    def test_queue_log_button_links_to_the_dedicated_log_page(self):
+        import json
+        from datetime import timedelta
+        from unittest.mock import Mock
+
+        from platform_builtin_gpu import BuiltinRuntime
+        from platform_state import timestamp, utcnow
+
+        store = self.dispatcher._get_store()
+        runtime = BuiltinRuntime(POLICY, Mock(), store, Mock(), {"services": {"llamacpp": {}}},
+                                 project="test", compose={})
+        proof = {"gpu": "test", "targets": {"llamacpp": ["id"]}}
+        runtime._proof = Mock(return_value=proof)
+        self.dispatcher.gpu_runtime, self.dispatcher.gpu_enabled = runtime, True
+        self.client.get("/platform/queue", headers=self.headers)
+        headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        self.assertEqual(self.client.post("/platform/gpu-request", headers=headers,
+                                          data={"id": "builtin:llamacpp", "minutes": "60"}).status_code, 200)
+        with store.transaction() as db:
+            lease = db.execute("SELECT id FROM leases").fetchone()
+            db.execute("UPDATE leases SET status='ready', expires_at=? WHERE id=?",
+                       (timestamp(utcnow() + timedelta(minutes=5)), lease["id"]))
+            db.execute("UPDATE builtin_gpu_leases SET workload=? WHERE lease_id=?", (json.dumps(proof), lease["id"]))
+        page = self.client.get("/platform/queue", headers=self.headers)
+        self.assertIn(f'/platform/gpu-logs/{lease["id"]}?from=queue', page.text)
+        self.assertNotIn('action="/platform/gpu-logs"', page.text)
+
     def test_local_image_selection_and_registration(self):
         image = 'sha256:' + 'f' * 64
         self.dispatcher.image_lister = lambda: {'ids': [image], 'truncated': False}

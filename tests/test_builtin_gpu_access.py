@@ -59,6 +59,20 @@ class BuiltinJobTests(unittest.TestCase):
         self.assertEqual(self.runtime.drain("builtin:gpu-smoke", self.lease), "idle")
         self.assertTrue(self.runtime.stop("builtin:gpu-smoke", self.lease))
 
+    def test_builtin_tail_streams_the_bound_container_logs(self):
+        self.container("running")
+        self.runtime.command = Mock(return_value="2026-01-01T00:00:01.000000001Z hi\n")
+        result = self.runtime.tail("builtin:gpu-smoke", self.lease, None)
+        self.assertTrue(result["running"])
+        self.assertEqual(result["lines"], [{"ts": 1767225601000000, "text": "hi"}])
+        self.assertEqual(self.runtime.command.call_args.args[0][:3], ("logs", "--tail", "200"))
+        self.runtime.tail("builtin:gpu-smoke", self.lease, 1767225601000000)
+        self.assertEqual(self.runtime.command.call_args.args[0][1:3], ("--since", "1767225601.000000000"))
+        self.container("exited", 3)
+        result = self.runtime.tail("builtin:gpu-smoke", self.lease, None)
+        self.assertFalse(result["running"])
+        self.assertEqual(result["exit_code"], 3)
+
 
 class BuiltinAccessTests(unittest.TestCase):
     def test_companion_can_finish_accepted_jobs_before_primary_admission_closes(self):

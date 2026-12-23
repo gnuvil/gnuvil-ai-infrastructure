@@ -5,7 +5,7 @@ removes containers. All commands are injectable for offline tests.
 """
 from contextlib import closing
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
@@ -25,6 +25,7 @@ from platform_state import role, timestamp, utcnow, validate_spec
 from service_runtime import hold_drain_services, probe
 
 GPU_LABEL = 'org.gnuvil.gpu.lease'
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 GPU_UUID = re.compile(r'GPU-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}\Z')
 
 
@@ -339,6 +340,43 @@ class GpuDockerRuntime(SandboxRuntime):
         obj = self._owned(service_id, lease_id)
         text = self.command(('logs', '--tail', '200', '--', obj['Id']), timeout=3, max_output=65536, combine_stderr=True)
         return ''.join(c for c in text if c in '\n\t' or ord(c) >= 32 and ord(c) != 127)
+
+    def _log_lines(self, container_id, after):
+        """docker logs --timestamps rows as {ts: microseconds since epoch, text}.
+
+        `after` resumes with --since, which Docker accepts as seconds[.nanoseconds].
+        The fractional part is truncated to microseconds so the cursor never runs
+        ahead of the source; --since re-includes the boundary row and the portal
+        skips the rows a viewer already has.
+        """
+        args = ('logs', '--tail', '200', '--timestamps', '--', container_id)
+        if after is not None:
+            seconds, microseconds = divmod(after, 1000000)
+            args = ('logs', '--since', f'{seconds}.{microseconds * 1000:09d}', '--timestamps', '--', container_id)
+        text = self.command(args, timeout=3, max_output=65536, combine_stderr=True)
+        lines = []
+        for row in text.split('\n'):
+            if not row:
+                continue
+            stamp, _, body = row.partition(' ')
+            base, _, fraction = stamp.partition('.')
+            try:
+                moment = datetime.fromisoformat(base.replace('Z', '+00:00'))
+            except ValueError:
+                continue
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            delta = moment - EPOCH
+            lines.append({'ts': delta.days * 86400000000 + delta.seconds * 1000000 + moment.microsecond
+                          + (int((fraction + '000000')[:6]) if fraction else 0),
+                          'text': ''.join(c for c in body if c == '\t' or ord(c) >= 32 and ord(c) != 127)})
+        return lines
+
+    def tail(self, service_id, lease_id, after):
+        obj = self._owned(service_id, lease_id)
+        state = obj.get('State') or {}
+        return {'lines': self._log_lines(obj['Id'], after), 'running': state.get('Status') == 'running',
+                'exit_code': state.get('ExitCode')}
 
     def cleanup_plan(self, service_id, lease_id):
         obj = self._owned(service_id, lease_id)

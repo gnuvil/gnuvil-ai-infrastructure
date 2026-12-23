@@ -390,3 +390,12 @@ class BuiltinRuntime(GpuDockerRuntime):
         container_id = self._owned_builtin(row)["targets"][row["service"]][0]
         output = self.command(("logs", "--tail", "200", "--", container_id), timeout=3, max_output=65536, combine_stderr=True)
         return "".join(c for c in output if c in "\n\t" or c.isprintable())
+
+    def tail(self, service_id, lease_id, after):
+        row = self._binding(lease_id)
+        if row is None:
+            return super().tail(service_id, lease_id, after)
+        container_id = self._owned_builtin(row)["targets"][row["service"]][0]
+        state = self._inspect(container_id).get("State") or {}
+        return {"lines": self._log_lines(container_id, after), "running": state.get("Status") == "running",
+                "exit_code": state.get("ExitCode")}

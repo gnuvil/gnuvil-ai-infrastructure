@@ -55,7 +55,7 @@
           <form action="/platform/gpu-extend" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><input type="hidden" name="expected_extensions" value="{{ lease.extensions }}"><button class="btn btn-secondary" id="lease-extend" type="submit" {% if lease.extend_block %}disabled{% endif %}>{{ icon('clock') }}{{ gpu_queue.extension_minutes|minutes }} 연장</button></form>
           <form action="/platform/gpu-release" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-release" type="submit" data-confirm="사용권을 일찍 반환할까요? 진행 중인 작업을 마친 뒤 서비스를 종료하고 다음 차례로 넘깁니다.">{{ icon('check') }}조기 반환 요청</button></form>
         {% endif %}
-        {% if gpu_queue.available and lease.can_manage and lease.has_workload %}<form action="/platform/gpu-logs" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-ghost" id="lease-logs" type="submit">{{ icon('terminal') }}GPU 작업 로그 보기</button></form>{% endif %}
+        {% if gpu_queue.available and lease.can_manage and lease.has_workload %}<a class="btn btn-ghost" href="/platform/gpu-logs/{{ lease.id }}?from=queue">{{ icon('terminal') }}GPU 작업 로그 보기</a>{% endif %}
         {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' %}<form action="/platform/gpu-recover" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-recover" type="submit">{{ icon('wrench') }}종료 상태 확인 및 복구</button></form>{% endif %}
       </div>
       {% if lease.own and lease.visibility is defined and lease.status in ['ready', 'recovery_required'] %}

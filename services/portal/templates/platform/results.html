@@ -1,11 +1,5 @@
 {% from 'ui/icons.html' import icon %}
 {% from 'ui/macros.html' import alert %}
-{% if gpu_logs %}
-<section class="card card-body" aria-labelledby="gpu-logs-title" data-reveal tabindex="-1">
-  <div class="card-header"><div><h2 id="gpu-logs-title" class="card-title">{{ icon('terminal') }}GPU 작업 #{{ gpu_logs.lease_id }} 로그</h2><p class="card-desc">최근 출력입니다. 서비스가 기록한 민감한 정보가 포함될 수 있습니다.</p></div></div>
-  <pre class="code"><code>{{ gpu_logs.logs }}</code></pre>
-</section>
-{% endif %}
 {% if inspection %}
 <section class="card card-body" aria-labelledby="inspection-title" data-reveal tabindex="-1">
   <div class="card-header"><h2 id="inspection-title" class="card-title">{{ icon('search') }}로컬 이미지 검사 결과</h2></div>
