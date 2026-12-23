@@ -389,6 +389,8 @@ def refuse_lease_conflict(*, starting):
 
 def transition(project, service, policy, config, *, confirm_stop=False, safe=False, confirm_switch=False, guard=None):
     """Maintenance switch under the shared GPU lock. Members use the lease scheduler instead."""
+    if service == "gpu-heater":
+        raise ControlRefused("난방은 포털의 GPU 사용권으로만 실행할 수 있습니다.")
     if service in START_BLOCKS:
         raise ControlRefused(START_BLOCKS[service])
     if service in {"strata", "polystrata"} and (reason := strata_memory_block(service)):

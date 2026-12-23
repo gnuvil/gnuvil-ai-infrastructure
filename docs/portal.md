@@ -2,7 +2,7 @@
 
 동아리원이 브라우저에서 GPU 사용 시간을 예약하고, 자기 차례에 AI 웹 화면에 접속하는 공통 진입점이다. 서비스를 직접 시작·종료·전환하는 버튼은 없으며 GPU 서비스는 사용권 스케줄러만 시작한다. 자체 회원가입, 사용자 DB, 관리자 웹 화면은 없다. 개별 AI 서비스의 인증과 사용자 데이터 격리는 별도다.
 
-포털에는 `gpu-smoke`, ComfyUI, llama.cpp를 표시한다. ComfyUI와 llama.cpp는 Health Check 또는 `ready_url`로 준비 상태를 확인하고, 전용 Unix 소켓으로 작업 상태와 안전한 종료 가능 여부를 확인한다.
+포털에서 GPU 진단, ComfyUI, llama.cpp와 [동아리방 난방](../services/gpu-heater/README.md) 등을 예약할 수 있다. ComfyUI와 llama.cpp는 Health Check 또는 `ready_url`로 준비 상태를 확인하고, 전용 Unix 소켓으로 작업 상태와 안전한 종료 가능 여부를 확인한다.
 
 실제 VM의 LAN TLS 배포는 [배포 기록](portal-deployment.md)을 따른다. `portal_lan_enabled=true`, `portal_lan_address`로 선택적으로 활성화한다.
 

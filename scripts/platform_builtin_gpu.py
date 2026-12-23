@@ -14,7 +14,7 @@ from service_runtime import (ControlRefused, TakedownRefused, drain_services, ho
                              http_ready, lifecycle_probes, probe)
 
 NAMES = {"polystrata": POLYSTRATA["card"]["name"], "strata": STRATA["card"]["name"], "comfyui": "ComfyUI · Image AI Studio", "llamacpp": "llama.cpp", "bitda": "빚다 (2D → 3D)",
-         "gpu-smoke": "GPU 진단 (gpu-smoke)"}
+         "gpu-smoke": "GPU 진단 (gpu-smoke)", "gpu-heater": "동아리방 난방 (GPU 부하)"}
 # A web page fires many requests at once. Re-inspecting the containers for each one
 # exceeded the portal's 4 s budget while a model loaded, so a confirmed container
 # match is reused briefly; lease scope, owner, state and expiry are read every time.
@@ -272,6 +272,29 @@ class BuiltinRuntime(GpuDockerRuntime):
             raise RuntimeRefused("built-in workload failed to become ready")
         return "starting"
 
+    def _update_heater(self, lease_id, container_id):
+        # The job starts cold. Only a verified, live lease can permit another short
+        # burst. Return, expiry and controller failure all stop renewal.
+        with closing(self.store.connect()) as db:
+            lease = db.execute("""SELECT status, expires_at FROM leases WHERE id=?
+                                  AND service_id='builtin:gpu-heater'""", (lease_id,)).fetchone()
+        if not lease:
+            return
+        if lease["status"] == "draining":
+            # Also handles return between readiness and the first permit.
+            permit = "stop"
+        elif lease["status"] == "ready" and lease["expires_at"]:
+            now = utcnow()
+            deadline = min(datetime.fromisoformat(lease["expires_at"]), now + timedelta(seconds=20))
+            if deadline <= now:
+                return
+            permit = str(int(deadline.timestamp()))
+        else:
+            return
+        self.command(("exec", "--", container_id, "sh", "-ec",
+                      'echo "$1" > /tmp/permit.new && mv /tmp/permit.new /tmp/permit',
+                      "heater", permit), timeout=3)
+
     def work_result(self, service_id, lease_id):
         row = self._binding(lease_id)
         if row is None:
@@ -281,6 +304,8 @@ class BuiltinRuntime(GpuDockerRuntime):
         states = [self._inspect(values[0])["State"] for values in proof["targets"].values()]
         if all(state["Status"] == "running" for state in states):
             if job:
+                if row["service"] == "gpu-heater":
+                    self._update_heater(lease_id, proof["targets"]["gpu-heater"][0])
                 self._record(lease_id, "running")
                 return "running"
             active = [probe(item) for item in lifecycle_probes(self._spec(row["service"]))]

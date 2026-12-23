@@ -1,6 +1,7 @@
 ---
 name: gnuvil-ai
 include:
+  - ./services/gpu-heater/compose.yaml
   - ./services/gpu-smoke/compose.yaml
   - ./services/portal/compose.yaml
   - ./services/live2d/compose.yaml
