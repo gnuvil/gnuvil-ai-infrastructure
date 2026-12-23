@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import threading
 from collections import deque
 from contextvars import ContextVar
@@ -14,9 +15,17 @@ _next_event_id = 1
 _active_request_event_id: ContextVar[int | None] = ContextVar("active_request_event_id", default=None)
 
 
+def request_log_enabled() -> bool:
+    """STUDIO_REQUEST_LOG=off keeps prompts out of both the console log and the request dashboard."""
+    return os.environ.get("STUDIO_REQUEST_LOG", "on").strip().lower() not in {"off", "0", "false", "no"}
+
+
 def log_generation_request(endpoint: str, settings: Any, **extra: Any) -> dict[str, Any]:
     """Keep a bounded in-memory request feed and print it to the Uvicorn console."""
     global _next_event_id
+    if not request_log_enabled():
+        _active_request_event_id.set(None)
+        return {"endpoint": endpoint}
     if hasattr(settings, "model_dump"):
         payload = settings.model_dump(mode="json")
     elif isinstance(settings, dict):
