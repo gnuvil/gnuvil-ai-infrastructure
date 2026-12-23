@@ -29,6 +29,37 @@ class PlatformApiTests(unittest.TestCase):
     def call(self, action, data, **identity):
         return handle(self.store, req(action, data, **identity), SECRET)
 
+    def test_image_worker_retries_transient_and_escalates_unexpected(self):
+        dispatcher = Dispatcher(Path(self.temp.name) / "image.db", POLICY, SECRET)
+        calls = []
+
+        class StubWorker:
+            def tick(self):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise BlockingIOError()
+                raise OSError("boom")
+
+        dispatcher.run_image_worker(StubWorker())
+        self.assertEqual(dispatcher.image_worker_failure, "OSError")
+        self.assertIsNone(dispatcher.image_worker)
+        self.assertEqual(len(calls), 2)
+
+    def test_image_worker_transient_error_does_not_escalate(self):
+        dispatcher = Dispatcher(Path(self.temp.name) / "image2.db", POLICY, SECRET)
+        stop = threading.Event()
+        calls = []
+
+        class StubWorker:
+            def tick(self):
+                calls.append(1)
+                stop.set()
+                raise BlockingIOError()
+
+        dispatcher.run_image_worker(StubWorker(), stop)
+        self.assertIsNone(dispatcher.image_worker_failure)
+        self.assertEqual(len(calls), 1)
+
     def test_dispatcher_fails_closed_before_database_creation(self):
         path = Path(self.temp.name) / "dispatcher.db"
         dispatcher = Dispatcher(path, POLICY, SECRET)

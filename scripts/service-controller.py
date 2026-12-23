@@ -441,6 +441,10 @@ class Server(socketserver.ThreadingUnixStreamServer):
         if failure:
             LOG.critical("GPU worker failed (%s); exiting for service restart", failure)
             raise SystemExit(1)
+        image_failure = getattr(self.controller.platform, "image_worker_failure", None)
+        if image_failure:
+            LOG.critical("Image worker failed (%s); exiting for service restart", image_failure)
+            raise SystemExit(1)
 
 
 def main():
