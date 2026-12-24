@@ -56,6 +56,8 @@ class UpscaleEndpointTests(unittest.IsolatedAsyncioTestCase):
         client = patch.object(upscale, "comfyui_client").start()
         client.is_available = AsyncMock(return_value=True)
         client.get_upscale_models = AsyncMock(return_value=MODELS)
+        client.get_checkpoints = AsyncMock(return_value=[])
+        patch.object(upscale.db, "recent_image_models", return_value=[]).start()
         client.upload_image = AsyncMock(return_value={"name": "upscale_src.png"})
         self.create = patch.object(upscale.db, "create_generation", return_value=77).start()
         self.enqueue = patch.object(upscale.queue_service, "enqueue", AsyncMock()).start()
@@ -66,7 +68,7 @@ class UpscaleEndpointTests(unittest.IsolatedAsyncioTestCase):
         path = self.dir / f"src_{width}x{height}.png"
         Image.new("RGB", (width, height)).save(path)
         patch.object(upscale.db, "get_generation", return_value={
-            "id": 5, "image_path": f"/outputs/{path.name}", "media_type": "image", "prompt": "1girl"}).start()
+            "id": 5, "image_path": f"/outputs/{path.name}", "media_type": "image", "model": None, "prompt": "1girl"}).start()
         patch.object(upscale.output_files, "find_result", return_value=path).start()
 
     async def test_generation_is_queued_at_the_requested_size(self):

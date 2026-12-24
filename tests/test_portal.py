@@ -773,6 +773,7 @@ class UnixTransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="gnuvil-", dir="/private/tmp") as directory:
             path = str(Path(directory) / "controller.sock")
             controller = Mock()
+            controller.platform.gpu_worker_failure = controller.platform.image_worker_failure = None
             controller.snapshot.return_value = {"services": {}, "metrics": {}}
             try:
                 server = controller_module.Server(path, controller)
@@ -1190,7 +1191,9 @@ class WebTests(unittest.TestCase):
             response = self.client.get("/services", headers=self.headers)
         self.assertNotIn('href="https://ai.example"', response.text)
         self.assertIn("&lt;script&gt;", response.text)
-        self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
+        origins = web.SETTINGS.get("embed_origins", [])
+        ancestors = "'self' " + " ".join(origins) if origins else "'none'"
+        self.assertIn(f"frame-ancestors {ancestors};", response.headers["content-security-policy"])
 
     def test_loopback_healthcheck_remains_available(self):
         response = self.client.get("http://127.0.0.1:8080/healthz")
