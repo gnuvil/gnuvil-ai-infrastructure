@@ -25,6 +25,19 @@ class MemberStorage:
         volume = self._verified_volume(service_id)
         return volume[0] if volume else None
 
+    def pending(self, service_id):
+        """A fixed, empty marker in a verified per-service volume. Never read its contents."""
+        directory = self.source(service_id)
+        if not directory:
+            raise RuntimeRefused("service storage unavailable")
+        try:
+            entry = (Path(directory) / ".gnuvil-ready").lstat()
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(entry.st_mode):
+            raise RuntimeRefused("invalid pending marker")
+        return True
+
     def usage(self, service_id):
         volume = self._verified_volume(service_id)
         if volume is None:

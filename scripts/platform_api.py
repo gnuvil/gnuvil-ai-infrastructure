@@ -66,6 +66,8 @@ def admin_audit(store, principal):
             SELECT 'revision' AS kind, service_id AS target, id AS object_id, status AS outcome,
                    decided_by AS actor_uid, decided_at AS recorded_at
               FROM service_revisions WHERE decided_at IS NOT NULL AND decided_by IS NOT NULL
+            UNION ALL SELECT 'shared', s.name, s.id, a.action, a.actor_uid, a.recorded_at
+              FROM shared_audit a JOIN shared_schedules s ON s.id=a.schedule_id
             UNION ALL SELECT 'deletion', service_id, id, status, decided_by, decided_at
               FROM service_deletion_requests WHERE decided_at IS NOT NULL AND decided_by IS NOT NULL
             UNION ALL SELECT 'cpu_retry', 'CPU', run_id, 'requested', actor_uid, requested_at FROM cpu_retry_events
@@ -142,6 +144,20 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         if action == "platform-image-download-clear" and set(data) == {"id", "confirmed"} and data["confirmed"] is True:
             image_worker.clear_uncertain(principal, data["id"])
             return {"ok": True}
+    if action in {"platform-shared-list", "platform-shared-change"}:
+        from platform_shared import SharedSchedules
+        if role(principal, store.policy) != "admin":
+            raise PermissionError
+        shared = SharedSchedules(store, gpu_runtime)
+        if action == "platform-shared-list" and not data:
+            return {"ok": True, "available": gpu_enabled, **shared.snapshot(principal)}
+        if action == "platform-shared-change":
+            if not gpu_enabled and data.get("action") not in {"pause", "skip"}:
+                raise FeatureDisabled("GPU 실행기를 확인하세요.")
+            guarded = updater and data.get("action") not in {"pause", "skip", "preview"}
+            with updater.reservation_admission() if guarded else nullcontext():
+                return {"ok": True, **shared.change(principal, data)}
+        raise ValueError("Invalid schedule request")
     if action == "platform-gpu-queue" and data == {}:
         return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)}
     if action == "platform-gpu-availability" and set(data) == {"day", "minutes"}:
@@ -462,7 +478,7 @@ class Dispatcher:
                 runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy, web_services=web_services, storage=storage)
             else:
                 runtime = GpuDockerRuntime(self.policy, identity, store, gpu, gpu_policy)
-            scheduler = Scheduler(store, runtime)
+            scheduler = Scheduler(store, runtime, self.updater)
         except Exception as error:
             logging.getLogger("gnuvil.controller").error("GPU worker unavailable: %s", type(error).__name__)
             return False

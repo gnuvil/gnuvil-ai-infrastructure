@@ -19,6 +19,7 @@ CODE = re.compile(r"[A-Za-z0-9_-]{1,512}\Z")
 
 
 NOTICE_TEXT = {
+    "shared_failed": "공용 작업의 실행 일정을 확인해 주세요",
     "reserved": "GPU 시간 지정 예약이 등록되었습니다",
     "reservation_upcoming": "GPU 예약 시작이 임박했습니다",
     "reservation_delayed": "GPU 예약 시작이 지연되었습니다",

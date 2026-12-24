@@ -28,7 +28,7 @@
       <div class="lease-detail">
         <div class="stack-sm">
           <div class="lease-service">{{ lease.service_name }}</div>
-          <p class="muted small break">{% if lease.own %}내가 사용 중{% else %}{{ lease.holder_name ~ '님' if lease.holder_name else '다른 회원' }}{% if role == 'admin' %} · {{ lease.owner_uid }}{% endif %}{% endif %}</p>
+          <p class="muted small break">{% if lease.organization %}동아리 공용 작업{% elif lease.own %}내가 사용 중{% else %}{{ lease.holder_name ~ '님' if lease.holder_name else '다른 회원' }}{% if role == 'admin' %} · {{ lease.owner_uid }}{% endif %}{% endif %}</p>
           {% if lease.status == 'ready' and lease.expires_at and gpu_queue.available %}
             <div><span class="muted small">남은 시간</span><div class="lease-remaining" data-countdown="{{ lease.expires_at }}">{{ lease_view.minutes_remaining|minutes }}</div></div>
             {% if lease_view.progress is not none %}<progress class="progress" max="100" value="{{ lease_view.progress }}" aria-label="사용 시간 경과 비율"></progress>{% endif %}
@@ -45,7 +45,7 @@
         </dl>
       </div>
       <div class="lease-actions">
-        {% if lease.own and lease.builtin_key in ('strata', 'polystrata') and lease.status == 'ready' %}
+        {% if (lease.own or (lease.organization and lease.can_access)) and lease.builtin_key in ('strata', 'polystrata') and lease.status == 'ready' %}
           <a class="btn btn-primary" href="/{{ lease.builtin_key }}/" target="_blank" rel="noopener noreferrer">{{ icon('external') }}{{ 'PolyStrata' if lease.builtin_key == 'polystrata' else 'Strata' }} 채팅 열기</a>
         {% endif %}
         {% if lease.can_access and lease.status in ['ready', 'recovery_required'] and member_domain and lease.service_id in (gpu_queue.web_services or []) %}

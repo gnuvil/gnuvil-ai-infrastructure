@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 
 from identity import proxy_profile_field
 from platform_auth import authenticate
-from platform_state import SERVICE_ID, role as principal_role, validate_policy, validate_spec
+from platform_state import KST, SERVICE_ID, role as principal_role, validate_policy, validate_spec
 from service_config import load_yaml
 from strata_ui import configure_strata
 
@@ -110,6 +110,8 @@ def lease_view(result, now=None):
     view["next"] = waiting[0] if waiting else None
     view["mine"] = [(position, lease) for position, lease in enumerate(waiting, 1) if lease.get("own")]
     blocks = []
+    view["shared_windows"] = result.get("shared_windows", [])
+    view["has_shared"] = any(item.get("organization") for item in [active or {}, *result.get("reservations", [])])
     if active:
         expires, started = _instant(active.get("expires_at")), _instant(active.get("started_at"))
         if result.get("available") and active.get("status") == "ready" and expires:
@@ -117,7 +119,7 @@ def lease_view(result, now=None):
             if started and expires > started:
                 view["progress"] = min(100, max(0, round((now - started) / (expires - started) * 100)))
         length = view["minutes_remaining"] if view["minutes_remaining"] is not None else active.get("requested_minutes", 0)
-        blocks.append({"kind": "mine" if active.get("own") else "active", "length": max(1, length),
+        blocks.append({"kind": "shared" if active.get("organization") else "mine" if active.get("own") else "active", "length": max(1, length),
                        "title": f"{active.get('service_name')} · {_who(active)} · 사용 중", "name": active.get("service_name"),
                        "who": _who(active), "note": "사용 중", "minutes": None,
                        "ends_at": active.get("expires_at") if view["minutes_remaining"] is not None else None})
@@ -141,7 +143,7 @@ def lease_view(result, now=None):
         for lease in result.get("reservations", []):
             start, end = _instant(lease.get("scheduled_at")), _instant(lease.get("scheduled_end"))
             if start and end:
-                ranges.append((start, end, {"kind": "reserved", "name": lease["service_name"], "who": _who(lease),
+                ranges.append((start, end, {"kind": "shared" if lease.get("organization") else "reserved", "name": lease["service_name"], "who": _who(lease),
                                            "starts_at": lease["scheduled_at"], "ends_at": lease["scheduled_end"],
                                            "title": f"{lease['service_name']} · {_who(lease)} · 시간 지정 예약"}))
         horizon = min(720, max([120, *(ceil((end - now).total_seconds() / 60) for _, end, _ in ranges)]))
@@ -208,6 +210,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     templates.env.globals["nav_state"] = nav_state
     templates.env.globals["viewer_name"] = display_name
     templates.env.filters["minutes"] = humanize_minutes
+    templates.env.filters["kst"] = lambda value: _instant(value).astimezone(KST).strftime("%m.%d %H:%M") if value else "—"
     templates.env.filters["mib"] = humanize_mib
 
     def identity(request, *, gateway=False):
@@ -310,6 +313,9 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         response.headers["X-Portal-Page"] = {"my": "/platform", "new": "/platform/new", "jobs": "/platform/jobs",
                                                 "admin": "/platform/admin", "queue": "/platform/queue", "settings": "/platform/settings",
                                                 "detail": "/platform"}[section]
+        return with_cookie(response, csrf)
+
+    def with_cookie(response, csrf):
         if embed_origins:
             response.set_cookie(COOKIE, csrf, httponly=True, secure=True, samesite="none", path="/")
             prefix = f"{COOKIE}=".encode()
@@ -408,6 +414,54 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     @app.get("/platform/admin", response_class=HTMLResponse)
     async def platform_admin(request: Request):
         return await page(request, section="admin")
+
+    @app.get("/platform/admin/schedules", response_class=HTMLResponse)
+    @app.post("/platform/admin/schedules", response_class=HTMLResponse)
+    async def platform_schedules(request: Request, copy: str = ""):
+        if nav_state(request)["role"] != "admin":
+            return HTMLResponse("운영진 권한이 필요합니다.", status_code=403)
+        message, status, values, preview = "", 200, {}, []
+        try:
+            if request.method == "POST":
+                fields = await form(request)
+                action = fields.get("action")
+                if action in {"create", "preview"}:
+                    values = dict(fields)
+                    start = fields.pop("start_clock", "")
+                    days = [str(n) for n in range(1, 8) if fields.pop(f"d{n}", "") == "on"]
+                    if not fields.get("cron", "").strip():
+                        if not days or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", start):
+                            return HTMLResponse("시작 시각과 요일을 확인하세요.", status_code=400)
+                        fields["cron"] = f"{int(start[3:])} {int(start[:2])} * * {','.join(days)}"
+                changed = await call(request, "platform-shared-change", fields)
+                if changed.get("code") == "forbidden":
+                    raise PermissionError
+                if changed.get("ok"):
+                    preview = changed.get("preview", [])
+                    if not preview:
+                        values = {}
+                        message = "공용 작업 일정을 반영했습니다."
+                else:
+                    status, message = 409, changed.get("message", "일정을 확인하세요.")
+            result = await call(request, "platform-shared-list", {})
+            if result.get("code") == "forbidden":
+                raise PermissionError
+            if not result.get("ok"):
+                raise OSError
+            if copy and request.method == "GET":
+                values = next((dict(rule) for rule in result["rules"] if str(rule["id"]) == copy), {})
+                values.update(start_day=result["today"], end_day="", exclusions="")
+        except PermissionError:
+            return HTMLResponse("운영진 권한이 필요합니다.", status_code=403)
+        except (OSError, TimeoutError, ValueError):
+            return HTMLResponse("공용 작업 요청과 연결 상태를 확인하세요.", status_code=503)
+        csrf = request.cookies.get(COOKIE) or secrets.token_urlsafe(32)
+        response = templates.TemplateResponse(request=request, name="platform_schedules.html",
+            context={"result": result, "csrf": csrf, "values": values, "preview": preview,
+                     "message": message, "message_tone": "warning" if status >= 400 else "success"},
+            status_code=status)
+        response.headers["X-Portal-Page"] = "/platform/admin/schedules"
+        return with_cookie(response, csrf)
 
     @app.get("/platform/admin/updates", response_class=HTMLResponse)
     @app.get("/platform/admin/updates/status", response_class=HTMLResponse)

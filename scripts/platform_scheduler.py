@@ -4,7 +4,7 @@ The runtime shares the existing host GPU lock, performs only graceful operations
 and positively identifies the managed workload.
 """
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta
 import json
 import logging
@@ -12,6 +12,8 @@ import re
 import subprocess
 
 from platform_sandbox import RuntimeRefused, StartDeferred, WorkloadChanged
+from platform_shared import SharedSchedules
+from platform_update import UpdateRefused
 from service_runtime import ControlRefused, TakedownRefused
 
 from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, gpu_drain_overdue, next_reservation, pending_reservations,
@@ -29,9 +31,11 @@ SELF_HEALING = frozenset({"runtime check failed", "controller restarted; verify 
 
 
 class Scheduler:
-    def __init__(self, store, runtime):
+    def __init__(self, store, runtime, updater=None):
         self.store = store
         self.runtime = runtime
+        self.shared = SharedSchedules(store, runtime)
+        self.updater = updater
         self.warned_drain_lease_id = None
         self.failing_since = {}
         self.heal_logged = set()
@@ -72,6 +76,15 @@ class Scheduler:
                 active = db.execute("""SELECT l.*, (SELECT min(e.recorded_at) FROM gpu_lease_events e
                     WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at
                     FROM leases l WHERE l.status IN ('starting','ready','draining','stopping','blocked','recovery_required')""").fetchone()
+                shared = db.execute("SELECT 1 FROM shared_schedules LIMIT 1").fetchone()
+            if shared:
+                try:
+                    with self.updater.reservation_admission() if self.updater else nullcontext():
+                        with self.store.transaction() as db:
+                            self.shared.reconcile(db, now)
+                except UpdateRefused:
+                    if not active:
+                        return
             if active:
                 self._active(active, now)
                 return_state = {"draining": "이전 작업의 안전한 종료를 기다리는 중입니다.",
@@ -171,24 +184,33 @@ class Scheduler:
                     # this shrinking gap, so filling the gap preserves its next slot.
                     row = next((item for item in waiting if allocation_minutes(
                         item, now + startup, start, shutdown, self.store.policy) is not None), None)
+                if not row and self.shared.limits["enabled"]:
+                    row = self.shared.candidate(db, now)
             if not row:
                 return
             lease = self._current(db, row["id"])
-            if not lease:
+            shared = row["shared_run_id"] is not None
+            if not lease or (shared and not self.shared.authorized(db, lease, now)):
                 db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=? AND status='queued'",
                            (timestamp(utcnow()), row["id"]))
+                return
+            if shared and not self.shared.check_start(db, row, now):
                 return
             # Preserve queue order and reservation deadlines during a temporary shortage.
             delay = getattr(self.runtime, "start_delay", None)
             if "builtin" in lease and delay and (reason := delay(lease["builtin"])):
                 if row["reservation_delay"] != reason:
                     self._defer_start(db, row, reason)
+                if shared:
+                    self.shared.defer(db, row, now)
                 return
             updated = db.execute("UPDATE leases SET status='starting', reservation_delay=NULL WHERE id=? AND status='queued'", (row["id"],))
             if updated.rowcount != 1:
                 return
+            if shared:
+                db.execute("UPDATE leases SET shared_claimed_at=? WHERE id=?", (timestamp(now), row["id"]))
         try:
-            authorized = self.runtime.is_current_member(lease["owner_uid"]) is True
+            authorized = shared or self.runtime.is_current_member(lease["owner_uid"]) is True
             ready = authorized and self.runtime.preflight(lease) is True
         except Exception:
             ready = False
@@ -202,11 +224,11 @@ class Scheduler:
             state = db.execute("SELECT status FROM leases WHERE id=?", (lease["id"],)).fetchone()
             if not state or state["status"] != "starting":
                 return
-            if current != lease:
+            current_time = utcnow() if realtime else now
+            if current != lease or (shared and not self.shared.authorized(db, lease, current_time)):
                 db.execute("UPDATE leases SET status='failed', reason='approval_changed', ended_at=? WHERE id=?",
                            (timestamp(utcnow()), lease["id"]))
                 return
-            current_time = utcnow() if realtime else now
             if row["scheduled_at"] and current_time >= reservation_end(row):
                 db.execute("UPDATE leases SET status='failed', reason=?, ended_at=? WHERE id=?",
                            ("예약 종료까지 서비스를 준비하지 못했습니다.", timestamp(current_time), row["id"]))
@@ -238,6 +260,8 @@ class Scheduler:
             except StartDeferred as exc:
                 # RAM can drop while membership and image checks are running.
                 self._defer_start(db, row, str(exc))
+                if shared:
+                    self.shared.defer(db, row, current_time)
             except Exception:
                 db.execute("UPDATE leases SET status='recovery_required', reason='start failed; inspect workload and GPU' WHERE id=?",
                            (lease["id"],))
@@ -460,6 +484,11 @@ class Scheduler:
                         else:
                             minutes = allocation_minutes(row, now, upcoming, shutdown, self.store.policy)
                             expires = now + timedelta(minutes=minutes or 0)
+                        if row["shared_run_id"]:
+                            minimum = db.execute("""SELECT s.minimum FROM shared_runs r JOIN shared_schedules s
+                                ON s.id=r.schedule_id WHERE r.id=?""", (row["shared_run_id"],)).fetchone()[0]
+                            if expires < now + timedelta(minutes=minimum):
+                                expires = now
                         if expires <= now:
                             db.execute("""UPDATE leases SET status='draining', reason='allocation window no longer fits', expires_at=?
                                 WHERE id=? AND status='starting'""", (timestamp(expires), lease_id))
