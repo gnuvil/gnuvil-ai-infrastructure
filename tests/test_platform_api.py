@@ -214,7 +214,7 @@ class PlatformApiTests(unittest.TestCase):
         path = str(Path(self.temp.name) / "controller.sock")
         dispatcher = Dispatcher(Path(self.temp.name) / "socket.db", POLICY, SECRET)
         try:
-            server = controller_module.Server(path, SimpleNamespace(platform=dispatcher))
+            server = controller_module.Server(path, SimpleNamespace(platform=dispatcher, host_gpu_state=lambda: "idle"))
         except PermissionError:
             self.skipTest("Sandbox denies Unix socket binding")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -228,6 +228,9 @@ class PlatformApiTests(unittest.TestCase):
                         return json.loads(stream.readline())
             self.assertEqual(send(req("platform-list", {}, token="forged"))["code"], "forbidden")
             self.assertFalse(send(req("platform-gpu-queue", {}))["available"])
+            self.assertEqual(send(req("platform-shared-list", {}))["code"], "forbidden")
+            self.assertEqual(send(req("platform-shared-change", {"action": "run", "id": "1"}))["code"], "forbidden")
+            self.assertFalse(send(req("platform-shared-list", {}, groups="gnuvil-admins"))["available"])
             self.assertEqual(send(req("platform-gpu-request", {"id": "missing", "minutes": 60}))["code"], "gpu_unavailable")
             from test_platform_discord import FakeOAuth
             dispatcher.discord_oauth = FakeOAuth()

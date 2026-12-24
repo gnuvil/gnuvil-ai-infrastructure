@@ -30,6 +30,7 @@ def validate_policy(policy):
     if isinstance(policy, dict):
         # An operator's checkout may still carry the retired CPU job section.
         policy = {key: value for key, value in policy.items() if key != "cpu_jobs"}
+        shared = policy.pop("shared_schedules", {"enabled": False})
     if not isinstance(policy, dict) or set(policy) != {"roles", "images", "resources", "leases", "execution_preview", "gpu_jobs"}:
         raise ValueError("잘못된 플랫폼 정책입니다.")
     roles, images, resources, leases = (policy[key] for key in ("roles", "images", "resources", "leases"))
@@ -92,7 +93,20 @@ def validate_policy(policy):
         bounded_int(reservations[key], 1, maximum, key)
     if 1440 % reservations["slot_minutes"]:
         raise ValueError("예약 시작 단위는 하루를 균등하게 나눠야 합니다.")
+    bounds = {"max_active_schedules": (20, 1, 50), "max_daily_gpu_minutes": (240, 1, 1440),
+              "max_weekly_gpu_minutes": (1260, 1, 10080), "max_runtime_minutes": (120, 1, 480),
+              "max_retries": (2, 0, 5)}
+    if (not isinstance(shared, dict) or set(shared) - set(bounds) - {"enabled", "notify_uids"}
+            or type(shared.get("enabled")) is not bool):
+        raise ValueError("공용 작업 정책을 확인하세요.")
+    recipients = shared.get("notify_uids", [])
+    if (not isinstance(recipients, list) or len(recipients) > 20
+            or any(not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9._:@-]{1,256}", uid) for uid in recipients)):
+        raise ValueError("공용 작업 알림 계정을 확인하세요.")
     normalized = deepcopy(policy)
+    normalized["shared_schedules"] = {"enabled": shared["enabled"], "notify_uids": sorted(set(recipients))}
+    for key, (default, low, high) in bounds.items():
+        normalized["shared_schedules"][key] = bounded_int(shared.get(key, default), low, high, key)
     normalized["leases"]["reservations"] = reservations
     normalized["gpu_jobs"]["drain_warning_seconds"] = warning
     normalized["leases"].setdefault("extend_while_others_wait", False)
@@ -191,6 +205,8 @@ def gpu_drain_overdue(lease, warning_seconds, now):
     return now >= threshold
 
 
+# Disjoint from Authentik's UID alphabet. Authorization also requires a bound run.
+ORGANIZATION = "동아리 공용"
 KST = timezone(timedelta(hours=9))
 GPU_ACTIVE = ("starting", "ready", "draining", "stopping", "blocked", "recovery_required")
 
@@ -231,12 +247,21 @@ def reservation_constraints(db, principal, policy, now):
             earliest = max(earliest, datetime.fromisoformat(active["expires_at"]) + shutdown)
         elif active["scheduled_at"]:
             earliest = max(earliest, reservation_end(active) + shutdown)
+            # Do not sell the deadline fallback between an early claim and
+            # runtime preflight. A deferred launch may still need that slot.
+            if active["status"] == "starting" and active["shared_run_id"]:
+                hold = db.execute("SELECT closes FROM shared_runs WHERE id=? AND reserve_at IS NOT NULL",
+                                  (active["shared_run_id"],)).fetchone()
+                if hold:
+                    earliest = max(earliest, datetime.fromisoformat(hold["closes"]) + shutdown)
         elif active["status"] == "starting":
             ready = now + startup
             allotted = allocation_minutes(active, ready, next_reservation(db), shutdown, policy)
             earliest = ready + timedelta(minutes=allotted or active["requested_minutes"]) + shutdown
         else:
             earliest = max(earliest, now + shutdown)
+    if principal is None:  # Organization bookings have their own aggregate budget.
+        return earliest, now + timedelta(days=settings["horizon_days"]), intervals, False
     count = db.execute("""SELECT count(*) FROM leases WHERE owner_uid=? AND status='queued'
                           AND scheduled_at IS NOT NULL""", (principal.uid,)).fetchone()[0]
     return earliest, now + timedelta(days=settings["horizon_days"]), intervals, count >= settings["max_per_member"]
@@ -373,6 +398,8 @@ def extension_blocker(db, row, policy, now):
     The web portal, Discord buttons and Discord notices all ask this one
     question so a notice never offers what the policy would refuse.
     """
+    if row["owner_uid"] == ORGANIZATION:
+        return "공용 작업은 연장할 수 없습니다."
     if row["status"] != "ready":
         return "사용 중인 사용권만 연장할 수 있습니다."
     if row["extensions"] >= policy["leases"]["max_extensions"]:
@@ -443,7 +470,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(30):
+            if version not in range(31):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -801,6 +828,38 @@ class Store:
                     if column not in columns:
                         db.execute(f"ALTER TABLE leases ADD COLUMN {column} {definition}")
                 db.execute("PRAGMA user_version=29")
+                version = 29
+            if version == 29:
+                db.execute("""CREATE TABLE IF NOT EXISTS shared_schedules (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL, service_id TEXT NOT NULL,
+                    revision_id INTEGER REFERENCES service_revisions(id),
+                    cron TEXT NOT NULL, start_day TEXT NOT NULL, end_day TEXT NOT NULL,
+                    exclusions TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('fixed','window','deadline')),
+                    end_clock TEXT NOT NULL, minutes INTEGER NOT NULL, minimum INTEGER NOT NULL,
+                    marker INTEGER NOT NULL, retries INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+                    after_id INTEGER REFERENCES shared_schedules(id),
+                    created_by TEXT NOT NULL, created_at TEXT NOT NULL
+                )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS shared_runs (
+                    id INTEGER PRIMARY KEY, schedule_id INTEGER NOT NULL REFERENCES shared_schedules(id),
+                    opens TEXT NOT NULL, closes TEXT NOT NULL, reserve_at TEXT,
+                    state TEXT NOT NULL, reason TEXT, retry_at TEXT, manual INTEGER NOT NULL DEFAULT 0,
+                    late INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(schedule_id,opens)
+                )""")
+                db.execute("""CREATE INDEX IF NOT EXISTS shared_pending ON shared_runs(state, opens)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS shared_audit (
+                    id INTEGER PRIMARY KEY, schedule_id INTEGER NOT NULL REFERENCES shared_schedules(id),
+                    action TEXT NOT NULL, actor_uid TEXT NOT NULL, recorded_at TEXT NOT NULL
+                )""")
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(leases)")}
+                if "shared_run_id" not in columns:
+                    db.execute("ALTER TABLE leases ADD COLUMN shared_run_id INTEGER REFERENCES shared_runs(id)")
+                    db.execute("ALTER TABLE leases ADD COLUMN shared_claimed_at TEXT")
+                db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS shared_one_live_attempt ON leases(shared_run_id)
+                    WHERE shared_run_id IS NOT NULL AND status NOT IN ('failed','completed','cancelled')""")
+                db.execute("CREATE INDEX IF NOT EXISTS shared_attempts ON leases(shared_run_id, id)")
+                db.execute("PRAGMA user_version=30")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -1029,13 +1088,17 @@ class Store:
             self._queue_service_notice(db, row["service_id"], request_id, "deletion_approved" if approved else "deletion_rejected")
 
     def lease_revision(self, db, principal, service_id, *, allowed_modes=None):
+        service = db.execute("SELECT owner_uid FROM services WHERE id=?", (service_id,)).fetchone()
+        if service and service["owner_uid"] != principal.uid and role(principal, self.policy) != "admin":
+            raise PermissionError("서비스 소유자 또는 관리자만 요청할 수 있습니다.")
+        return self.approved_gpu_revision(db, service_id, allowed_modes=allowed_modes)
+
+    def approved_gpu_revision(self, db, service_id, *, allowed_modes):
         service = db.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not service or service["deleted_at"] is not None or service["status"] != "approved" or not json.loads(service["spec"])["gpu"]:
             raise ValueError("승인된 GPU 서비스가 아닙니다.")
         if allowed_modes is not None and json.loads(service["spec"])["mode"] not in allowed_modes:
             raise ValueError("현재는 GPU 일회성 작업만 요청할 수 있습니다.")
-        if service["owner_uid"] != principal.uid and role(principal, self.policy) != "admin":
-            raise PermissionError("서비스 소유자 또는 관리자만 요청할 수 있습니다.")
         revision = db.execute("""SELECT id, spec FROM service_revisions WHERE service_id=? AND status='approved' AND spec=?
                                  ORDER BY id DESC LIMIT 1""", (service_id, service["spec"])).fetchone()
         if not revision:

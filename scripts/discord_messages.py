@@ -72,6 +72,9 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
     title = f"{icon} {notice_text(event, threshold)}"
     footer = FOOTER if number is None else f"{FOOTER} · 사용권 번호 {number}"
     fields, description = [], ADVICE.get(event)
+    if event == "shared_failed":
+        footer = f"{FOOTER} · 공용 회차 {number}"
+        description = "관리자 → 공용 작업에서 예약 충돌, 실행 실패 또는 마감 지연을 확인하세요."
     if description is None and event.rsplit("_", 1)[0] in {"registration", "revision", "deletion"}:
         description = SERVICE_ADVICE
     if lease:

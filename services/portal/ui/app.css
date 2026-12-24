@@ -434,6 +434,8 @@
   @container (max-width: 2.5rem) { .slot-name { display: none; } }
   .slot-active { background: var(--primary); color: var(--primary-text); }
   .slot-preview { border: 2px dashed var(--primary); background: var(--primary-soft); }
+  .shared-windows { padding: .75rem 1rem; border: 1px dashed #9577d4; border-radius: var(--radius-sm); }
+  .slot-shared, .legend .key-shared::before { background: #7051b4; color: #fff; }
   .slot-reserved { background: var(--success-border); }
   .slot-wait { background: var(--info-border); }
   .slot-wait.alt { background: var(--info-soft); }

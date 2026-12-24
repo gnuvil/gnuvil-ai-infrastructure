@@ -42,3 +42,12 @@ leases:
     startup_minutes: 5
     shutdown_minutes: 10
     reminder_minutes: 15
+# No work is scheduled until an administrator creates a dated rule.
+shared_schedules:
+  enabled: true
+  max_active_schedules: 20
+  max_daily_gpu_minutes: 240
+  max_weekly_gpu_minutes: 1260
+  max_runtime_minutes: 120
+  max_retries: 2
+  notify_uids: []

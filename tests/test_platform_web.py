@@ -38,6 +38,36 @@ class PlatformWebTests(unittest.TestCase):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
 
+    def test_shared_schedules_authorization_preview_and_actions(self):
+        from datetime import datetime, timedelta
+        from types import SimpleNamespace
+        from platform_state import KST
+        self.dispatcher.gpu_enabled = True
+        self.dispatcher.gpu_runtime = SimpleNamespace(builtins={"studio": "Studio"})
+        path = "/platform/admin/schedules"
+        admin = {**self.headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        self.assertEqual(self.client.get(path, headers=self.headers).status_code, 403)
+        self.assertEqual(self.client.get(path, headers=admin).status_code, 200)
+        self.assertEqual(self.client.post(path, headers=admin).status_code, 403)
+        headers = {**admin, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+        tomorrow = (datetime.now(KST).date() + timedelta(days=1)).isoformat()
+        fields = dict(action="preview", name="저녁 <작업>", service_id="builtin:studio", mode="fixed",
+                      minutes="60", minimum="15", marker="0", retries="0", start_day=tomorrow, end_day=tomorrow,
+                      start_clock="01:00", end_clock="", cron="", exclusions="", **{f"d{n}": "on" for n in range(1, 8)})
+        self.assertEqual(self.client.post(path, headers={**headers, **self.headers}, data=fields).status_code, 403)
+        preview = self.client.post(path, headers=headers, data=fields)
+        self.assertIn("다음 실행 미리보기", preview.text)
+        self.assertIn(tomorrow + " 01:00", preview.text)
+        saved = self.client.post(path, headers=headers, data=fields | {"action": "create"})
+        self.assertIn("이번 회차 건너뛰기", saved.text)
+        self.assertIn("저녁 &lt;작업&gt;", saved.text)
+        self.assertEqual(self.client.post(path, headers=headers, data=fields | {"action": "create"}).status_code, 409)
+        self.assertIn("동아리 공용", self.client.get("/platform/queue", headers=self.headers).text)
+        self.assertIn("일정 등록", self.client.get("/platform/admin/audit", headers=admin).text)
+        paused = self.client.post(path, headers=headers, data={"action": "pause", "id": "1"})
+        self.assertIn("재개", paused.text)
+        self.assertNotIn("이번 회차 건너뛰기", paused.text)
+
     def test_update_page_enforces_authentik_and_csrf_and_reads_persisted_job(self):
         from platform_update import Mailbox
 

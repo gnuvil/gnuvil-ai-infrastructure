@@ -26,7 +26,7 @@ class GpuQueue:
         now = utcnow()
         with closing(self.store.connect()) as db:
             db.execute("BEGIN")
-            rows = db.execute("""SELECT l.id, l.owner_uid, l.service_id, l.status, l.requested_minutes,
+            rows = db.execute("""SELECT l.id, l.owner_uid, l.shared_run_id, l.service_id, l.status, l.requested_minutes,
                        l.created_at, l.started_at, l.expires_at, l.extensions, l.reason, l.scheduled_at, l.reservation_delay, s.spec,
                        l.duration_mode, l.minimum_minutes, l.allocated_minutes, l.visibility, l.shared_uids,
                        (SELECT min(e.recorded_at) FROM gpu_lease_events e
@@ -40,6 +40,14 @@ class GpuQueue:
                        LEFT JOIN lease_owner_names n ON n.lease_id=l.id
                        WHERE l.status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')
                        ORDER BY CASE WHEN l.status='queued' THEN 1 ELSE 0 END, l.scheduled_at, l.id""").fetchall()
+            windows = db.execute("""SELECT s.service_id, r.opens, coalesce(r.reserve_at,r.closes) AS until_at,
+                    json_extract(v.spec,'$.name') AS name
+                FROM shared_runs r JOIN shared_schedules s ON s.id=r.schedule_id
+                LEFT JOIN services v ON v.id=s.service_id
+                WHERE s.enabled=1 AND r.opens<? AND coalesce(r.reserve_at,r.closes)>?
+                  AND (r.state='waiting' OR (s.mode='deadline' AND r.state='booked' AND EXISTS
+                      (SELECT 1 FROM leases l WHERE l.shared_run_id=r.id AND l.status='queued')))
+                ORDER BY r.opens,r.id LIMIT 10""", (timestamp(now + timedelta(hours=24)), timestamp(now))).fetchall()
             current = next((row for row in rows if row["status"] != "queued"), None)
             extend_block = extension_blocker(db, current, self.store.policy, now) if current else None
             candidate = self._preview_request(db, principal, now, **preview) if preview is not None else None
@@ -57,6 +65,9 @@ class GpuQueue:
                     'can_manage': can_manage, 'own': own, 'has_workload': bool(row['has_workload']),
                     'work_status': row['work_status'], 'work_checked_at': row['checked_at'], 'builtin': bool(row['builtin']),
                     'builtin_key': row['builtin_key'], 'holder_name': row['holder_name']}
+            item["organization"] = row["shared_run_id"] is not None
+            if item["organization"]:
+                item["holder_name"] = "동아리 공용"
             item["visibility"] = row["visibility"]
             item["can_access"] = can_access(row, principal, self.store.policy)
             if own:
@@ -113,7 +124,10 @@ class GpuQueue:
                 active["extend_block"] = "waiting"
             else:
                 active["extend_block"] = "unavailable"
-        return {"available": self.available, "builtins": self.builtins, "web_services": self.web_services,
+        shared_windows = [{"start": w["opens"], "end": w["until_at"],
+                           "service": w["name"] or self.builtins.get(w["service_id"].removeprefix("builtin:"), w["service_id"])}
+                          for w in windows] if self.store.policy["shared_schedules"]["enabled"] else []
+        return {"shared_windows": shared_windows, "available": self.available, "builtins": self.builtins, "web_services": self.web_services,
                 "active": active, "preview": candidate, "waiting": waiting[:101], "reservations": [item for index, item in enumerate(reservations) if index < 150 or item["own"]],
                 "reservations_truncated": len(reservations) > 150, "reservation_policy": scheduling,
                 "reservation_from": now.astimezone(KST).date().isoformat(),

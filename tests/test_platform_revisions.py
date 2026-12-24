@@ -115,7 +115,7 @@ class RevisionsTests(unittest.TestCase):
         db.close()
         upgraded = Store(path, POLICY)
         with upgraded.connect() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 29)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 30)
             self.assertEqual(db.execute("SELECT visibility FROM leases").fetchone()[0], "members")
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("UPDATE leases SET visibility='public'")

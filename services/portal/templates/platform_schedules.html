@@ -1,0 +1,133 @@
+{% extends 'base.html' %}
+{% from 'ui/icons.html' import icon %}
+{% from 'ui/macros.html' import alert, badge, empty %}
+{% from 'gpu_queue_labels.html' import lease_status, reason_text %}
+{% set active_page = 'admin' %}
+{% set path = '/platform/admin/schedules' %}
+{% set modes = {'window':'유동 실행', 'fixed':'정시 실행', 'deadline':'마감 시각 우선'} %}
+{% macro control(action, id, label, confirm='') %}
+<form method="post" action="{{ path }}">
+  <input type="hidden" name="id" value="{{ id }}">
+  <button class="btn btn-secondary btn-sm" type="submit" name="action" value="{{ action }}"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}>{{ label }}</button>
+</form>
+{% endmacro %}
+{% block title %}공용 작업{% endblock %}
+{% block crumbs %}<a href="/platform/admin">관리자</a>{{ icon('chevron-right') }}{% endblock %}
+{% block page_name %}공용 작업{% endblock %}
+{% block content %}
+{% set limits = result.limits %}
+{% set enabled = result.available and limits.enabled %}
+<div class="platform stack" data-csrf="{{ csrf }}">
+  <div class="page-header">
+    <div><h1>공용 작업</h1><p>회원 개인의 사용권과 별도로 동아리 GPU 일정을 관리합니다. 모든 시각은 한국 시간(KST)입니다.</p></div>
+    <a class="btn btn-secondary" href="/platform/queue">{{ icon('calendar') }}GPU 일정 보기</a>
+  </div>
+  {% if message %}{% call alert(message_tone, flash=true) %}{{ message }}{% endcall %}{% endif %}
+  {% if not enabled %}{% call alert('warning') %}GPU 실행기 또는 공용 작업 기능이 꺼져 있습니다. 일정 등록과 실행을 사용할 수 없습니다.{% endcall %}{% endif %}
+  <section class="card card-body stack-sm">
+    <h2 class="card-title">공용 GPU 예산</h2>
+    <dl class="dl">
+      <div><dt>오늘 사용 / 한도</dt><dd>{{ result.daily|minutes }} / {{ limits.max_daily_gpu_minutes|minutes }}</dd></div>
+      <div><dt>이번 주 사용 / 한도</dt><dd>{{ result.weekly|minutes }} / {{ limits.max_weekly_gpu_minutes|minutes }}</dd></div>
+      <div><dt>회차당 최대</dt><dd>{{ limits.max_runtime_minutes|minutes }}</dd></div>
+    </dl>
+    <p class="small muted">사용량은 준비부터 반환 확인까지 집계합니다. 예약할 때는 앞으로 확보한 시간도 예산에 포함합니다.</p>
+  </section>
+  {% if enabled %}
+  <details class="card card-body" data-key="new-schedule"{% if values or not result.rules %} open{% endif %}>
+    <summary class="card-title">{{ icon('plus') }}공용 작업 등록</summary>
+    <form class="platform-form stack" action="{{ path }}" method="post">
+      <div class="form-grid">
+        <label class="field"><span class="label">작업 이름</span><input class="input" name="name" required maxlength="64" value="{{ values.get('name','') }}"></label>
+        <label class="field"><span class="label">실행 서비스</span>
+          <select name="service_id" class="input" required><option value="">서비스 선택</option>
+            {% for target in result.targets %}<option value="{{ target.id }}"{% if target.id == values.service_id %} selected{% endif %}>{{ target.name }} · {{ target.id }}{% if target.revision %} · 버전 {{ target.revision }}{% endif %}</option>{% endfor %}
+          </select>
+        </label>
+        <p class="small muted span-2">내장 GPU 서비스와 호환성 검증을 마친 승인 버전이 표시됩니다. 웹 서비스는 실행 허용 목록에 있어야 하며 사용권이 유효한 동안 전체 회원에게 열립니다. 서비스의 기존 저장소를 사용합니다.</p>
+        <label class="field"><span class="label">시작일</span><input class="input" type="date" name="start_day" min="{{ result.today }}" required value="{{ values.get('start_day',result.today) }}"></label>
+        <label class="field"><span class="label">종료일 포함</span><input class="input" type="date" name="end_day" min="{{ result.today }}" required value="{{ values.get('end_day','') }}"></label>
+        <div class="field span-2"><span class="label">반복 요일</span>
+          <div class="row">{% for day in '월화수목금토일' %}<label><input type="checkbox" name="d{{ loop.index }}"{% if not values or values.get('d' ~ loop.index) %} checked{% endif %}> {{ day }}</label>{% endfor %}</div>
+        </div>
+        <label class="field"><span class="label">실행 방식</span>
+          <select class="input" name="mode">{% for mode, label in modes.items() %}<option value="{{ mode }}"{% if values.mode == mode %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        </label>
+        <label class="field"><span class="label">처리 대상 확인</span><select class="input" name="marker"><option value="0">항상 실행</option><option value="1"{% if values.get('marker',0)|int == 1 %} selected{% endif %}>/data/.gnuvil-ready 파일이 있을 때만</option></select></label>
+        <label class="field"><span class="label">시작 시각</span><input class="input" type="time" name="start_clock" value="{{ values.get('start_clock','01:00') }}"></label>
+        <label class="field"><span class="label">반환 목표 시각 · 정시 실행 제외</span><input class="input" type="time" name="end_clock" value="{{ values.get('end_clock','08:00') }}"></label>
+        <p class="small muted span-2">유동 실행은 회원 요청 배정 후 빈 시간에 시작합니다. 정시 실행은 시작 시각부터 예약합니다. 마감 시각 우선은 마지막 구간을 예약하고 일찍 실행할 수 있으면 예약을 앞당깁니다. 목표 시각이 시작 시각보다 이르거나 같으면 다음 날로 계산합니다.</p>
+        <label class="field"><span class="label">최대 점유 시간(분) · 준비 포함</span><input class="input" type="number" name="minutes" required min="1" max="{{ limits.max_runtime_minutes }}" value="{{ values.get('minutes', [60,limits.max_runtime_minutes]|min) }}"></label>
+        <label class="field"><span class="label">준비 후 최소 실행 시간(분)</span><input class="input" type="number" name="minimum" required min="1" value="{{ values.get('minimum',15) }}"></label>
+        <p class="small muted span-2">준비 {{ result.reservations.startup_minutes }}분, 반환 {{ result.reservations.shutdown_minutes }}분의 여유가 필요합니다. 실행 중인 작업은 강제로 중단하지 않아 반환이 늦어질 수 있습니다.</p>
+      </div>
+      <details{% if values.cron or values.exclusions %} open{% endif %}><summary>고급 설정 · Cron, 제외일, 재시도</summary>
+        <div class="form-grid">
+          <label class="field"><span class="label">Cron · 입력하면 시작 시각과 요일을 대체</span><input class="input" name="cron" value="{{ values.get('cron','') }}" maxlength="100" placeholder="0 1 * * 1-5"><span class="small muted">분과 시는 각각 숫자 하나, 일·월·요일은 목록과 범위를 지원합니다.</span></label>
+          <label class="field"><span class="label">제외 날짜 · 쉼표 구분</span><input class="input" name="exclusions" value="{{ values.get('exclusions','') }}" maxlength="660" placeholder="YYYY-MM-DD, YYYY-MM-DD"></label>
+          <label class="field"><span class="label">선행 일정 · 유동 실행 전용</span>
+            <select class="input" name="after_id"><option value="">없음</option>
+              {% for prior in result.rules if prior.enabled %}<option value="{{ prior.id }}"{% if values.get('after_id',0)|int == prior.id %} selected{% endif %}>#{{ prior.id }} {{ prior.name }}</option>{% endfor %}
+            </select><span class="small muted">같은 시작일의 정기 회차가 완료된 뒤 실행합니다.</span>
+          </label>
+          <label class="field"><span class="label">실패 후 재시도 횟수</span><input class="input" type="number" name="retries" required min="0" max="{{ limits.max_retries }}" value="{{ values.get('retries',0) }}"><span class="small muted">중복 처리에 안전한 작업에만 설정하세요.</span></label>
+        </div>
+      </details>
+      {% if preview %}
+      <div data-reveal tabindex="-1" class="stack-sm"><strong>다음 실행 미리보기</strong>
+        {% for item in preview %}<div class="small">{{ item.start }} ~ {{ item.end }}{% if item.reserve %} · 예약 시작 {{ item.reserve }}{% endif %}</div>{% endfor %}
+        <p class="muted small">준비 시작부터 종료 예정까지 표시합니다. 향후 {{ result.reservations.horizon_days }}일 내 예약 충돌과 예산을 등록 시 다시 확인합니다.</p>
+      </div>
+      {% endif %}
+      <div class="form-actions">
+        <button class="btn btn-secondary" type="submit" name="action" value="preview">{{ icon('calendar') }}일정 미리보기</button>
+        <button class="btn btn-primary" type="submit" name="action" value="create" data-confirm="이 서비스의 공용 일정을 등록할까요? 웹 서비스는 전체 회원이 사용할 수 있습니다.">일정 등록</button>
+      </div>
+    </form>
+  </details>
+  {% endif %}
+  <h2 class="card-title">등록된 일정</h2>
+  {% for rule in result.rules %}
+  <section class="card card-body stack-sm">
+    <div class="card-header"><div><h3 class="card-title">{{ rule.name }} <span class="small muted">#{{ rule.id }}</span></h3>
+      <p class="card-desc">{{ rule.service_id }}{% if rule.revision_id %} · 버전 {{ rule.revision_id }}{% endif %} · {{ modes[rule.mode] }} · 최대 {{ rule.minutes|minutes }}</p></div>
+      {% if rule.end_day < result.today %}{{ badge('기간 종료') }}{% elif not rule.enabled %}{{ badge('일시 중지') }}{% elif not rule.available %}{{ badge('승인 버전 확인', 'warning') }}{% else %}{{ badge('활성', 'success') }}{% endif %}
+    </div>
+    <p class="small">{{ rule.start_day }} ~ {{ rule.end_day }} · <code>{{ rule.cron }}</code>{% if rule.end_clock %} · {{ rule.end_clock }} 반환 목표{% endif %}{% if rule.after_id %} · #{{ rule.after_id }} 완료 후{% endif %}{% if rule.marker %} · 처리 대상 확인{% endif %}</p>
+    {% if rule.exclusions %}<p class="small muted break">제외일 {{ rule.exclusions }}</p>{% endif %}
+    {% for run in rule.upcoming %}
+      <div class="row"><span class="small">{{ run.opens|kst }} ~ {{ run.closes|kst }} · {% if run.reserve_at %}예약 {{ run.reserve_at|kst }}{% else %}빈 시간에 실행{% endif %}</span>{{ control('skip', run.id, '이번 회차 건너뛰기', '이 회차만 건너뛸까요?') }}</div>
+    {% endfor %}
+    <div class="row">
+      {% if rule.enabled %}{{ control('pause', rule.id, '일시 중지', '이미 시작한 작업은 유지하고 대기 중인 예약을 해제할까요?') }}
+      {% if enabled and rule.available and rule.start_day <= result.today <= rule.end_day %}{{ control('run', rule.id, '지금 한 번 실행', '정기 일정과 별도로 빈 시간에 한 번 실행할까요?') }}{% endif %}
+      {% elif enabled and rule.available %}{{ control('resume', rule.id, '재개') }}{% endif %}
+      <a class="btn btn-secondary btn-sm" href="{{ path }}?copy={{ rule.id }}">일정 복제</a>
+      {% if enabled and rule.enabled and rule.available and rule.end_day >= result.today %}
+      <form class="row" action="{{ path }}" method="post">
+        <input type="hidden" name="id" value="{{ rule.id }}">
+        <label>새 종료일 <input class="input" name="end_day" type="date" required min="{{ rule.end_day }}"></label>
+        <button class="btn btn-secondary btn-sm" type="submit" name="action" value="extend">기간 연장</button>
+      </form>
+      {% endif %}
+    </div>
+  </section>
+  {% else %}{{ empty('calendar', '아직 등록된 공용 작업이 없습니다.') }}{% endfor %}
+  <section class="card card-body stack-sm">
+    <h2 class="card-title">최근 실행과 충돌</h2>
+    {% if result.history %}
+    {% set states = {'waiting':'빈 시간 대기','paused':'일시 중지','missed':'마감 경과','conflict':'예약 충돌','skipped':'건너뜀','cancelled':'취소','failed':'실패','completed':'완료'} %}
+    <div class="table-wrap"><table class="table table-stack">
+      <thead><tr><th>회차</th><th>작업</th><th>시작 예정</th><th>최근 시도</th><th>누적 점유</th><th>상태</th></tr></thead>
+      <tbody>{% for run in result.history %}<tr>
+        <td data-label="회차">#{{ run.id }}</td><td data-label="작업">{{ run.name }}</td><td data-label="예정">{{ run.opens|kst }}</td>
+        <td data-label="최근 시도">{{ run.shared_claimed_at|kst }}{% if run.attempts %} · {{ run.attempts }}회{% endif %}</td>
+        <td data-label="누적 점유">{{ (run.seconds or 0)|round|int }}초</td>
+        <td data-label="상태">{{ states.get(run.state) or lease_status(run.status) }}{% if run.late %} {{ badge('마감 지연', 'warning') }}{% endif %}
+          {% if run.reason or run.lease_reason %}<p class="small muted">{{ reason_text(run.reason or run.lease_reason) }}</p>{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    {% else %}{{ empty('history', '아직 실행 이력이 없습니다.') }}{% endif %}
+  </section>
+</div>
+{% endblock %}

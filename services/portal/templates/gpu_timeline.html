@@ -13,6 +13,15 @@
     {% endfor %}
   </ol>
   <div class="timeline-axis"><span>지금</span><span>{{ (lease_view.horizon // 2)|minutes }} 뒤</span><span>{{ lease_view.horizon|minutes }} 뒤</span></div>
-  <figcaption class="legend"><span class="key-active">사용 중</span><span class="key-wait">일반 대기 예상</span>{% if lease_view.has_reservations %}<span class="key-reserved">시간 지정 예약</span>{% endif %}{% if lease_view.has_preview %}<span class="key-preview">신청 미리보기</span>{% endif %}<span class="key-mine">내 사용권·요청</span><span>표시할 일정 없음</span></figcaption>
+  <figcaption class="legend"><span class="key-active">사용 중</span><span class="key-wait">일반 대기 예상</span>{% if lease_view.has_reservations %}<span class="key-reserved">시간 지정 예약</span>{% endif %}{% if lease_view.has_preview %}<span class="key-preview">신청 미리보기</span>{% endif %}{% if lease_view.has_shared %}<span class="key-shared">동아리 공용</span>{% endif %}<span class="key-mine">내 사용권·요청</span><span>표시할 일정 없음</span></figcaption>
 </figure>
+{% endif %}
+{% if lease_view.shared_windows %}
+<div class="shared-windows stack-sm">
+  <strong class="small">공용 작업 실행 가능 시간 · 빈 시간만 사용</strong>
+  {% for window in lease_view.shared_windows %}
+  <p class="small">{{ window.service }} · <time data-local-time datetime="{{ window.start }}">{{ window.start }}</time> ~ <time data-local-time datetime="{{ window.end }}">{{ window.end }}</time></p>
+  {% endfor %}
+  <p class="muted small">이 시간에도 회원이 예약할 수 있습니다. 별도로 표시된 확정 예약은 보호됩니다.</p>
+</div>
 {% endif %}
