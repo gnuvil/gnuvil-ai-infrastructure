@@ -9,9 +9,10 @@ from typing import Optional
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from app.api.admin import may_manage
 from app.core.config import OUTPUTS_DIR, UPLOADS_DIR
 from app.services import characters_service as chars
-from app.services import db
+from app.services import db, lifecycle
 
 router = APIRouter()
 
@@ -133,6 +134,8 @@ async def character_from_generation(req: FromGeneration):
     row = db.get_generation(req.generation_id)
     if row is None or not row["image_path"]:
         raise HTTPException(status_code=404, detail="생성 기록을 찾을 수 없습니다.")
+    if not may_manage(row["owner_uid"], lifecycle.CURRENT_ACTOR.get()):
+        raise HTTPException(status_code=403, detail="다른 사람의 생성물은 캐릭터로 만들 수 없습니다.")
     if row["media_type"] == "video":
         raise HTTPException(status_code=400, detail="영상에서는 캐릭터를 만들 수 없습니다. 이미지를 선택하세요.")
     if not req.name.strip():

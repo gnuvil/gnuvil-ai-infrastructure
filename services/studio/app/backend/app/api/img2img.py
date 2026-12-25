@@ -5,10 +5,11 @@ from typing import Optional
 from fastapi import APIRouter, Form, HTTPException, UploadFile
 
 from app.core.comfyui_client import comfyui_client
-from app.core.config import UPLOADS_DIR, OUTPUTS_DIR
+from app.core.config import OUTPUTS_DIR
 from app.models.schemas import Img2ImgParams, GenerateResponse, LoRAConfig
 from app.services.workflow_service import build_img2img_workflow
 from app.services import db, queue_service
+from app.services.uploads import read_upload, save_upload
 from app.services.request_logging import log_generation_request
 
 router = APIRouter()
@@ -44,10 +45,8 @@ async def img2img(
         raise HTTPException(status_code=400, detail="파일 업로드 또는 source_generation_id 중 하나가 필요합니다.")
 
     if file is not None:
-        content = await file.read()
-        filename = file.filename or "upload.png"
-        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-        (UPLOADS_DIR / filename).write_bytes(content)
+        filename, content = await read_upload(file, "upload.png")
+        save_upload(filename, content)
     else:
         source = db.get_generation(source_generation_id)
         if source is None or not source["image_path"]:

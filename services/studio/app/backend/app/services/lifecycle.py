@@ -37,6 +37,15 @@ def state(action="state", minimum_idle=0, *, hold=False):
             "activity": queue_service.get_activity()}
 
 
+def actor_from_headers(headers) -> dict | None:
+    """The actor a request carries, read exactly the way the admission middleware reads it.
+
+    The middleware only runs for HTTP scopes, so a WebSocket handshake has to ask here instead.
+    """
+    return extract_identity(headers, IDENTITY_TOKEN, os.environ.get("STUDIO_IDENTITY_ENCODING", "raw"),
+                            os.environ.get("STUDIO_TRUST_FORWARDED_IDENTITY", "false").lower() == "true")
+
+
 class AdmissionMiddleware:
     def __init__(self, app):
         self.app = app
@@ -51,8 +60,7 @@ class AdmissionMiddleware:
             return await JSONResponse({"detail": "Studio is shutting down"}, status_code=503)(scope, receive, send)
         scope = dict(scope)
         scope.setdefault("headers", [])
-        actor = extract_identity(Headers(scope=scope), IDENTITY_TOKEN, os.environ.get("STUDIO_IDENTITY_ENCODING", "raw"),
-                                 os.environ.get("STUDIO_TRUST_FORWARDED_IDENTITY", "false").lower() == "true")
+        actor = actor_from_headers(Headers(scope=scope))
         token = CURRENT_ACTOR.set(actor)
         scope["headers"] = [(key, value) for key, value in scope["headers"]
                             if not key.lower().startswith(b"x-authentik-") and key.lower() != b"x-identity-token"]

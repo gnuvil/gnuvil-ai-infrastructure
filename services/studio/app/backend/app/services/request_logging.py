@@ -14,6 +14,20 @@ _request_events_lock = threading.Lock()
 _next_event_id = 1
 _active_request_event_id: ContextVar[int | None] = ContextVar("active_request_event_id", default=None)
 
+# The feed keeps 500 events and every one is also printed, so a long value would cost memory and log
+# space on each request. Schemas bound prompts; this bounds whatever else a caller sends.
+_MAX_VALUE_CHARS = 4000
+
+
+def _bounded(value: Any) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= _MAX_VALUE_CHARS else value[:_MAX_VALUE_CHARS] + "…(cut)"
+    if isinstance(value, dict):
+        return {key: _bounded(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_bounded(item) for item in value]
+    return value
+
 
 def request_log_enabled() -> bool:
     """STUDIO_REQUEST_LOG=off keeps prompts out of both the console log and the request dashboard."""
@@ -33,6 +47,7 @@ def log_generation_request(endpoint: str, settings: Any, **extra: Any) -> dict[s
     else:
         payload = {"value": settings}
     payload.update(extra)
+    payload = _bounded(payload)
     with _request_events_lock:
         event = {
             "id": _next_event_id,

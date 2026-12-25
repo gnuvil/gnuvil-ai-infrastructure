@@ -2,7 +2,6 @@
 
 import io
 import re
-from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
@@ -12,6 +11,7 @@ from app.core.comfyui_client import COMFYUI_OFF_MESSAGE, ComfyUIUnavailableError
 from app.models.schemas import GenerateResponse
 from app.services import db, output_files, queue_service
 from app.services.request_logging import log_generation_request
+from app.services.uploads import read_upload
 from app.services.workflow_service import build_upscale_workflow
 
 router = APIRouter()
@@ -20,7 +20,6 @@ FACTORS = (2, 4)
 # Keeps the result a size the browser, the VM's memory and the gallery handle comfortably
 # (a 4x of a full 832x1216 render would be 3328x4864).
 MAX_OUTPUT_SIDE = 4096
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
 def native_scale(model_name: str) -> int:
@@ -86,10 +85,7 @@ async def upscale(
     source_model = None
     parent_id = None
     if file is not None:
-        content = await file.read(MAX_UPLOAD_BYTES + 1)
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="이미지가 너무 큽니다 (최대 25MB).")
-        filename = Path(file.filename or "upload.png").name
+        filename, content = await read_upload(file, "upload.png")
         source_prompt = "업로드한 이미지"
     else:
         row = db.get_generation(source_generation_id)

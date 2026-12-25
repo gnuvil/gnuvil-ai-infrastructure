@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 try:
     from fastapi import HTTPException
     from app.api import video
-    from app.services import video_extend
+    from app.services import uploads, video_extend
     from PIL import Image
     from app.services.workflow_service import (
         apply_interpolation,
@@ -385,7 +385,7 @@ class ControlJobTests(unittest.TestCase):
         self.client = client
         self.patches = [
             mock.patch.object(video, "comfyui_client", client),
-            mock.patch.object(video, "UPLOADS_DIR", Path(self.tmp.name)),
+            mock.patch.object(uploads, "UPLOADS_DIR", Path(self.tmp.name)),
             # motion jobs keep their reference clip in OUTPUTS_DIR; never let a test write into the real one
             mock.patch.object(video, "OUTPUTS_DIR", Path(self.tmp.name)),
             mock.patch.object(video.queue_service, "enqueue", enqueue),
