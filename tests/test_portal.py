@@ -571,6 +571,34 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.controller.history(invalid)
 
+    def test_gpu_history_survives_controller_restart(self):
+        policy = gpu.read_policy()
+        targets = {target: {} for name, value in policy["services"].items()
+                   for target in service_spec(name, value)["targets"]}
+        targets.update(load_yaml(ROOT / "services/live2d/compose.yaml")["services"])
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict("os.environ", {"GNUVIL_GPU_HISTORY_DB": str(Path(directory) / "gpu-usage.sqlite3")}):
+            def build():
+                with patch.object(controller_module.gpu, "read_policy", return_value=policy), \
+                     patch.object(controller_module.gpu, "compose_config", return_value={"name": "test", "services": targets}), \
+                     patch.object(controller_module.gpu, "validate_compose"):
+                    controller = controller_module.Controller(start_sampler=False)
+                self.addCleanup(controller.worker.shutdown)
+                return controller
+
+            controller = build()
+            with patch.object(controller_module, "container_state", return_value={"state": "stopped", "reason": "", "can_stop": False}), \
+                 patch.object(controller_module.gpu, "active_containers", return_value=[]), \
+                 patch.object(controller_module, "system_metrics", side_effect=[({"gpu": {"utilization": value}}, None) for value in (5, 87)]):
+                controller.refresh()
+                controller.refresh()
+            controller.flush_gpu_history()
+            restarted = build()
+            history = restarted.history(600)
+        values = [value for value in history["values"] if value is not None]
+        self.assertTrue(values, "persisted peaks were not reloaded after restart")
+        self.assertEqual(max(values), 87)
+
     def test_socket_protocol_has_no_direct_start_stop_or_switch(self):
         actor = {"uid": "u1", "name": "홍길동", "username": "hong"}
         for action in ("start", "stop", "switch", "idle-stop"):
