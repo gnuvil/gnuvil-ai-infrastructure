@@ -3,6 +3,10 @@ from contextlib import closing
 from datetime import datetime, timedelta
 import json
 import ipaddress
+import os
+from pathlib import Path
+import stat
+import tempfile
 import time
 
 from platform_lease_access import can_access
@@ -27,6 +31,62 @@ class BuiltinRuntime(GpuDockerRuntime):
         self.project, self.compose = project, compose
         self.builtins = {key: name for key, name in NAMES.items() if key in gpu_policy["services"] and key not in START_BLOCKS}
         self._verified = {}
+
+    def _q4lp_path(self):
+        # Legacy Strata mounts a different /data directory and ignores this switch.
+        directory = Path(os.environ.get("GNUVIL_DATA_ROOT", "/srv/ai-data")) / "state/strata-q4lp"
+        service = self.compose.get("services", {}).get("strata", {})
+        for mount in service.get("volumes", []):
+            if (mount.get("type") == "bind" and mount.get("target") == "/data"
+                    and mount.get("source") == str(directory)):
+                return directory / "q4lp-state"
+        return None
+
+    def q4lp_enabled(self):
+        path = self._q4lp_path()
+        if path is None:
+            return None
+        try:
+            if stat.S_ISREG(path.lstat().st_mode):
+                return path.read_text(encoding="ascii").strip() in {"on", "auto"}
+        except (OSError, UnicodeError):
+            pass
+        raise RuntimeRefused("Strata Q4LP 상태를 읽을 수 없습니다.")
+
+    def _write_q4lp(self, enabled):
+        path = self._q4lp_path()
+        if path is None:
+            raise RuntimeRefused("Strata Q4LP가 구성되지 않았습니다.")
+        # Strata reopens this file on every request. Publish one complete value.
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                try:
+                    tmp.write(b"on\n" if enabled else b"off\n")
+                    tmp.flush()
+                    if os.geteuid() == 0:
+                        os.fchown(tmp.fileno(), 65534, 65534)
+                    os.replace(tmp.name, path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+        except OSError as error:
+            raise RuntimeRefused("Strata Q4LP 설정을 저장할 수 없습니다.") from error
+
+    def set_q4lp(self, principal, lease_id, enabled):
+        admin = role(principal, self.policy) == "admin"
+        if type(lease_id) is not int or not 0 < lease_id < 2**63 or type(enabled) is not bool:
+            raise ValueError("사용권과 한국어 출력 보호 설정을 확인하세요.")
+        # Serialize with release and the next lease's start, including the file write.
+        with self.store.transaction() as db:
+            row = db.execute("""SELECT l.owner_uid FROM leases l
+                JOIN builtin_gpu_leases b ON b.lease_id=l.id
+                WHERE l.id=? AND l.service_id='builtin:strata' AND b.service='strata'
+                AND l.status='ready' AND l.expires_at>? AND b.workload IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM gpu_lease_events WHERE lease_id=l.id AND event='release_requested')
+                AND NOT EXISTS (SELECT 1 FROM gpu_admin_takedowns WHERE lease_id=l.id AND finished_at IS NULL)""",
+                (lease_id, timestamp(utcnow()))).fetchone()
+            if not row or (not admin and row["owner_uid"] != principal.uid):
+                raise PermissionError("현재 Strata 사용권 소유자 또는 관리자만 변경할 수 있습니다.")
+            self._write_q4lp(enabled)
 
     def authorize_access(self, principal, target):
         """Authorize each new proxy request against the running lease."""
@@ -131,6 +191,8 @@ class BuiltinRuntime(GpuDockerRuntime):
         if self.gpu_idle() is not True or self.gpu.active_containers(self.project, spec["targets"]):
             raise RuntimeRefused("built-in start would overlap another workload")
         command = (*self.gpu.COMPOSE, "up", "--detach", "--no-deps", "--no-build", "--pull", "never")
+        if lease["builtin"] == "strata" and self._q4lp_path() is not None:
+            self._write_q4lp(True)
         job = spec["mode"] == "job"
         if job:
             # An exited container from an earlier lease must not be resumed.
