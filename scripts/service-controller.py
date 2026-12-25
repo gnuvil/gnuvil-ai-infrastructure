@@ -16,6 +16,7 @@ import os
 import shutil
 from pathlib import Path
 import re
+import signal
 import socketserver
 import sqlite3
 import subprocess
@@ -38,6 +39,7 @@ LOG = logging.getLogger("gnuvil.controller")
 IDLE_RETRY_SECONDS = 60
 HISTORY_RANGES = {600, 1800, 3600, 21600, 86400, 604800}
 HISTORY_INTERVAL = 10
+HISTORY_FLUSH_SECONDS = 60
 DOCKER_CGROUP = re.compile(r"(?:^|/)(?:docker-|docker/)([0-9a-f]{64})(?:\.scope|/|$)")
 
 
@@ -180,6 +182,11 @@ class Controller:
         self.cache_time = 0
         self.cpu_sample = None
         self.gpu_history = deque(maxlen=604800 // HISTORY_INTERVAL + 1)
+        self.gpu_flushed_through = 0
+        platform_state = Path(os.environ.get("PLATFORM_STATE_PATH", "/srv/ai-data/state/platform/platform.sqlite3"))
+        self.gpu_history_db = Path(os.environ.get("GNUVIL_GPU_HISTORY_DB", platform_state.with_name("gpu-usage.sqlite3")))
+        self.next_history_flush = time.monotonic() + HISTORY_FLUSH_SECONDS
+        self.load_gpu_history()
         self.models = ModelManager()
         self.sampler_stop = threading.Event()
         if start_sampler:
@@ -235,6 +242,7 @@ class Controller:
                 value = None
             if self.gpu_history and bucket < self.gpu_history[-1][0]:
                 self.gpu_history.clear()
+                self.gpu_flushed_through = 0
             if self.gpu_history and bucket == self.gpu_history[-1][0]:
                 previous = self.gpu_history[-1][1]
                 self.gpu_history[-1] = (bucket, max(previous, value) if previous is not None and value is not None else previous if value is None else value)
@@ -261,6 +269,45 @@ class Controller:
                     values[index] = value if values[index] is None else max(values[index], value)
         return {"start": start, "end": end, "values": values}
 
+    def load_gpu_history(self):
+        """Restore persisted peaks so a controller restart does not erase the usage chart."""
+        if not self.gpu_history_db.exists():
+            return
+        try:
+            with closing(sqlite3.connect(self.gpu_history_db, timeout=5, isolation_level=None)) as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS gpu_usage_history (
+                    bucket INTEGER PRIMARY KEY, peak REAL)""")
+                rows = db.execute("SELECT bucket, peak FROM gpu_usage_history WHERE bucket >= ? ORDER BY bucket",
+                                  (int(time.time()) - 604800,)).fetchall()
+            for bucket, peak in rows:
+                self.gpu_history.append((bucket, peak))
+            self.gpu_flushed_through = rows[-1][0] if rows else 0
+        except (OSError, sqlite3.Error):
+            LOG.warning("GPU usage history database unavailable; chart runs in memory only")
+
+    def flush_gpu_history(self):
+        """Persist peaks not yet written in one batched transaction; idle periods cost no writes."""
+        with self.cache_lock:
+            pending = [(bucket, peak) for bucket, peak in self.gpu_history if bucket > self.gpu_flushed_through]
+            if not pending:
+                return
+            last = pending[-1][0]
+        try:
+            with closing(sqlite3.connect(self.gpu_history_db, timeout=5, isolation_level=None)) as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS gpu_usage_history (
+                    bucket INTEGER PRIMARY KEY, peak REAL)""")
+                db.execute("BEGIN")
+                db.executemany("""INSERT INTO gpu_usage_history(bucket, peak) VALUES(?, ?)
+                    ON CONFLICT(bucket) DO UPDATE SET peak = COALESCE(max(gpu_usage_history.peak, excluded.peak),
+                        gpu_usage_history.peak, excluded.peak)""", pending)
+                db.execute("DELETE FROM gpu_usage_history WHERE bucket < ?", (int(time.time()) - 604800,))
+                db.execute("COMMIT")
+        except (OSError, sqlite3.Error):
+            LOG.warning("GPU usage history flush failed; retrying on the next flush")
+            return
+        with self.cache_lock:
+            self.gpu_flushed_through = max(self.gpu_flushed_through, last)
+
     def schedule_idle_shutdown(self, states):
         for key, seconds in self.idle_shutdowns.items():
             state = states[key]
@@ -277,6 +324,9 @@ class Controller:
         while not self.sampler_stop.is_set():
             try:
                 self.refresh()
+                if time.monotonic() >= self.next_history_flush:
+                    self.next_history_flush = time.monotonic() + HISTORY_FLUSH_SECONDS
+                    self.flush_gpu_history()
             except Exception:
                 LOG.warning("host sampling failed")
             self.sampler_stop.wait(2)
@@ -455,6 +505,17 @@ def main():
         raise RuntimeError("Controller must run under the managed systemd unit")
     os.umask(0o007)
     controller = Controller()
+
+    def shutdown(signum, frame):
+        # Flush pending peaks before exit so a planned restart loses no history.
+        try:
+            controller.flush_gpu_history()
+        except Exception:
+            LOG.warning("GPU history shutdown flush failed")
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
     path = Path(args.socket)
     if path.exists():
         if not path.is_socket():
