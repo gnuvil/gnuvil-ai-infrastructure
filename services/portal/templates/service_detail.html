@@ -1,10 +1,11 @@
 {% extends 'base.html' %}
 {% from 'ui/icons.html' import icon %}
 {% set active_page = 'services' %}
-{% block title %}서비스 상세{% endblock %}
+{% set selected = services|selectattr('id', 'equalto', focus_service)|first %}
+{% block title %}{{ selected.name }}{% endblock %}
 {% block crumbs %}<a href="/services">서비스</a>{{ icon('chevron-right') }}{% endblock %}
-{% block page_name %}서비스 상세{% endblock %}
+{% block page_name %}{{ selected.name }}{% endblock %}
 {% block content %}
-<div class="page-header"><div><h1>서비스 상세</h1><p>서비스 상태와 이용 가능 여부를 확인합니다.</p></div><a class="btn btn-secondary" href="/services">{{ icon('arrow-left') }}서비스 목록</a></div>
+<div class="page-header"><div><h1>{{ selected.name }}</h1></div><a class="btn btn-secondary" href="/services">{{ icon('arrow-left') }}서비스 목록</a></div>
 {% set view = 'services' %}{% include 'dashboard.html' %}
 {% endblock %}

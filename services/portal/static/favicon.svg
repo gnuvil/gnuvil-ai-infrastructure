@@ -1,1 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#083d77"/><text x="32" y="43" text-anchor="middle" font-family="sans-serif" font-size="34" font-weight="700" fill="white">AI</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Gnuvil AI Lab</title>
+  <style>
+    svg { fill: #07386b }
+    @media (prefers-color-scheme: dark) { svg { fill: #a7d9ff } }
+  </style>
+  <path d="M62 25A30.5 30.5 0 1 0 33 62.5V53A21 21 0 1 1 52 25Z"/>
+  <circle cx="42" cy="28" r="6.5"/>
+  <path d="M49 37H40Q35 37 35 42V49H41L35 62Q49 56 49 45Z"/>
+</svg>

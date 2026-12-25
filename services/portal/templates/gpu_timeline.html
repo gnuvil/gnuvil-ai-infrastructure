@@ -1,6 +1,6 @@
 {# The reservation board: who holds the GPU now and which requests follow.
    Strict CSP forbids inline styles, so each segment's width is a slot-w-<percent> class. #}
-{% if lease_view.slots %}
+{% if lease_view.slots|rejectattr('kind', 'equalto', 'free')|list %}
 <figure class="stack-sm" aria-label="GPU 예약 타임라인">
   <ol class="timeline" aria-label="지금부터 {{ lease_view.horizon|minutes }} 동안의 GPU 일정">
     {% for slot in lease_view.slots %}

@@ -300,6 +300,14 @@ class PlatformWebTests(unittest.TestCase):
         self.assertIn(f'/platform/gpu-logs/{lease["id"]}?from=queue', page.text)
         self.assertNotIn('action="/platform/gpu-logs"', page.text)
 
+        history = self.client.get("/platform/jobs?gpu_from=2000-01-01", headers=self.headers)
+        self.assertEqual(history.status_code, 200)
+        self.assertIn('aria-controls="job-range" aria-expanded="true"', history.text)
+        self.assertIn('name="gpu_from" type="date" value="2000-01-01"', history.text)
+        self.assertIn(f'data-key="job-{lease["id"]}"', history.text)
+        self.assertIn(f'/platform/gpu-logs/{lease["id"]}?from=jobs', history.text)
+        self.assertNotIn('/platform/gpu-cleanup', history.text)
+
     def test_local_image_selection_and_registration(self):
         image = 'sha256:' + 'f' * 64
         self.dispatcher.image_lister = lambda: {'ids': [image], 'truncated': False}
