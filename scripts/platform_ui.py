@@ -567,6 +567,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return HTMLResponse("GPU 서비스 선택을 확인하세요.", status_code=400)
         return await page(request, section="queue")
 
+    @app.post("/platform/gpu-q4lp", response_class=HTMLResponse)
     @app.post("/platform/gpu-sharing", response_class=HTMLResponse)
     @app.post("/platform/gpu-request", response_class=HTMLResponse)
     @app.post("/platform/gpu-cancel", response_class=HTMLResponse)
@@ -608,6 +609,10 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                         data["minimum_minutes"] = int(minimum)
                 if name := display_name(request):
                     data["name"] = name[:48]
+            elif action == "gpu-q4lp" and set(fields) == {"lease_id", "enabled"}:
+                if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]) or fields["enabled"] not in {"on", "off"}:
+                    raise ValueError("사용권과 한국어 출력 보호 설정을 확인하세요.")
+                data = {"lease_id": int(fields["lease_id"]), "enabled": fields["enabled"] == "on"}
             elif action == "gpu-sharing" and set(fields) == {"lease_id"} | sharing_fields:
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")
@@ -646,7 +651,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return HTMLResponse("사용권 요청 결과를 확인할 수 없습니다.", status_code=503)
         if not result.get("ok"):
             return await page(request, section="queue", message=result.get("message", "사용권 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
-        messages = {"gpu-sharing": "공개 범위를 변경했습니다.", "gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
+        messages = {"gpu-q4lp": "한국어 출력 보호 설정을 변경했습니다.",
+                    "gpu-sharing": "공개 범위를 변경했습니다.", "gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
                     "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
                     "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다.",
                     "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다.",

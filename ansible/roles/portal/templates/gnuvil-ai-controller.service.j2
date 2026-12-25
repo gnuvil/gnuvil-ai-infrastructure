@@ -33,6 +33,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/run/gnuvil-ai /run/gnuvil-ai-gpu.lock -{{ ai_data_root }}/state/platform -{{ ai_data_root }}/models/llamacpp -{{ ai_data_root }}/member-services
+ReadWritePaths=-{{ ai_data_root }}/state/strata-q4lp
 PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

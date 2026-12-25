@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_state import DeletionBlocked, ExtensionRefused, ReservationRefused, SERVICE_ID, role, validate_spec
+from platform_state import DeletionBlocked, ExtensionRefused, ReservationRefused, SERVICE_ID, role, timestamp, utcnow, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
@@ -88,6 +88,7 @@ def admin_audit(store, principal):
 def handle(store, request, secret, *, inspector=inspect_local, image_lister=list_local_image_ids, discord_oauth=None, gpu_enabled=False, gpu_runtime=None, image_worker=None, legacy_stopped=None, updater=None):
     if not isinstance(request, dict) or set(request) != {"action", "identity", "data"}:
         raise ValueError("Invalid request")
+    from platform_sandbox import RuntimeRefused
     action, data = request["action"], request["data"]
     if not isinstance(action, str) or not isinstance(data, dict):
         raise ValueError("Invalid request")
@@ -159,7 +160,26 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                 return {"ok": True, **shared.change(principal, data)}
         raise ValueError("Invalid schedule request")
     if action == "platform-gpu-queue" and data == {}:
-        return {"ok": True, "recovery_available": gpu_runtime is not None, **GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)}
+        queue = GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None),
+                         web_services=getattr(gpu_runtime, "web_services", ())).snapshot(principal)
+        active = queue["active"]
+        if (gpu_enabled and active and active["builtin_key"] == "strata" and active["can_manage"]
+                and active["status"] == "ready" and active["has_workload"]
+                and active["expires_at"] and active["expires_at"] > timestamp(utcnow())
+                and hasattr(gpu_runtime, "q4lp_enabled")):
+            try:
+                active["q4lp_enabled"] = gpu_runtime.q4lp_enabled()
+            except RuntimeRefused:
+                active["q4lp_error"] = True
+        return {"ok": True, "recovery_available": gpu_runtime is not None, **queue}
+    if action == "platform-gpu-q4lp" and set(data) == {"lease_id", "enabled"}:
+        if not gpu_enabled or not hasattr(gpu_runtime, "set_q4lp"):
+            raise GpuQueueUnavailable("Strata 실행기가 연결되지 않았습니다.")
+        try:
+            gpu_runtime.set_q4lp(principal, data["lease_id"], data["enabled"])
+        except RuntimeRefused as error:
+            raise GpuQueueUnavailable(str(error)) from error
+        return {"ok": True}
     if action == "platform-gpu-availability" and set(data) == {"day", "minutes"}:
         return {"ok": True, **GpuQueue(store, available=gpu_enabled).availability(principal, data["day"], data["minutes"])}
     if (action in {"platform-gpu-request", "platform-gpu-preview"} and {"id", "minutes"} <= set(data)
@@ -192,7 +212,6 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
             raise GpuQueueUnavailable("GPU 작업 로그를 확인할 수 없습니다.")
         return {"ok": True, "lease_id": lease["id"], "logs": gpu_runtime.logs(lease["service_id"], lease["id"])}
     if action == "platform-gpu-log-tail" and {"lease_id"} <= set(data) <= {"lease_id", "after"}:
-        from platform_sandbox import RuntimeRefused
         lease = GpuQueue(store, available=gpu_enabled).owned(principal, data["lease_id"])
         if gpu_runtime is None:
             raise GpuQueueUnavailable("GPU 작업 로그를 확인할 수 없습니다.")
@@ -272,7 +291,7 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
                               WHERE id=? AND status='approved' AND deleted_at IS NULL""", (service_id,)).fetchone()
         if not row or (row["owner_uid"] != principal.uid and role(principal, store.policy) != "admin"):
             raise PermissionError("서비스 저장소를 조회할 권한이 없습니다.")
-        from platform_member_storage import RuntimeRefused, configured_member_storage
+        from platform_member_storage import configured_member_storage
 
         try:
             storage = configured_member_storage(store.policy)

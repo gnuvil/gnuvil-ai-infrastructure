@@ -58,6 +58,21 @@
         {% if gpu_queue.available and lease.can_manage and lease.has_workload %}<a class="btn btn-ghost" href="/platform/gpu-logs/{{ lease.id }}?from=queue">{{ icon('terminal') }}GPU 작업 로그 보기</a>{% endif %}
         {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' %}<form action="/platform/gpu-recover" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-recover" type="submit">{{ icon('wrench') }}종료 상태 확인 및 복구</button></form>{% endif %}
       </div>
+      {% if lease.builtin_key == 'strata' and lease.can_manage and lease.status == 'ready' %}
+        {% if lease.q4lp_enabled is boolean %}
+        <form action="/platform/gpu-q4lp" method="post" class="setting">
+          <input type="hidden" name="lease_id" value="{{ lease.id }}">
+          <input type="hidden" name="enabled" value="{{ 'off' if lease.q4lp_enabled else 'on' }}">
+          <span class="setting-text"><strong id="q4lp-label">한국어 출력 보호 (Q4LP)</strong>
+            <small>다음 요청부터 적용됩니다. 새 사용권은 항상 켜진 상태로 시작합니다.</small>
+          </span>
+          <button type="submit" role="switch" aria-labelledby="q4lp-label" aria-checked="{{ 'true' if lease.q4lp_enabled else 'false' }}"
+                  class="btn {{ 'btn-primary' if lease.q4lp_enabled else 'btn-secondary' }}">{{ '켜짐' if lease.q4lp_enabled else '꺼짐' }}</button>
+        </form>
+        {% elif lease.q4lp_error %}
+          {% call alert('warning') %}한국어 출력 보호 상태를 확인할 수 없습니다.{% endcall %}
+        {% endif %}
+      {% endif %}
       {% if lease.own and lease.visibility is defined and lease.status in ['ready', 'recovery_required'] %}
       <form action="/platform/gpu-sharing" method="post" class="platform-form">
         <input type="hidden" name="lease_id" value="{{ lease.id }}">

@@ -38,6 +38,66 @@ class PlatformWebTests(unittest.TestCase):
             return self.dispatcher.dispatch(payload)
         return {"ok": True, "data": {"services": {}, "metrics": {}}}
 
+    def test_strata_q4lp_lease_switch(self):
+        from datetime import timedelta
+        import os
+        from unittest.mock import Mock
+        from platform_builtin_gpu import BuiltinRuntime
+        from platform_gpu_queue import GpuQueue
+        from platform_state import timestamp, utcnow
+        from test_platform_state import MEMBER
+
+        store = self.dispatcher._get_store()
+        gpu = Mock(COMPOSE=("docker", "compose"))
+        gpu.active_containers.return_value = []
+        folder = Path(self.tmp.name) / "state/strata-q4lp"
+        folder.mkdir(parents=True)
+        state = folder / "q4lp-state"
+        state.write_text("off")
+        mount = {"type": "bind", "source": str(folder), "target": "/data"}
+        runtime = BuiltinRuntime(POLICY, Mock(), store, gpu, {"services": {"strata": {"mode": "service"}}},
+                                 project="test", compose={"services": {"strata": {"volumes": [mount]}}})
+        runtime.gpu_idle = Mock(return_value=True)
+        runtime.start_delay = Mock(return_value=None)
+        runtime._proof = Mock(return_value={"targets": {"strata": ["id"]}})
+        self.dispatcher.gpu_runtime, self.dispatcher.gpu_enabled = runtime, True
+        queue = GpuQueue(store, available=True, builtins=runtime.builtins)
+        lease = queue.request(MEMBER, "builtin:strata", 30, visibility="members")
+        url = "/platform/gpu-q4lp"
+        page = "/platform/queue"
+        admin = {**self.headers, "X-Authentik-Uid": "admin", "X-Authentik-Groups": "gnuvil-admins"}
+        shared = {**self.headers, "X-Authentik-Uid": "friend"}
+        with patch.dict(os.environ, GNUVIL_DATA_ROOT=self.tmp.name):
+            gpu.run.side_effect = lambda command: self.assertEqual(state.read_text().strip(), "on")
+            runtime.start({"builtin": "strata"})
+            with store.transaction() as db:
+                db.execute("UPDATE leases SET status='ready', expires_at=? WHERE id=?",
+                           (timestamp(utcnow() + timedelta(minutes=10)), lease))
+                db.execute("UPDATE builtin_gpu_leases SET workload='{}' WHERE lease_id=?", (lease,))
+            owner = {**self.headers, "X-Authentik-Uid": MEMBER.uid}
+            self.assertIn(url, self.client.get(page, headers=owner).text)
+            self.assertNotIn(url, self.client.get(page, headers=shared).text)
+            csrf = {"Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+            fields = {"lease_id": str(lease), "enabled": "off"}
+            self.assertEqual(self.client.post(url, headers=owner, data=fields).status_code, 403)
+            self.assertEqual(self.client.post(url, headers=shared | csrf, data=fields).status_code, 403)
+            self.assertEqual(self.client.post(url, headers=owner | csrf, data=fields | {"enabled": "bad"}).status_code, 400)
+            self.assertEqual(state.read_text().strip(), "on")
+            result = self.client.post(url, headers=owner | csrf, data=fields)
+            self.assertEqual(result.status_code, 200)
+            self.assertIn('aria-checked="false"', result.text)
+            self.assertEqual(state.read_text().strip(), "off")
+            result = self.client.post(url, headers=admin | csrf, data=fields | {"enabled": "on"})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(state.read_text().strip(), "on")
+            gpu.run.assert_called_once()
+            with store.transaction() as db:
+                db.execute("UPDATE leases SET expires_at=? WHERE id=?", (timestamp(utcnow()), lease))
+            self.assertEqual(self.client.post(url, headers=admin | csrf, data=fields).status_code, 403)
+            self.assertEqual(state.read_text().strip(), "on")
+            mount["source"] = str(folder.parent / "strata")
+            self.assertIsNone(runtime.q4lp_enabled())
+
     def test_shared_schedules_authorization_preview_and_actions(self):
         from datetime import datetime, timedelta
         from types import SimpleNamespace
