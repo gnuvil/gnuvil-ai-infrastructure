@@ -32,7 +32,7 @@
   {% if stale %}{% call alert('warning') %}{{ '마지막 수집값을 표시합니다.' if collected_time else '서버 상태를 기다리고 있습니다.' }} 자동으로 다시 확인합니다.{% endcall %}{% endif %}
   {% set metrics = data.metrics %}{% set gpu = metrics.get('gpu') or {} %}
   <section class="metrics" aria-label="시스템 자원 상태">
-    <article class="metric gpu-name"><span class="metric-label">{{ icon('gpu', 'icon-sm') }}공유 GPU</span><strong>{{ gpu.get('name') or '확인 불가' }}</strong><small>GPU 서비스는 한 번에 하나씩 사용합니다.</small></article>
+    <article class="metric gpu-name"><span class="metric-label">{{ icon('gpu', 'icon-sm') }}공유 GPU</span><strong>{{ gpu.get('name') or '확인 불가' }}</strong></article>
     <article class="metric">
       {{ usage_meter('GPU 사용률', usage.gpu, 'activity') }}
       <small>온도 {{ '%g'|format(gpu.temperature) ~ ' °C' if gpu.get('temperature') is not none else '확인 불가' }} · 소비 전력 {{ '%g'|format(gpu.power) ~ ' W' if gpu.get('power') is not none else '확인 불가' }}</small>
@@ -88,17 +88,26 @@
   {% if view|default('all') != 'summary' %}
   {% set external = data.get('external_gpu') %}
   {% set external_containers = external.containers if external and not stale else [] %}
-  <section id="services" class="service-section" aria-labelledby="service-title">
-    <div class="section-heading"><h2 id="service-title">기본 AI 서비스</h2>{% if not focus_service %}<span class="service-count muted small">{{ services|length }}개 서비스</span>{% endif %}</div>
+  <section id="services" class="service-section" aria-label="기본 서비스">
+    {% set utilities = ['gpu-smoke', 'gpu-heater'] %}
+    {% set groups = [('AI 서비스', services|rejectattr('id', 'in', utilities)|list), ('유틸리티 및 진단', services|selectattr('id', 'in', utilities)|list)] %}
+    {% for heading, group in groups if group %}
+    {% if not focus_service or focus_service in group|map(attribute='id') %}
+    <div class="service-group{% if focus_service %} service-focus{% endif %}">
+    {% if not focus_service %}<div class="section-heading"><h2>{{ heading }}</h2><span class="service-count muted small">{{ group|length }}개</span></div>{% endif %}
     <div class="service-grid">
-    {% for service in services if not focus_service or service.id == focus_service %}
+    {% for service in group if not focus_service or service.id == focus_service %}
       {# Access is offered only to the holder of the active lease; unknown means no link. #}
       {% set lease = queue.active if queue and queue.active and service.gpu_service is defined and queue.active.builtin_key == service.gpu_service else none %}
       {# A running service is not "available" to someone who does not hold the lease. #}
       {% set taken = lease and not lease.own and service.state in ['ready', 'busy'] %}
-      <article class="service-card{{ ' is-ready' if service.state == 'ready' and not taken else '' }}" data-device="{{ 'GPU' if service.gpu_service is defined else 'CPU' }}" data-category="{{ service.category }}">
+      <article aria-label="{{ service.name }}" class="service-card{{ ' is-ready' if service.state == 'ready' and not taken else '' }}" data-device="{{ 'GPU' if service.gpu_service is defined else 'CPU' }}" data-category="{{ service.category }}">
         <div class="card-heading">
           <span class="service-icon">{{ service_logo(service) }}</span>
+          <div class="service-identity">
+            {% if not focus_service %}<h3><a href="/services/{{ service.id }}">{{ service.name }}</a></h3>{% endif %}
+            <span class="category">{{ service.category }} · {{ 'GPU' if service.gpu_service is defined else 'CPU' }}</span>
+          </div>
           <span class="badge {{ 'badge-warning' if service.state == 'paused' else ('busy' if taken else service.state) }}">
             {% if service.state == 'ready' %}
             {% elif service.state in ['starting', 'stopping'] %}
@@ -107,13 +116,14 @@
             {{ '다른 회원 사용 중' if taken else states.get(service.state, '확인 불가') }}
           </span>
         </div>
-        <span class="category">{{ service.category }} · {{ 'GPU' if service.gpu_service is defined else 'CPU' }}</span>
-        <h3><a href="/services/{{ service.id }}">{{ service.name }}</a></h3><p class="description">{{ service.description }}</p>
+        <p class="description">{{ service.description }}</p>
         {% if service.started_at %}
         <dl class="service-facts"><div><dt>가동 시간</dt><dd>{{ service.uptime or '확인 불가' }}</dd></div></dl>
         {% endif %}
         {% if lease %}<p class="service-reason strong">{{ '내 사용권으로 실행 중' if lease.own else (lease.holder_name ~ '님이 사용 중' if lease.holder_name else '다른 회원이 사용 중') }}</p>{% endif %}
+        {% if focus_service or (service.reason and service.reason != '상태를 확인할 수 없습니다.') %}
         <p class="service-reason" role="status">{{ service.reason or ('GPU 사용권을 신청하면 순서에 맞춰 시작합니다.' if service.state == 'stopped' else '현재 사용권의 공개 범위에 따라 접속할 수 있습니다.') }}</p>
+        {% endif %}
         <div class="card-actions">
           {% if service.state == 'paused' %}
             <button class="btn btn-secondary" type="button" disabled>GPU 사용 신청 일시 중지</button>
@@ -128,8 +138,11 @@
           {% endif %}
         </div>
       </article>
-    {% else %}<p class="empty-state">아직 등록된 서비스가 없습니다. 운영자가 서비스 설정을 추가하면 이곳에 표시됩니다.</p>{% endfor %}
+    {% endfor %}
     </div>
+    </div>
+    {% endif %}
+    {% else %}<p class="empty-state">아직 등록된 서비스가 없습니다.</p>{% endfor %}
     {% if external_containers %}<details class="disclosure section" id="external-containers" open><summary>{{ icon('container') }}등록되지 않은 컨테이너 {{ external_containers|length }}개</summary><div class="disclosure-body"><div class="service-grid">
     {% for container in external_containers %}
       <article class="service-card" data-device="GPU" data-category="등록되지 않은 컨테이너">

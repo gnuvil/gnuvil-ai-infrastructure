@@ -116,13 +116,30 @@
       });
     }
 
+    const dates = root.querySelector('.job-dates');
+    if (dates) {
+      const range = root.querySelector('#job-range');
+      dates.addEventListener('click', () => {
+        range.hidden = !range.hidden;
+        dates.setAttribute('aria-expanded', String(!range.hidden));
+      });
+    }
+
     const {duration} = window.GnuvilUI;
     for (const entry of root.querySelectorAll('.job-entry')) {
       const created = Date.parse(entry.dataset.jobCreated), started = Date.parse(entry.dataset.jobStarted), ended = Date.parse(entry.dataset.jobEnded);
-      const parts = [];
-      if (Number.isFinite(created) && Number.isFinite(started) && started >= created) parts.push(`대기 ${duration(started - created)}`);
-      if (Number.isFinite(started) && Number.isFinite(ended) && ended >= started) parts.push(`실제 사용 ${duration(ended - started)}`);
-      entry.querySelector('.job-duration').textContent = parts.join(' · ') || '—';
+      const cell = entry.querySelector('.job-duration');
+      const used = Number.isFinite(started) && Number.isFinite(ended) && ended >= started;
+      const label = document.createElement('span');
+      label.className = 'job-used-label';
+      label.textContent = '사용 ';
+      cell.replaceChildren(label, used ? duration(ended - started) : '—');
+      if (Number.isFinite(created) && Number.isFinite(started) && started >= created) {
+        const wait = document.createElement('span');
+        wait.className = 'job-wait muted';
+        wait.textContent = `대기 ${duration(started - created)}`;
+        cell.append(wait);
+      }
     }
     return undefined;
   });

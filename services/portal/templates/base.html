@@ -5,7 +5,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"includeIndicatorStyles":false,"historyEnabled":false}'>
   <title>{% block title %}Gnuvil AI Lab{% endblock %} · Gnuvil AI Lab</title>
-  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/favicon.svg?v=gnuvil" type="image/svg+xml">
   <link rel="preload" href="/static/fonts/PretendardVariable-1.3.9.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/vendor/slimselect/slimselect.css">
   <link rel="stylesheet" href="/static/app.css">
@@ -28,13 +28,13 @@
 <div class="nav-progress" id="nav-progress" hidden></div>
 <div class="app-layout" id="app-layout">
   <aside class="sidebar" id="sidebar" aria-label="주 메뉴">
-    <a class="sidebar-brand" href="/"><span class="brand-logo"><img src="/static/gnuvil-logo.png" alt="그누빌" width="112" height="112"></span><span class="nav-label">AI Lab<small>공유 GPU 플랫폼</small></span></a>
+    <a class="sidebar-brand" href="/" aria-label="Gnuvil AI Lab"><span class="brand-logo"><img src="/static/gnuvil-logo.png" alt="" width="2160" height="2160"></span><span class="nav-label">Gnuvil AI Lab</span></a>
     <nav class="sidebar-nav" id="sidebar-nav" aria-label="플랫폼 메뉴">
-      <span class="nav-caption nav-label">WORKSPACE</span>
+      <span class="nav-caption nav-label">워크스페이스</span>
       {% for href, key, glyph, label in [('/', 'dashboard', 'dashboard', '대시보드'), ('/services', 'services', 'grid', '서비스'), ('/platform', 'my', 'package', '내 서비스'), ('/platform/queue', 'queue', 'queue', 'GPU 작업 큐'), ('/platform/jobs', 'jobs', 'history', '작업 이력'), ('/models/manage', 'models', 'brain', '모델 관리')] if key != 'models' or nav.role %}
       <a class="nav-link" href="{{ href }}"{% if active_page == key %} aria-current="page"{% endif %} title="{{ label }}">{{ icon(glyph) }}<span class="nav-label">{{ label }}</span></a>
       {% endfor %}
-      <span class="nav-caption nav-label">ACCOUNT</span>
+      <span class="nav-caption nav-label">계정</span>
       <a class="nav-link" href="/platform/settings"{% if active_page == 'settings' %} aria-current="page"{% endif %} title="사용자 설정">{{ icon('settings') }}<span class="nav-label">사용자 설정</span></a>
       {% if nav.role == 'admin' %}<a class="nav-link" href="/platform/admin"{% if active_page == 'admin' %} aria-current="page"{% endif %} title="관리자">{{ icon('shield') }}<span class="nav-label">관리자</span></a>{% endif %}
     </nav>

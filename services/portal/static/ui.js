@@ -36,6 +36,7 @@
   }
 
   const moment = new Intl.DateTimeFormat('ko-KR', {month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+  const compact = new Intl.DateTimeFormat('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
   const clock = new Intl.DateTimeFormat('ko-KR', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
 
   function formatTimes(root = document) {
@@ -43,6 +44,10 @@
       const date = new Date(time.dateTime);
       if (Number.isNaN(date.getTime())) continue;
       time.title = date.toLocaleString('ko-KR');
+      if (time.dataset.localTime === 'compact') {
+        time.textContent = compact.format(date);
+        continue;
+      }
       time.textContent = (time.dataset.localTime === 'clock' && date.toDateString() === new Date().toDateString() ? clock : moment).format(date);
     }
     tick(root);
