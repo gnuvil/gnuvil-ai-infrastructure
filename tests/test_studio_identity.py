@@ -4,18 +4,21 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
-sys.path.insert(0, str(ROOT / "scripts"))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from _studio_env import ROOT, backend_on_path, is_missing_studio_dependency  # noqa: E402
+
+backend_on_path()
 try:
     from aiohttp import web
     from aiohttp.test_utils import TestServer
     from app.services import lifecycle, queue_service
     from app.core import comfyui_client as client_module
-except ModuleNotFoundError as error:
-    if error.name not in {"aiohttp", "PIL"}:
+except (ModuleNotFoundError, RuntimeError) as error:
+    if not is_missing_studio_dependency(error):
         raise
-    web = None
+    web = TestServer = lifecycle = queue_service = client_module = None
 
 
 @unittest.skipIf(web is None, "requires Studio's aiohttp and Pillow dependencies")

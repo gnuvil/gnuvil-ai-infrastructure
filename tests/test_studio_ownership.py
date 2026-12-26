@@ -8,9 +8,12 @@ import unittest
 from unittest import mock
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
-sys.path.insert(0, str(ROOT / "scripts"))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from _studio_env import ROOT, backend_on_path, is_missing_studio_dependency  # noqa: E402
+
+backend_on_path()
 try:
     from fastapi import HTTPException
     from pydantic import ValidationError
@@ -18,10 +21,12 @@ try:
     from app.api import admin, characters, gallery, models, monitor, queue as queue_api
     from app.models.schemas import GenerateRequest
     from app.services import lifecycle
-except ModuleNotFoundError as error:
-    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic", "starlette", "multipart", "python_multipart"}:
+except (ModuleNotFoundError, RuntimeError) as error:
+    if not is_missing_studio_dependency(error):
         raise
-    admin = None
+    HTTPException = ValidationError = Headers = None
+    admin = characters = gallery = models = monitor = queue_api = None
+    GenerateRequest = lifecycle = None
 
 ALICE = {"uid": "u-alice", "name": "Alice", "username": "alice"}
 BOB = {"uid": "u-bob", "name": "Bob", "username": "bob"}

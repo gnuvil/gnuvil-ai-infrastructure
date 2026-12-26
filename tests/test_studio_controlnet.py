@@ -3,17 +3,20 @@ import sys
 from pathlib import Path
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
-sys.path.insert(0, str(ROOT / "scripts"))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from _studio_env import ROOT, backend_on_path, is_missing_studio_dependency  # noqa: E402
+
+backend_on_path()
 try:
     from pydantic import ValidationError
     from app.models.schemas import ControlNetGenerateParams
     from app.services.workflow_service import build_controlnet_workflow, build_depth_preprocess_node
-except ModuleNotFoundError as error:
-    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
+except (ModuleNotFoundError, RuntimeError) as error:
+    if not is_missing_studio_dependency(error):
         raise
-    ControlNetGenerateParams = None
+    ValidationError = ControlNetGenerateParams = build_controlnet_workflow = build_depth_preprocess_node = None
 
 
 def params(preprocessor, model="noob_sdxl_controlnet_depth.fp16.safetensors"):

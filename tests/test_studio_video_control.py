@@ -7,9 +7,12 @@ from pathlib import Path
 from unittest import mock
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
-sys.path.insert(0, str(ROOT / "scripts"))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from _studio_env import ROOT, backend_on_path, is_missing_studio_dependency  # noqa: E402
+
+backend_on_path()
 try:
     from fastapi import HTTPException
     from app.api import video
@@ -21,10 +24,12 @@ try:
         build_video_control_workflow,
         build_video_scail_workflow,
     )
-except ModuleNotFoundError as error:
-    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
+except (ModuleNotFoundError, RuntimeError) as error:
+    if not is_missing_studio_dependency(error):
         raise
-    video = video_extend = None
+    HTTPException = video = uploads = video_extend = Image = None
+    apply_interpolation = build_video_animate_workflow = None
+    build_video_control_workflow = build_video_scail_workflow = None
 
 Q8 = "Wan2.2-TI2V-5B-Q8_0.gguf"
 FUN = "Wan2.2-Fun-5B-Control-Q8_0.gguf"  # has "wan" and "5b" and sorts before the TI2V model
@@ -688,6 +693,14 @@ class ReferenceClipTests(unittest.TestCase):
         self.assertIn("-an", args)
         self.assertEqual(args[args.index("-i") - 1], video_extend.DECODE_THREADS)
         self.assertEqual(args[args.index("-threads", args.index("-i")) + 1], video_extend.ENCODE_THREADS)
+
+    def test_probe_video_falls_back_to_ffmpeg_when_ffprobe_is_missing(self):
+        with mock.patch.object(video_extend.shutil, "which", return_value=None), \
+                mock.patch.object(video_extend, "read_video_info", new=mock.AsyncMock(return_value={
+                    "width": 640, "height": 480, "fps": 24.0, "duration": 3.5, "codec": "h264",
+                })):
+            info = asyncio.run(video_extend.probe_video(Path("clip.mp4")))
+        self.assertEqual(info, {"width": 640, "height": 480, "fps": 24.0, "duration": 3.5})
 
 
 if __name__ == "__main__":

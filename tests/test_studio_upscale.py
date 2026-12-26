@@ -5,18 +5,21 @@ from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
-sys.path.insert(0, str(ROOT / "scripts"))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from _studio_env import ROOT, backend_on_path, is_missing_studio_dependency  # noqa: E402
+
+backend_on_path()
 try:
     from fastapi import HTTPException
     from PIL import Image
     from app.api import upscale
     from app.services.workflow_service import build_upscale_workflow
-except ModuleNotFoundError as error:
-    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
+except (ModuleNotFoundError, RuntimeError) as error:
+    if not is_missing_studio_dependency(error):
         raise
-    upscale = None
+    HTTPException = Image = upscale = build_upscale_workflow = None
 
 MODELS = ["RealESRGAN_x4plus.pth", "RealESRGAN_x4plus_anime_6B.pth"]
 
