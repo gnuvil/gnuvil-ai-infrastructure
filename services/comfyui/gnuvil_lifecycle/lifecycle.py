@@ -44,9 +44,12 @@ class QueueLifecycle:
         self.notify_queue_updated = server.queue_updated
         self.drained = False
         self.idle_since = None
+        self.work_count = 0
+        self.last_work_end = None
+        self.was_busy = False
         self.actors = {}
 
-    def activity(self):
+    def activity(self, *, busy=False):
         """Called under the upstream queue RLock; metadata never affects drain."""
         pending, running = self.queue.queue, self.queue.currently_running
         if not isinstance(pending, list) or not isinstance(running, dict):
@@ -71,8 +74,13 @@ class QueueLifecycle:
                                                             "running": 0, "queued": 0, "oldest_submitted_at": record[1]})
                     user[kind] += 1
                     user["oldest_submitted_at"] = min(user["oldest_submitted_at"], record[1])
+            work_idle = None
+            if self.work_count > 0:
+                work_idle = 0 if busy else (int(time.monotonic() - self.last_work_end)
+                                            if self.last_work_end is not None else 0)
             return {"active_users": list(users.values()), "unknown_running": unknown["running"],
-                    "unknown_queued": unknown["queued"]}
+                    "unknown_queued": unknown["queued"], "work_count": self.work_count,
+                    "work_idle_seconds": work_idle}
         except (KeyError, IndexError, TypeError):
             return None
 
@@ -82,15 +90,22 @@ class QueueLifecycle:
             now = time.monotonic()
             if busy:
                 self.idle_since = None
-            elif self.idle_since is None:
-                self.idle_since = now
+                self.work_count = max(self.work_count, 1)
+                self.was_busy = True
+                self.last_work_end = now
+            else:
+                if self.idle_since is None:
+                    self.idle_since = now
+                if self.was_busy:
+                    self.was_busy = False
+                    self.last_work_end = now
             idle_seconds = 0 if busy else int(now - self.idle_since)
             if action == "resume":
                 self.drained = False
             elif action == "drain" and (hold or (not busy and idle_seconds >= minimum_idle)):
                 self.drained = True
             result = {"ready": True, "busy": busy, "drained": self.drained, "idle_seconds": idle_seconds}
-            activity = self.activity()
+            activity = self.activity(busy=busy)
             if activity is not None:
                 result["activity"] = activity
             return result
@@ -100,6 +115,9 @@ class QueueLifecycle:
         with self.queue.mutex:
             if self.drained:
                 raise WorkAdmissionClosed("ComfyUI is shutting down. Submit again after it starts.")
+            self.work_count += 1
+            self.was_busy = True
+            self.last_work_end = time.monotonic()
             if isinstance(item, tuple) and len(item) > 1 and isinstance(item[1], str):
                 pid = item[1]
                 # Duplicate client-chosen IDs are ambiguous and are never attributed.

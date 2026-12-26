@@ -80,7 +80,8 @@ def idle_for(state, seconds):
 
 def validated_activity(value):
     if not isinstance(value, dict) or set(value) - {"active_users", "unknown_running", "unknown_queued",
-                                                    "unknown_active_requests", "backend_unattributed_busy"}:
+                                                    "unknown_active_requests", "backend_unattributed_busy",
+                                                    "work_count", "work_idle_seconds"}:
         raise ValueError("Invalid activity")
     users = value.get("active_users")
     if not isinstance(users, list) or len(users) > 8:
@@ -102,6 +103,11 @@ def validated_activity(value):
     for field in ("unknown_running", "unknown_queued", "unknown_active_requests"):
         if field in value and (type(value[field]) is not int or not 0 <= value[field] <= 2**31):
             raise ValueError("Invalid unknown activity count")
+    if "work_count" in value and (type(value["work_count"]) is not int or not 0 <= value["work_count"] <= 2**53):
+        raise ValueError("Invalid work count")
+    if ("work_idle_seconds" in value and value["work_idle_seconds"] is not None
+            and (type(value["work_idle_seconds"]) is not int or not 0 <= value["work_idle_seconds"] <= 2**31)):
+        raise ValueError("Invalid work idle duration")
     if "backend_unattributed_busy" in value and type(value["backend_unattributed_busy"]) is not bool:
         raise ValueError("Invalid backend activity")
     return value

@@ -70,7 +70,7 @@ def validate_policy(policy):
     bounded_int(gpu_jobs["poll_seconds"], 2, 300, "poll_seconds")
     warning = bounded_int(gpu_jobs.get("drain_warning_seconds", 900), 30, 86400, "drain_warning_seconds")
     fields = {"durations_minutes", "default_minutes", "extension_minutes", "max_extensions", "max_queued_per_member"}
-    if (not isinstance(leases, dict) or not fields <= set(leases) <= fields | {"extend_while_others_wait", "reservations"}
+    if (not isinstance(leases, dict) or not fields <= set(leases) <= fields | {"extend_while_others_wait", "reservations", "idle"}
             or type(leases.get("extend_while_others_wait", False)) is not bool):
         raise ValueError("잘못된 사용권 정책입니다.")
     durations = leases["durations_minutes"]
@@ -93,6 +93,37 @@ def validate_policy(policy):
         bounded_int(reservations[key], 1, maximum, key)
     if 1440 % reservations["slot_minutes"]:
         raise ValueError("예약 시작 단위는 하루를 균등하게 나눠야 합니다.")
+    idle_rule_defaults = {
+        "unused_without_waiters": {"warn_minutes": 10, "return_minutes": 30},
+        "unused_with_waiters": {"warn_minutes": 10, "return_minutes": 20},
+        "idle_without_waiters": {"warn_minutes": 60, "return_minutes": None},
+        "idle_with_waiters": {"warn_minutes": 20, "return_minutes": 40},
+    }
+    idle_scalar_defaults = {
+        "enabled": True,
+        "auto_return_enabled": False,
+        "final_warning_minutes": 5,
+        "grace_minutes": 15,
+        "max_grace_extensions": 1,
+    }
+    raw_idle = leases.get("idle", {})
+    if not isinstance(raw_idle, dict) or set(raw_idle) - set(idle_rule_defaults) - set(idle_scalar_defaults):
+        raise ValueError("잘못된 미사용 반환 정책입니다.")
+    idle = {**idle_scalar_defaults, **{k: v for k, v in raw_idle.items() if k in idle_scalar_defaults}}
+    if type(idle["enabled"]) is not bool or type(idle["auto_return_enabled"]) is not bool:
+        raise ValueError("잘못된 미사용 반환 활성화 설정입니다.")
+    bounded_int(idle["final_warning_minutes"], 1, 120, "final_warning_minutes")
+    bounded_int(idle["grace_minutes"], 1, 240, "grace_minutes")
+    bounded_int(idle["max_grace_extensions"], 0, 10, "max_grace_extensions")
+    for rule_name, defaults in idle_rule_defaults.items():
+        rule = raw_idle.get(rule_name, defaults)
+        if not isinstance(rule, dict) or set(rule) != {"warn_minutes", "return_minutes"}:
+            raise ValueError(f"{rule_name}: 미사용 정책 항목을 확인하세요.")
+        warn_min = bounded_int(rule["warn_minutes"], 1, 1440, f"{rule_name}.warn_minutes")
+        ret_min = rule["return_minutes"]
+        if ret_min is not None:
+            bounded_int(ret_min, warn_min + 1, 1440, f"{rule_name}.return_minutes")
+        idle[rule_name] = {"warn_minutes": warn_min, "return_minutes": ret_min}
     bounds = {"max_active_schedules": (20, 1, 50), "max_daily_gpu_minutes": (240, 1, 1440),
               "max_weekly_gpu_minutes": (1260, 1, 10080), "max_runtime_minutes": (120, 1, 480),
               "max_retries": (2, 0, 5)}
@@ -108,6 +139,7 @@ def validate_policy(policy):
     for key, (default, low, high) in bounds.items():
         normalized["shared_schedules"][key] = bounded_int(shared.get(key, default), low, high, key)
     normalized["leases"]["reservations"] = reservations
+    normalized["leases"]["idle"] = idle
     normalized["gpu_jobs"]["drain_warning_seconds"] = warning
     normalized["leases"].setdefault("extend_while_others_wait", False)
     return normalized
@@ -469,6 +501,67 @@ def others_waiting(db, owner_uid):
     return db.execute("SELECT 1 FROM leases WHERE status='queued' AND scheduled_at IS NULL AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
 
 
+IDLE_AUTO_RETURN_REASONS = ("unused_auto_return", "idle_auto_return")
+
+
+def idle_waiters_present(db, owner_uid, now):
+    """Whether another member is waiting in the FIFO queue or has a due reservation."""
+    return db.execute("""SELECT 1 FROM leases WHERE status='queued' AND owner_uid<>?
+        AND (scheduled_at IS NULL OR scheduled_at<=?) LIMIT 1""",
+        (owner_uid, timestamp(now))).fetchone() is not None
+
+
+def cancel_stale_idle_notices(db, lease_id, now):
+    db.execute("""UPDATE discord_outbox SET delivered_at=?, last_error='stale'
+        WHERE category='lease' AND object_id=? AND delivered_at IS NULL
+          AND event IN ('idle_warning', 'idle_final_warning')""",
+        (timestamp(now), lease_id))
+
+
+class IdleGraceRefused(ValueError):
+    """An idle confirmation refusal safe to show to the requesting member."""
+
+
+def confirm_lease_active(db, row, policy, now):
+    if row["status"] != "ready":
+        raise IdleGraceRefused("현재 사용 중인 사용권만 계속 사용을 확인할 수 있습니다.")
+    if row["owner_uid"] == ORGANIZATION or row["shared_run_id"] is not None:
+        raise IdleGraceRefused("공용 작업에는 미사용 유예를 적용할 수 없습니다.")
+    expires = datetime.fromisoformat(row["expires_at"])
+    if expires <= now:
+        raise IdleGraceRefused("이미 만료된 사용권입니다.")
+    if db.execute("SELECT 1 FROM gpu_lease_events WHERE lease_id=? AND event='release_requested'", (row["id"],)).fetchone():
+        raise IdleGraceRefused("이미 반환 절차가 시작된 사용권입니다.")
+    activity = db.execute("SELECT * FROM gpu_lease_activity WHERE lease_id=?", (row["id"],)).fetchone()
+    if not activity:
+        raise IdleGraceRefused("현재 확인 대기 중인 미사용 경고가 없습니다.")
+    if activity["is_working"]:
+        raise IdleGraceRefused("이미 실제 작업이 감지되어 경고가 해제되었습니다.")
+    if (activity["grace_until"] and datetime.fromisoformat(activity["grace_until"]) > now
+            and activity["warning_kind"] is None):
+        raise IdleGraceRefused("이미 사용 의사 확인 유예가 적용되어 있습니다.")
+    if activity["warning_kind"] is None:
+        raise IdleGraceRefused("현재 확인 대기 중인 미사용 경고가 없습니다.")
+    idle_cfg = policy["leases"]["idle"]
+    if activity["grace_count"] >= idle_cfg["max_grace_extensions"]:
+        raise IdleGraceRefused("실제 작업 없이는 추가 유예를 요청할 수 없습니다. 서비스에서 작업을 시작해 주세요.")
+    grace_until_dt = now + timedelta(minutes=idle_cfg["grace_minutes"])
+    grace_until = timestamp(min(grace_until_dt, expires))
+    new_return_at = None
+    if activity["return_at"]:
+        candidate = max(datetime.fromisoformat(activity["return_at"]), grace_until_dt)
+        if candidate < expires:
+            new_return_at = timestamp(candidate)
+    db.execute("""UPDATE gpu_lease_activity
+        SET grace_count=grace_count+1, grace_at=?, grace_until=?, warning_kind=NULL, return_at=?
+        WHERE lease_id=?""",
+        (timestamp(now), grace_until, new_return_at, row["id"]))
+    cancel_stale_idle_notices(db, row["id"], now)
+    return {"action": "keep", "lease_id": row["id"], "grace_until": grace_until,
+            "grace_minutes": idle_cfg["grace_minutes"], "return_at": new_return_at,
+            "expires_at": row["expires_at"]}
+
+
 def extension_choices(db, row, policy, now):
     """Return the same allowed units and refusal reason for web and Discord."""
     if not row:
@@ -563,7 +656,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(32):
+            if version not in range(33):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -962,6 +1055,31 @@ class Store:
                 db.execute("""CREATE INDEX IF NOT EXISTS queued_gap_deadlines ON leases(gap_end)
                             WHERE status='queued' AND gap_end IS NOT NULL""")
                 db.execute("PRAGMA user_version=31")
+                version = 31
+            if version == 31:
+                db.execute("""CREATE TABLE IF NOT EXISTS gpu_lease_activity (
+                    lease_id INTEGER PRIMARY KEY REFERENCES leases(id),
+                    ready_at TEXT NOT NULL,
+                    first_used_at TEXT,
+                    last_used_at TEXT,
+                    is_working INTEGER NOT NULL DEFAULT 0 CHECK(is_working IN (0, 1)),
+                    is_job INTEGER NOT NULL DEFAULT 0 CHECK(is_job IN (0, 1)),
+                    work_counts TEXT NOT NULL DEFAULT '{}',
+                    checked_at TEXT,
+                    warning_kind TEXT CHECK(warning_kind IN ('unused', 'idle', 'suggest', 'final')),
+                    warned_at TEXT,
+                    final_warned_at TEXT,
+                    final_warned_for TEXT,
+                    return_at TEXT,
+                    grace_count INTEGER NOT NULL DEFAULT 0,
+                    grace_until TEXT,
+                    grace_at TEXT
+                )""")
+                # Pre-existing ready leases start their unused clock from upgrade time,
+                # never retroactively penalizing untracked time before migration.
+                db.execute("""INSERT OR IGNORE INTO gpu_lease_activity(lease_id, ready_at)
+                    SELECT id, ? FROM leases WHERE status='ready'""", (timestamp(utcnow()),))
+                db.execute("PRAGMA user_version=32")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -1264,11 +1382,22 @@ class Store:
                 raise PermissionError("사용권을 관리할 권한이 없습니다.")
             return extend_ready_lease(db, row, self.policy, expected_extensions, now or utcnow(), units)
 
+    def keep_lease(self, principal, lease_id, *, now=None):
+        actor_role = role(principal, self.policy)
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+            if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
+                raise PermissionError("사용권을 관리할 권한이 없습니다.")
+            return confirm_lease_active(db, row, self.policy, now or utcnow())
+
     def release(self, principal, lease_id):
         """Request a graceful return; the scheduler must still verify drain and stop."""
         actor_role = role(principal, self.policy)
         if type(lease_id) is not int or lease_id < 1:
             raise ValueError("사용권 번호를 확인하세요.")
+        now = utcnow()
         with self.transaction() as db:
             row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
             if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
@@ -1277,4 +1406,6 @@ class Store:
                 raise ValueError("사용 중인 사용권만 반환할 수 있습니다.")
             db.execute("UPDATE leases SET status='draining', reason='released early' WHERE id=? AND status='ready'", (lease_id,))
             db.execute("INSERT INTO gpu_lease_events(lease_id, actor_uid, recorded_at, event) VALUES (?, ?, ?, 'release_requested')",
-                       (lease_id, principal.uid, timestamp(utcnow())))
+                       (lease_id, principal.uid, timestamp(now)))
+            db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?", (lease_id,))
+            cancel_stale_idle_notices(db, lease_id, now)

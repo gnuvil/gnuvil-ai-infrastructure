@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 import json
+from math import ceil
 import re
 import sqlite3
 
@@ -48,12 +49,17 @@ class GpuQueue:
                        l.duration_mode, l.minimum_minutes, l.gap_start, l.gap_end, l.allocated_minutes, l.visibility, l.shared_uids,
                        (SELECT min(e.recorded_at) FROM gpu_lease_events e
                         WHERE e.lease_id=l.id AND e.event='release_requested') AS release_requested_at,
-                       coalesce(b.work_status,w.work_status) AS work_status, coalesce(b.checked_at,w.checked_at) AS checked_at,
+                       coalesce(b.work_status,w.work_status) AS work_status, coalesce(a.checked_at,b.checked_at,w.checked_at) AS checked_at,
                        coalesce(b.exit_code,w.exit_code) AS exit_code, b.name AS builtin_name, (b.lease_id IS NOT NULL) AS builtin,
                        b.service AS builtin_key, n.name AS holder_name,
-                       (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload
+                       (w.lease_id IS NOT NULL OR b.workload IS NOT NULL) AS has_workload,
+                       a.lease_id AS activity_lease_id, a.ready_at AS activity_ready_at,
+                       a.first_used_at, a.last_used_at, a.is_working, a.is_job,
+                       a.warning_kind AS idle_warning, a.return_at AS idle_return_at,
+                       a.grace_count AS idle_grace_count, a.grace_until AS idle_grace_until
                        FROM leases l LEFT JOIN services s ON s.id=l.service_id LEFT JOIN gpu_lease_workloads w ON w.lease_id=l.id
                        LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
+                       LEFT JOIN gpu_lease_activity a ON a.lease_id=l.id
                        LEFT JOIN lease_owner_names n ON n.lease_id=l.id
                        WHERE l.status IN ('queued','starting','ready','draining','stopping','blocked','recovery_required')
                        ORDER BY CASE WHEN l.status='queued' THEN 1 ELSE 0 END, l.scheduled_at, l.id""").fetchall()
@@ -102,6 +108,51 @@ class GpuQueue:
                 if row["status"] == "queued" and not self.available and datetime.fromisoformat(row["scheduled_at"]) <= now:
                     item["reservation_delay"] = "GPU 사용권 실행기 응답을 기다리는 중입니다."
             if row["status"] != "queued":
+                spec_mode = json.loads(row["spec"]).get("mode") if row["spec"] else None
+                idle_exempt = bool(row["is_job"] or row["shared_run_id"] is not None or spec_mode == "job"
+                                   or row["builtin_key"] in {"gpu-smoke", "gpu-heater"})
+                if (not item["builtin"] and not idle_exempt and item["work_status"] == "running"
+                        and row["activity_lease_id"] is not None):
+                    item["work_status"] = "busy" if row["is_working"] else "idle"
+                item["idle_exempt"] = idle_exempt
+                item["first_used_at"] = row["first_used_at"]
+                item["last_used_at"] = row["last_used_at"]
+                is_working = bool(row["is_working"]) if row["activity_lease_id"] is not None else item["work_status"] in {"busy", "running"}
+                item["is_working"] = is_working
+                idle_state = None
+                idle_minutes = None
+                if not idle_exempt and row["status"] == "ready" and (row["activity_lease_id"] is not None or row["started_at"]):
+                    if is_working:
+                        idle_state = "working"
+                    elif row["first_used_at"] is None:
+                        idle_state = "unused"
+                        anchor = datetime.fromisoformat(row["activity_ready_at"] or row["started_at"])
+                        idle_minutes = max(0, int((now - anchor).total_seconds() // 60))
+                    else:
+                        idle_state = "idle"
+                        anchor = datetime.fromisoformat(row["last_used_at"])
+                        idle_minutes = max(0, int((now - anchor).total_seconds() // 60))
+                item["idle_state"] = idle_state
+                item["idle_minutes"] = idle_minutes
+                warning = row["idle_warning"] if row["status"] == "ready" and not is_working and not idle_exempt else None
+                return_at = row["idle_return_at"] if row["status"] == "ready" and not is_working and not idle_exempt else None
+                max_grace = self.store.policy["leases"]["idle"]["max_grace_extensions"]
+                grace_used = row["idle_grace_count"] or 0
+                grace_until = row["idle_grace_until"]
+                grace_active = bool(grace_until and datetime.fromisoformat(grace_until) > now and not is_working and row["status"] == "ready")
+                item["idle_warning"] = warning if can_manage else None
+                item["idle_return_at"] = return_at if can_manage else None
+                item["idle_return_remaining_minutes"] = (
+                    max(0, ceil((datetime.fromisoformat(return_at) - now).total_seconds() / 60))
+                    if can_manage and return_at else None
+                )
+                if can_manage:
+                    item["idle_grace_until"] = grace_until
+                    item["idle_grace_active"] = grace_active
+                    item["idle_grace_used"] = grace_used
+                    item["idle_max_grace"] = max_grace
+                    item["can_idle_keep"] = bool(row["status"] == "ready" and warning and grace_used < max_grace)
+                    item["idle_grace_exhausted"] = bool(warning and grace_used >= max_grace)
                 active = item
             elif row["scheduled_at"]:
                 if own and opening and opening["id"] == row["id"] and opening["advance"]:
@@ -155,7 +206,9 @@ class GpuQueue:
                 "reservation_from": now.astimezone(KST).date().isoformat(),
                 "reservation_until": (now.astimezone(KST) + timedelta(days=scheduling["horizon_days"])).date().isoformat(),
                 "truncated": len(waiting) > 101, "max_extensions": self.store.policy["leases"]["max_extensions"],
-                "extension_minutes": self.store.policy["leases"]["extension_minutes"]}
+                "extension_minutes": self.store.policy["leases"]["extension_minutes"],
+                "idle_grace_minutes": self.store.policy["leases"]["idle"]["grace_minutes"],
+                "idle_auto_return_enabled": self.store.policy["leases"]["idle"]["auto_return_enabled"]}
 
     def _preview_request(self, db, principal, now, service_id, minutes, *, scheduled_at=None,
                          duration_mode="fixed", minimum_minutes=None, gap=None):
@@ -417,6 +470,13 @@ class GpuQueue:
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
         return self.store.extend(principal, lease_id, expected_extensions=expected_extensions, units=units)
+
+    def keep(self, principal, lease_id):
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError('사용권 번호를 확인하세요.')
+        if not self.available:
+            raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
+        return self.store.keep_lease(principal, lease_id)
 
     def release(self, principal, lease_id):
         if type(lease_id) is not int or lease_id < 1:

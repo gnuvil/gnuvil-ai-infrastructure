@@ -50,6 +50,7 @@
           {% else %}대기 없음{% endif %}</dd></div>
       </dl>
       {% if not queue_summary.available %}{% call alert('warning') %}GPU 사용권 실행기가 연결되지 않았습니다. 새 요청을 받을 수 없습니다.{% endcall %}{% endif %}
+      {% if holder and holder.can_manage and holder.idle_warning %}{% call alert('danger' if holder.idle_warning == 'final' else 'warning') %}GPU 미사용·유휴 확인이 필요합니다.{% if holder.idle_return_at %} 자동 반환 예정 <time data-local-time="clock" datetime="{{ holder.idle_return_at }}">{{ holder.idle_return_at }}</time> ·{% endif %} <a href="/platform/queue#current-lease">현재 사용권에서 응답하기</a>{% endcall %}{% endif %}
       {% if holder and holder.drain_overdue %}{% call alert('warning') %}GPU 반환이 지연되어 운영진 확인이 필요합니다.{% endcall %}{% endif %}
       <div class="row">
         {% if queue_summary.available %}<a class="btn btn-primary" href="/platform/queue#gpu-request">{{ icon('plus') }}GPU 사용 신청</a>{% endif %}

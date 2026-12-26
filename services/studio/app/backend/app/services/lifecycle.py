@@ -15,15 +15,45 @@ CURRENT_ACTOR = contextvars.ContextVar("gnuvil_studio_actor", default=None)
 drained = False
 inflight = 0
 idle_since = None
+work_count = 0
+work_inflight = 0
+last_work_end = None
+was_work_busy = False
+WORK_PREFIXES = (
+    "/api/generate", "/api/img2img", "/api/inpaint", "/api/controlnet_generate",
+    "/api/preprocess/", "/api/ipadapter_generate", "/api/upscale",
+    "/api/qwen_generate", "/api/qwen_edit", "/api/video_generate",
+    "/api/video_interpolate", "/api/video_upscale",
+)
+
+
+def record_work(*, started=False, finished=False):
+    global work_count, last_work_end, was_work_busy
+    now = time.monotonic()
+    if started:
+        work_count += 1
+        was_work_busy = True
+        last_work_end = now
+    if finished:
+        last_work_end = now
 
 
 def state(action="state", minimum_idle=0, *, hold=False):
-    global drained, idle_since
+    global drained, idle_since, work_count, last_work_end, was_work_busy
     # Imported lazily: queue_service also consults the admission gate.
     from app.services import queue_service
     queue = queue_service.get_queue_snapshot()
-    busy = inflight > 0 or bool(queue["queued"]) or queue["current"] is not None
+    queue_busy = bool(queue["queued"]) or queue["current"] is not None
+    work_busy = queue_busy or work_inflight > 0
+    busy = inflight > 0 or work_busy
     now = time.monotonic()
+    if queue_busy:
+        work_count = max(work_count, 1)
+        was_work_busy = True
+        last_work_end = now
+    elif was_work_busy and not work_busy:
+        was_work_busy = False
+        last_work_end = now
     if busy:
         idle_since = None
     elif idle_since is None:
@@ -33,8 +63,14 @@ def state(action="state", minimum_idle=0, *, hold=False):
         drained = False
     elif action == "drain" and (hold or (not busy and idle >= minimum_idle)):
         drained = True
+    activity = dict(queue_service.get_activity())
+    work_idle = None
+    if work_count > 0:
+        work_idle = 0 if work_busy else (int(now - last_work_end) if last_work_end is not None else 0)
+    activity["work_count"] = work_count
+    activity["work_idle_seconds"] = work_idle
     return {"ready": True, "busy": busy, "drained": drained, "idle_seconds": idle,
-            "activity": queue_service.get_activity()}
+            "activity": activity}
 
 
 def actor_from_headers(headers) -> dict | None:
@@ -51,7 +87,7 @@ class AdmissionMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        global inflight, idle_since
+        global inflight, idle_since, work_inflight
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         write_request = scope["method"] not in {"GET", "HEAD", "OPTIONS"}
@@ -64,13 +100,21 @@ class AdmissionMiddleware:
         token = CURRENT_ACTOR.set(actor)
         scope["headers"] = [(key, value) for key, value in scope["headers"]
                             if not key.lower().startswith(b"x-authentik-") and key.lower() != b"x-identity-token"]
+        path = scope.get("path", "")
+        is_work_write = scope["method"] == "POST" and any(
+            path == prefix or (prefix.endswith("/") and path.startswith(prefix)) for prefix in WORK_PREFIXES
+        )
         if write_request:
             inflight += 1
             idle_since = None
+        if is_work_write:
+            work_inflight += 1
         try:
             await self.app(scope, receive, send)
         finally:
             CURRENT_ACTOR.reset(token)
+            if is_work_write:
+                work_inflight -= 1
             if write_request:
                 inflight -= 1
                 idle_since = None

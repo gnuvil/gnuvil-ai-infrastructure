@@ -54,11 +54,15 @@ class Lifecycle:
         self.chat_log = chat_log
         self.router = router
         self.active = 0
+        self.work_active = 0
+        self.work_count = 0
+        self.last_work_end = None
+        self.was_backend_busy = False
         self.drained = False
         self.control_lock = asyncio.Lock()
         self.requests = {}
 
-    def activity(self, *, backend_unattributed_busy=False):
+    def activity(self, *, backend_unattributed_busy=False, work_busy=False):
         users, unknown = {}, 0
         for actor, started in self.requests.values():
             if actor is None or len(actor["uid"]) > 80 or len(users) >= 8 and actor["uid"] not in users:
@@ -68,8 +72,13 @@ class Lifecycle:
                                                    "active_requests": 0, "oldest_started_at": started})
             user["active_requests"] += 1
             user["oldest_started_at"] = min(user["oldest_started_at"], started)
+        work_idle = None
+        if self.work_count > 0:
+            work_idle = 0 if work_busy else (int(time.monotonic() - self.last_work_end)
+                                             if self.last_work_end is not None else 0)
         return {"active_users": list(users.values()), "unknown_active_requests": unknown,
-                "backend_unattributed_busy": backend_unattributed_busy}
+                "backend_unattributed_busy": backend_unattributed_busy,
+                "work_count": self.work_count, "work_idle_seconds": work_idle}
 
     async def backend_busy(self):
         # A completed or disconnected HTTP request does not prove its worker is idle.
@@ -99,7 +108,8 @@ class Lifecycle:
             if self.active:
                 if drain and hold:
                     self.drained = True
-                return {"ready": True, "busy": True, "drained": self.drained, "activity": self.activity()}
+                return {"ready": True, "busy": True, "drained": self.drained,
+                        "activity": self.activity(work_busy=self.work_active > 0)}
             previous = self.drained
             if drain:
                 # Admission and the counter run on this event loop. Close the gate
@@ -110,10 +120,21 @@ class Lifecycle:
                 ready = True
             except (ClientError, TimeoutError, KeyError, TypeError, ValueError):
                 busy, ready = True, False
+            if ready and busy:
+                if not self.was_backend_busy and not self.work_active:
+                    self.work_count += 1
+                self.was_backend_busy = True
+                self.last_work_end = time.monotonic()
+            elif ready and self.was_backend_busy:
+                self.was_backend_busy = False
+                if not self.work_active:
+                    self.last_work_end = time.monotonic()
             if drain and busy and not hold:
                 self.drained = previous
+            work_busy = (ready and busy) or self.work_active > 0
             return {"ready": ready, "busy": busy or self.active > 0, "drained": self.drained,
-                    "activity": self.activity(backend_unattributed_busy=ready and busy and not self.requests)}
+                    "activity": self.activity(backend_unattributed_busy=ready and busy and not self.requests,
+                                              work_busy=work_busy)}
 
     async def control(self, request):
         if request.path == "/resume":
@@ -145,6 +166,13 @@ class Lifecycle:
         if request.method == "GET" and request.path == "/models/sse":
             return await self.relay(request)
         self.active += 1
+        counted_work = request.method == "POST" and (
+            request.path in INFERENCE_PATHS or request.path in {"/models/load", "/v1/models/load"}
+        )
+        if counted_work:
+            self.work_active += 1
+            self.work_count += 1
+            self.last_work_end = None
         marker = exchange = None
         recorded = self.chat_log is not None and request.method == "POST" and request.path in chatlog.PATHS
         if request.method == "POST" and (request.path in INFERENCE_PATHS or recorded):
@@ -169,6 +197,10 @@ class Lifecycle:
             finally:
                 if marker is not None:
                     self.requests.pop(marker, None)
+                if counted_work:
+                    self.work_active -= 1
+                    if self.work_active == 0:
+                        self.last_work_end = time.monotonic()
                 self.active -= 1
 
     async def relay(self, request, *, exchange=None):

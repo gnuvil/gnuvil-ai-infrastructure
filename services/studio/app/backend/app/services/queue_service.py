@@ -208,6 +208,7 @@ def get_queue_detail() -> list[dict]:
 async def enqueue(generation_id: int, workflow: dict, post_process=None, **job_options):
     if _idle_task and not _idle_task.done():
         _idle_task.cancel()
+    lifecycle.record_work(started=True)
     _queue_order.append(generation_id)
     _actors[generation_id] = (lifecycle.CURRENT_ACTOR.get(), int(time.time()))
     await _job_queue.put(GenerationJob(generation_id, workflow, post_process, **job_options))
@@ -640,6 +641,7 @@ async def _worker_loop():
                 if member.generation_id in _queue_order:
                     _queue_order.remove(member.generation_id)
             _current_generation_id = None
+            lifecycle.record_work(finished=True)
             if _job_queue.empty():
                 _schedule_idle_free()
 

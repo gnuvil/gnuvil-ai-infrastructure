@@ -22,14 +22,20 @@ class Outbox:
         """What a notice may show about a lease, read fresh at delivery time."""
         with closing(self.store.connect()) as db:
             db.execute("BEGIN")
-            row = db.execute("""SELECT l.*, coalesce(b.name, json_extract(s.spec, '$.name'), l.service_id) AS name
+            row = db.execute("""SELECT l.*, coalesce(b.name, json_extract(s.spec, '$.name'), l.service_id) AS name,
+                a.first_used_at, a.last_used_at, a.is_working, a.warning_kind AS idle_warning,
+                a.return_at AS idle_return_at, a.grace_count AS idle_grace_count, a.grace_until AS idle_grace_until
                 FROM leases l LEFT JOIN services s ON s.id=l.service_id
-                LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
+                LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id
+                LEFT JOIN gpu_lease_activity a ON a.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
             if not row:
                 return None
             opening = early_opening(db, self.store.policy, now) if early else None
             options, blocker = extension_choices(db, row, self.store.policy, now) if row["status"] == "ready" else ([], None)
             policy = self.store.policy["leases"]
+            max_grace = policy["idle"]["max_grace_extensions"]
+            can_keep = bool(row["status"] == "ready" and not row["is_working"] and row["idle_warning"]
+                            and (row["idle_grace_count"] or 0) < max_grace)
             return {"service_id": row["service_id"], "opening": opening,
                     "name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
                     "allocated_minutes": row["allocated_minutes"], "duration_mode": row["duration_mode"],
@@ -38,19 +44,37 @@ class Outbox:
                     "scheduled_at": row["scheduled_at"],
                     "scheduled_end": timestamp(reservation_end(row)) if row["scheduled_at"] else None,
                     "reservation_delay": row["reservation_delay"], "status": row["status"], "reason": row["reason"],
+                    "first_used_at": row["first_used_at"], "last_used_at": row["last_used_at"],
+                    "is_working": bool(row["is_working"]), "idle_warning": row["idle_warning"],
+                    "idle_return_at": row["idle_return_at"], "idle_grace_until": row["idle_grace_until"],
+                    "can_idle_keep": can_keep,
                     "position": db.execute("SELECT count(*) FROM leases WHERE status='queued' AND scheduled_at IS NULL AND id<=?",
                                            (lease_id,)).fetchone()[0] if row["status"] == "queued" and not row["scheduled_at"] else None,
                     "extension_options": options, "extend_blocker": blocker}
 
     def _buttons(self, event, lease_id, discord_id, view, now):
         """Link first, then the signed controls the lease can really use right now."""
-        buttons = [self.portal] if self.portal and (event == "ready" or event == "reserved"
+        buttons = [self.portal] if self.portal and (event in {"ready", "reserved", "idle_warning", "idle_final_warning"}
                                                      or event.startswith("reservation_")) else []
         if buttons and event == "reservation_early":
             if view["opening"]["advance"]:
                 return [{"label": "앞당겨 사용하기", "url": self.portal["url"] + "platform/queue#gpu-reservations"}]
             query = urlencode({"service": view["service_id"]})
             buttons = [{"label": "빈 구간 확인하기", "url": self.portal["url"] + "platform/queue?" + query + "#gpu-request"}]
+        if self.controls is not None and view and event in {"idle_warning", "idle_final_warning"}:
+            actions = []
+            if view.get("can_idle_keep"):
+                actions.append(("계속 사용할게요", "keep", 1, 1))
+            actions.append(("지금 반환하기", "release", 2, 1))
+            controls = []
+            for label, action, style, units in actions:
+                try:
+                    token = self.controls.issue(lease_id, discord_id, action, now, units=units,
+                                                expected_extensions=view["extensions"])
+                except ButtonRefused:
+                    return buttons
+                controls.append({"label": label, "style": style, "custom_id": token})
+            buttons.extend(controls)
         if self.controls is not None and view and event in {"ready", "expiring", "extended"}:
             actions = [(duration(n * view["extension_minutes"]) + " 연장", "extend", 1, n)
                        for n in view["extension_options"]]
@@ -135,6 +159,10 @@ class Outbox:
         if row["event"] in {"reservation_upcoming", "reservation_delayed"}:
             stale = (not view or view["status"] != "queued"
                      or (row["event"] == "reservation_upcoming" and datetime.fromisoformat(view["scheduled_at"]) <= now))
+        if row["event"] in {"idle_warning", "idle_final_warning"}:
+            stale = (not view or view["status"] != "ready" or view.get("is_working")
+                     or not view.get("idle_warning")
+                     or (row["event"] == "idle_final_warning" and view.get("idle_warning") != "final"))
         if permitted and early:
             opening = view and view["opening"]
             stale = not opening or opening["id"] != row["object_id"] or opening["owner"] != row["owner_uid"]
@@ -146,7 +174,7 @@ class Outbox:
         buttons = self._buttons(row["event"], row["object_id"], row["discord_id"], view, now) if is_lease else []
         embed = notice_embed(row["event"], threshold=row["threshold"], lease=view, now=now,
                              number=row["object_id"] if row["category"] != "test" else None,
-                             extend_button=any(item.get("style") == 1 for item in buttons))
+                             extend_button=row["event"] == "expiring" and any(item.get("style") == 1 for item in buttons))
         # A send may succeed before SQLite can record delivery. Reuse the nonce on retry.
         delivery_key = f"{row['id']}:{row['created_at']}:{row['discord_id']}"
         nonce = sha256(delivery_key.encode("ascii")).hexdigest()[:25]

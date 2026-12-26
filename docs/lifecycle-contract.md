@@ -7,7 +7,7 @@
 - `POST /drain`, 본문 `{"hold": true}`: 사용권 만료를 위한 방식이다. 작업이 실행·대기 중이어도 신규 접수를 먼저 차단하고, 기존 작업은 정상 완료하도록 둔다. 바쁜 동안 `busy: true, drained: true`를 반환할 수 있다. 완료 후에도 명시적인 `resume` 또는 서비스 종료까지 접수 차단을 유지한다. 상태 확인이 실패해도 접수를 임의로 다시 열지 않는다.
 - `POST /resume`: 접수를 다시 허용한다. 운영 정책과 실제 작업 상태를 확인한 제어 경로에서만 호출해야 한다.
 
-내장 GPU 서비스(`comfyui` 및 동반 `studio`, `llamacpp`, `strata`, `polystrata`, `bitda`)와 회원 GPU 웹 워크로드 어댑터가 위 lifecycle 소켓 계약을 구현한다(`configs/gpu-policy.yaml` 참조). ComfyUI의 `min_idle_seconds`와 `hold`는 함께 사용할 수 없다. llama.cpp는 연속 유휴 시간 검증을 지원하지 않는다. `scripts/service_runtime.py`의 `hold_drain_services`는 모든 대상 어댑터가 차단을 확인할 때까지 상태를 검사하고, 처리 중이거나 어댑터가 차단을 확인하지 못하면 종료를 승인하지 않는다. 일부 서비스에서 확인에 실패해도 앞서 차단한 서비스를 자동 재개하지 않는다.
+내장 GPU 서비스(`comfyui` 및 동반 `studio`, `llamacpp`, `strata`, `polystrata`, `bitda`)와 회원 GPU 웹 워크로드 어댑터가 위 lifecycle 소켓 계약을 구현한다(`configs/gpu-policy.yaml` 참조). 각 어댑터의 `activity` 응답은 선택적으로 실제 GPU 작업 접수 건수(`work_count`)와 마지막 실제 작업 종료 후 경과 초(`work_idle_seconds`)를 함께 제공해, 단순 페이지 접속·상태 조회·자동 새로고침을 제외하고 컨트롤러 폴링 사이에 끝난 짧은 추론·생성·모델 전환도 실제 사용으로 기록한다. 미사용·유휴 자동 반환이 활성화된 경우에는 비보유 `POST /drain`(`{}`)으로 작업이 없을 때만 원자적으로 접수를 닫은 뒤 기존 graceful 종료와 `gpu_idle` 검증으로 이어진다. ComfyUI의 `min_idle_seconds`와 `hold`는 함께 사용할 수 없다. llama.cpp는 연속 유휴 시간 검증을 지원하지 않는다. `scripts/service_runtime.py`의 `hold_drain_services`는 모든 대상 어댑터가 차단을 확인할 때까지 상태를 검사하고, 처리 중이거나 어댑터가 차단을 확인하지 못하면 종료를 승인하지 않는다. 일부 서비스에서 확인에 실패해도 앞서 차단한 서비스를 자동 재개하지 않는다.
 
 이 계약은 사용권 스케줄러와 호스트 제어 CLI에 이미 연결되어 있다.
 
