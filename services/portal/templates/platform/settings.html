@@ -19,39 +19,11 @@
   <div class="card-header">
     <div>
       <h2 id="api-keys-title" class="card-title">{{ icon('key') }}언어 모델 개인 API 키</h2>
-      <p class="card-desc">Strata, PolyStrata, llama.cpp의 API를 호출할 때 공통으로 사용하는 개인 키입니다. 본인 또는 공유받은 GPU 사용권이 접속 가능 상태일 때만 동작합니다.</p>
+      <p class="card-desc">언어 모델 서비스 API를 호출할 때 사용하는 개인 키입니다. 각 서비스의 API 주소는 <a class="link" href="/services">서비스</a> 화면에서 확인할 수 있습니다.</p>
     </div>
     <span class="badge">{{ api_keys|length }} / {{ max_api_keys }}개</span>
   </div>
   <div class="stack">
-    {% if created_api_key %}
-      {% call alert('success') %}
-        <div class="stack-sm" id="created-api-key" data-reveal tabindex="-1">
-          <div><strong>{{ created_api_key.name }}</strong> 키가 발급되었습니다. 보안상 전체 키는 지금 한 번만 표시되므로 바로 복사해 보관하세요.</div>
-          <div class="copy-field">
-            <code id="created-api-key-value">{{ created_api_key.key }}</code>
-            <button type="button" class="btn btn-primary btn-sm" data-copy="{{ created_api_key.key }}" data-copy-label="발급된 개인 API 키를 복사했습니다.">{{ icon('copy', 'icon-sm') }}API 키 복사</button>
-          </div>
-        </div>
-      {% endcall %}
-    {% endif %}
-    <dl class="dl">
-      {% for service_id, api in llm_apis.items() %}
-      <div>
-        <dt>{{ api.name }} API</dt>
-        <dd>
-          <div class="copy-field">
-            <code>{{ api.openai_base_url }}</code>
-            <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ api.openai_base_url }}" data-copy-label="{{ api.name }} API 주소를 복사했습니다.">{{ icon('copy', 'icon-sm') }}주소 복사</button>
-          </div>
-        </dd>
-      </div>
-      {% endfor %}
-      <div>
-        <dt>Anthropic 호환</dt>
-        <dd class="small muted">Claude Code·Anthropic SDK는 끝의 <code class="code-inline">/v1</code>을 뺀 주소(예: <code class="code-inline">{{ llm_apis.strata.anthropic_base_url }}</code>)를 <code class="code-inline">ANTHROPIC_BASE_URL</code>로 지정하세요.</dd>
-      </div>
-    </dl>
     <form action="/platform/api-keys/create" method="post" class="platform-form stack-sm">
       <div class="form-grid">
         <label class="field"><span class="label">키 이름</span>
@@ -72,14 +44,38 @@
         {% if api_keys|length >= max_api_keys %}<span class="hint">보유 한도({{ max_api_keys }}개)에 도달했습니다. 사용하지 않는 키를 먼저 폐기하세요.</span>{% endif %}
       </div>
     </form>
+    {% if created_api_key %}
+      {% call alert('success') %}
+        <div class="stack-sm" id="created-api-key">
+          <div><strong>{{ created_api_key.name }}</strong> 키가 발급되었습니다. 보안상 전체 키는 지금 한 번만 표시되므로 바로 복사해 보관하세요.</div>
+          <div class="copy-field">
+            <input class="input code-input" id="created-api-key-value" type="text" readonly value="{{ created_api_key.key }}" aria-label="발급된 개인 API 키" data-select-all>
+            <button type="button" class="btn btn-primary" data-copy="{{ created_api_key.key }}" data-copy-label="발급된 개인 API 키를 복사했습니다.">{{ icon('copy', 'icon-sm') }}<span data-copy-text>API 키 복사</span></button>
+          </div>
+        </div>
+      {% endcall %}
+      <dialog class="dialog api-key-dialog" id="api-key-dialog" data-auto-dialog aria-labelledby="api-key-dialog-title">
+        <div class="stack">
+          <h2 id="api-key-dialog-title" class="card-title">{{ icon('key') }}개인 API 키가 발급되었습니다</h2>
+          <p class="small muted"><strong>{{ created_api_key.name }}</strong> 키의 전체 값은 보안상 이번 한 번만 확인할 수 있습니다. 창을 닫기 전에 복사해 안전한 곳에 보관하세요.</p>
+          <div class="copy-field">
+            <input class="input code-input" id="created-api-key-modal-value" type="text" readonly value="{{ created_api_key.key }}" aria-label="발급된 개인 API 키" data-select-all>
+            <button type="button" class="btn btn-primary" autofocus data-copy="{{ created_api_key.key }}" data-copy-label="발급된 개인 API 키를 복사했습니다.">{{ icon('copy', 'icon-sm') }}<span data-copy-text>API 키 복사</span></button>
+          </div>
+          <form method="dialog" class="form-actions">
+            <button class="btn btn-secondary" value="ok">닫기</button>
+          </form>
+        </div>
+      </dialog>
+    {% endif %}
     {% if api_keys %}
     <div class="table-wrap"><table class="table table-stack">
-      <thead><tr><th scope="col">이름</th><th scope="col">식별자</th><th scope="col">발급 시각</th><th scope="col">만료</th><th scope="col">마지막 사용</th><th scope="col"><span class="sr-status">관리</span></th></tr></thead>
+      <thead><tr><th scope="col">이름</th><th scope="col">키 앞자리 (식별용)</th><th scope="col">발급 시각</th><th scope="col">만료</th><th scope="col">마지막 사용</th><th scope="col"><span class="sr-status">관리</span></th></tr></thead>
       <tbody>
       {% for item in api_keys %}
         <tr>
           <td data-label="이름"><span class="item-head"><strong>{{ item.name }}</strong>{% if item.expired %}{{ badge('만료됨', 'warning') }}{% endif %}</span></td>
-          <td data-label="식별자"><code class="code-inline">{{ item.key_prefix }}…</code></td>
+          <td data-label="키 앞자리"><code class="code-inline">{{ item.key_prefix }}…</code></td>
           <td data-label="발급 시각"><time data-local-time datetime="{{ item.created_at }}">{{ item.created_at }}</time></td>
           <td data-label="만료">{% if item.expires_at %}<time data-local-time datetime="{{ item.expires_at }}">{{ item.expires_at }}</time>{% else %}<span class="muted">만료 없음</span>{% endif %}</td>
           <td data-label="마지막 사용">{% if item.last_used_at %}<time data-local-time datetime="{{ item.last_used_at }}">{{ item.last_used_at }}</time>{% else %}<span class="muted">사용 기록 없음</span>{% endif %}</td>

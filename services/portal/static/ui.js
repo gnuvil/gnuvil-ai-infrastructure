@@ -68,18 +68,57 @@
     for (const entry of entries) layoutTimeline(entry.target);
   });
 
+  function writeClipboard(text, scope) {
+    if (navigator.clipboard?.writeText) {
+      return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text, scope));
+    }
+    return fallbackCopy(text, scope);
+  }
+
+  function fallbackCopy(text, scope) {
+    return new Promise((resolve, reject) => {
+      const box = document.createElement('textarea');
+      box.value = text;
+      box.setAttribute('readonly', '');
+      box.style.position = 'fixed';
+      box.style.opacity = '0';
+      (scope || document.body).append(box);
+      box.select();
+      const ok = document.execCommand?.('copy');
+      box.remove();
+      if (ok) resolve(); else reject(new Error('copy failed'));
+    });
+  }
+
   // Safari does not focus buttons on tap, so expose the same details as keyboard focus.
   document.addEventListener('click', async event => {
     event.target.closest('.timeline .slot')?.focus({ preventScroll: true });
+    const selectable = event.target.closest?.('[data-select-all]');
+    if (selectable?.select) selectable.select();
     const copyButton = event.target.closest?.('[data-copy]');
     if (!copyButton) return;
     const text = copyButton.dataset.copy;
     if (!text) return;
+    const modal = copyButton.closest('dialog[open]');
     try {
-      await navigator.clipboard.writeText(text);
-      toast(copyButton.dataset.copyLabel || '클립보드에 복사했습니다.');
+      await writeClipboard(text, modal);
+      const label = copyButton.querySelector('[data-copy-text]');
+      const glyph = copyButton.querySelector('svg');
+      if (label || glyph) {
+        const previousText = label?.textContent;
+        const previousGlyph = glyph?.cloneNode(true);
+        if (label) label.textContent = '복사됨';
+        if (glyph) glyph.replaceWith(icon('check'));
+        clearTimeout(copyButton._copyTimer);
+        copyButton._copyTimer = setTimeout(() => {
+          if (label && previousText) label.textContent = previousText;
+          const currentGlyph = copyButton.querySelector('svg');
+          if (currentGlyph && previousGlyph) currentGlyph.replaceWith(previousGlyph);
+        }, 2000);
+      }
+      if (!modal) toast(copyButton.dataset.copyLabel || '클립보드에 복사했습니다.');
     } catch (_) {
-      toast('클립보드에 복사할 수 없습니다. 직접 선택해 복사해 주세요.', 'danger');
+      if (!modal) toast('클립보드에 복사할 수 없습니다. 키 입력칸을 눌러 직접 복사해 주세요.', 'danger');
     }
   });
 
