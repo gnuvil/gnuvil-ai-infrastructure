@@ -48,15 +48,27 @@ class Lifecycle:
         self.drained = False
         self.inflight = 0
         self.idle_since = None
+        self.work_count = 0
+        self.last_work_end = None
+        self.was_work_busy = False
+
+    def work_busy(self):
+        if self.worker and self.worker.current:
+            return True
+        return not self.drained and bool(self.store.queued())
 
     def busy(self):
-        if self.inflight or (self.worker and self.worker.current):
+        if self.inflight or self.work_busy():
             return True
-        # Queued work keeps the service busy until a drain closes admission; after that it waits for its owner.
-        return not self.drained and bool(self.store.queued())
+        return False
 
     def touch(self):
         self.idle_since = None
+
+    def record_work(self):
+        self.work_count += 1
+        self.was_work_busy = True
+        self.last_work_end = time.monotonic()
 
     def state(self, action="state", minimum_idle=0, hold=False):
         if action == "resume":
@@ -65,8 +77,16 @@ class Lifecycle:
                 self.worker.wake()
         elif action == "drain" and hold:
             self.drained = True
-        busy = self.busy()
+        work_busy = self.work_busy()
+        busy = self.inflight > 0 or work_busy
         now = time.monotonic()
+        if work_busy:
+            self.work_count = max(self.work_count, 1)
+            self.was_work_busy = True
+            self.last_work_end = now
+        elif self.was_work_busy:
+            self.was_work_busy = False
+            self.last_work_end = now
         if busy:
             self.idle_since = None
         elif self.idle_since is None:
@@ -74,9 +94,10 @@ class Lifecycle:
         idle = 0 if busy else int(now - self.idle_since)
         if action == "drain" and not hold and not busy and idle >= minimum_idle:
             self.drained = True
-        return {"ready": True, "busy": busy, "drained": self.drained, "idle_seconds": idle, "activity": self.activity()}
+        return {"ready": True, "busy": busy, "drained": self.drained, "idle_seconds": idle,
+                "activity": self.activity(work_busy=work_busy)}
 
-    def activity(self):
+    def activity(self, *, work_busy=False):
         users = {}
         for job in self.store.active():
             owner = job["owner"]
@@ -85,7 +106,12 @@ class Lifecycle:
                                                    "oldest_submitted_at": job.get("queued_at", job["created_at"])})
             user["running" if job["status"] == "running" else "queued"] += 1
             user["oldest_submitted_at"] = min(user["oldest_submitted_at"], job.get("queued_at", job["created_at"]))
-        return {"active_users": list(users.values())[:8], "unknown_running": 0, "unknown_queued": 0}
+        work_idle = None
+        if self.work_count > 0:
+            work_idle = 0 if work_busy else (int(time.monotonic() - self.last_work_end)
+                                             if self.last_work_end is not None else 0)
+        return {"active_users": list(users.values())[:8], "unknown_running": 0, "unknown_queued": 0,
+                "work_count": self.work_count, "work_idle_seconds": work_idle}
 
 
 def summary(store, job, *, detail=False):
@@ -216,6 +242,7 @@ def make_app(store=None, *, token=None, socket_path=SOCKET):
         job_dir = store.create(job)
         for tag, data in images.items():
             (job_dir / job["uploads"][tag]).write_bytes(data)
+        lifecycle.record_work()
         lifecycle.worker.wake()
         return web.json_response(summary(store, job), status=201, **JSON)
 
@@ -240,6 +267,7 @@ def make_app(store=None, *, token=None, socket_path=SOCKET):
                 stage["status"] = "pending"
         job.update(status="queued", message="", queued_at=int(time.time()), finished_at=None)
         store.save(job)
+        lifecycle.record_work()
         lifecycle.worker.wake()
         return web.json_response(summary(store, job), **JSON)
 

@@ -48,6 +48,9 @@ class Gateway:
         self.chat_log = chat_log
         self.auth = {"Authorization": "Bearer " + key}
         self.active = 0
+        self.work_count = 0
+        self.last_work_end = None
+        self.was_slot_busy = False
         self.started = False
         self.switching = None
         self.switch_task = None
@@ -56,6 +59,25 @@ class Gateway:
         self.drained = False
         self.lock = asyncio.Lock()
         self.allowed = {p["id"] for p in PRESETS.values()}
+
+    def _record_slot_activity(self, slot_busy):
+        now = time.monotonic()
+        if slot_busy:
+            if not self.was_slot_busy and not self.active and not self.switching:
+                self.work_count += 1
+            self.was_slot_busy = True
+            self.last_work_end = now
+        elif self.was_slot_busy:
+            self.was_slot_busy = False
+            if not self.active and not self.switching:
+                self.last_work_end = now
+
+    def _activity(self, busy):
+        work_idle = None
+        if self.work_count > 0:
+            work_idle = 0 if busy else (int(time.monotonic() - self.last_work_end)
+                                        if self.last_work_end is not None else 0)
+        return {"active_users": [], "work_count": self.work_count, "work_idle_seconds": work_idle}
 
     def authenticate(self, request):
         supplied = request.headers.get("Authorization", "")
@@ -102,6 +124,8 @@ class Gateway:
             self.failed = "unverified"
         finally:
             self.switching = None
+            if not self.active:
+                self.last_work_end = time.monotonic()
 
     async def load(self, request):
         self.authenticate(request)
@@ -133,6 +157,8 @@ class Gateway:
             if target == doc["current"]:
                 return web.json_response({"current": target})
             self.switching = target
+            self.work_count += 1
+            self.last_work_end = None
             self.switch_task = asyncio.create_task(self.switch(target, doc["current"]))
             return web.json_response({"switching": target}, status=202)
 
@@ -151,7 +177,9 @@ class Gateway:
                 if response.status != 200 or not isinstance(slots, list) or not slots:
                     return False, True
                 self.started = True
-                return True, bool(self.active) or any(slot.get("is_processing") is not False or slot.get("queued_requests", 0) for slot in slots)
+                slot_busy = any(slot.get("is_processing") is not False or slot.get("queued_requests", 0) for slot in slots)
+                self._record_slot_activity(slot_busy)
+                return True, bool(self.active) or slot_busy
         except (ClientError, TimeoutError, ValueError, AttributeError):
             return False, True
 
@@ -162,16 +190,20 @@ class Gateway:
 
     async def control(self, request):
         async with self.lock:
+            hold = False
             if request.path == "/resume":
                 self.drained = False
             if request.path == "/drain":
                 body = await request.json()
-                if not isinstance(body, dict) or set(body) - {"hold"}:
+                if not isinstance(body, dict) or set(body) - {"hold"} or type(body.get("hold", False)) is not bool:
                     raise web.HTTPBadRequest()
+                hold = body.get("hold", False)
+            ready, status_busy = await self.status()
+            busy = status_busy or bool(self.active)
+            if request.path == "/drain" and (hold or (ready and not busy)):
                 self.drained = True
-            ready, busy = await self.status()
-            return web.json_response({"ready": ready, "busy": busy or bool(self.active),
-                                      "drained": self.drained})
+            return web.json_response({"ready": ready, "busy": busy, "drained": self.drained,
+                                      "activity": self._activity(busy)})
 
     def _prank(self, request):
         # Visible operator gag: only 완두콩's LAN client, only while the flag file is present.
@@ -235,6 +267,11 @@ class Gateway:
         body = await request.read()
         joke = self._prank(request)
         if joke is not None:
+            async with self.lock:
+                if self.drained:
+                    raise web.HTTPServiceUnavailable()
+                self.work_count += 1
+                self.last_work_end = time.monotonic()
             return await self._serve_prank(request, body, joke)
         async with self.lock:
             if self.drained:
@@ -243,6 +280,9 @@ class Gateway:
                 return web.json_response({"error": {"message": "Model switch in progress"}}, status=409)
             counted = request.method == "POST"
             self.active += int(counted)
+            if counted:
+                self.work_count += 1
+                self.last_work_end = None
         exchange = None
         if self.chat_log is not None and request.method == "POST" and request.path in chatlog.PATHS:
             exchange = start_exchange(request, body)
@@ -286,6 +326,8 @@ class Gateway:
                     await self.chat_log.finish(exchange)
             finally:
                 self.active -= int(counted)
+                if counted and self.active == 0 and not self.switching:
+                    self.last_work_end = time.monotonic()
 
 
 async def main():

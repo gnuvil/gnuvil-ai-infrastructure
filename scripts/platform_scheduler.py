@@ -16,8 +16,10 @@ from platform_shared import SharedSchedules
 from platform_update import UpdateRefused
 from service_runtime import ControlRefused, TakedownRefused
 
-from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, early_opening, gpu_drain_overdue, next_reservation, pending_reservations,
-                            reservation_end, reservation_notice, reservation_padding, timestamp, utcnow, validate_spec)
+from platform_state import (GPU_ACTIVE as ACTIVE, IDLE_AUTO_RETURN_REASONS, allocation_minutes,
+                            cancel_stale_idle_notices, early_opening, gpu_drain_overdue, idle_waiters_present,
+                            next_reservation, pending_reservations, reservation_end, reservation_notice,
+                            reservation_padding, timestamp, utcnow, validate_spec)
 
 LOG = logging.getLogger("gnuvil.controller")
 # A ready lease keeps its state through check failures shorter than this; the gateway
@@ -419,7 +421,8 @@ class Scheduler:
             target, reason = "starting", None  # Readiness decides again and sets the expiry.
         elif datetime.fromisoformat(row["expires_at"]) <= now or row["release_requested_at"]:
             expired = datetime.fromisoformat(row["expires_at"]) <= now
-            target, reason = "draining", "lease expired" if expired else "released early"
+            prior_return = row["reason"] if row["reason"] in IDLE_AUTO_RETURN_REASONS else "released early"
+            target, reason = "draining", "lease expired" if expired else prior_return
         else:
             if row["reason"] == RESTART_INCOMPLETE:
                 try:
@@ -474,6 +477,9 @@ class Scheduler:
                     with self.store.transaction() as db:
                         db.execute("""UPDATE leases SET status='draining', reason='lease expired'
                                       WHERE id=? AND status='ready' AND expires_at<=?""", (lease_id, timestamp(now)))
+                        db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?",
+                                   (lease_id,))
+                        cancel_stale_idle_notices(db, lease_id, now)
                 return
             self.failing_since.pop(lease_id, None)
             self._update(lease_id, state, "recovery_required", "runtime check failed")
@@ -527,8 +533,23 @@ class Scheduler:
                             if row["scheduled_at"]:
                                 reservation_notice(db, lease_id, "reservation_failed")
                         else:
-                            db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?, allocated_minutes=?
-                                WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), minutes, lease_id))
+                            sample = None
+                            if hasattr(self.runtime, "observe_activity"):
+                                try:
+                                    sample = self.runtime.observe_activity(row["service_id"], lease_id)
+                                except Exception:
+                                    sample = None
+                            changed = db.execute("""UPDATE leases SET status='ready', reason=NULL, started_at=?, expires_at=?, allocated_minutes=?
+                                WHERE id=? AND status='starting'""", (timestamp(now), timestamp(expires), minutes, lease_id)).rowcount
+                            if changed:
+                                is_job = int(bool(sample and sample["kind"] == "job"))
+                                working = int(bool(sample and (is_job or sample["busy"])))
+                                used = timestamp(now) if working else None
+                                counts = json.dumps(sample["work_counts"], sort_keys=True) if sample else "{}"
+                                db.execute("""INSERT OR REPLACE INTO gpu_lease_activity(
+                                    lease_id, ready_at, first_used_at, last_used_at, is_working, is_job, work_counts, checked_at)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                    (lease_id, timestamp(now), used, used, working, is_job, counts, timestamp(now)))
             elif readiness in {"completed", "failed"}:
                 if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
                     self._update(lease_id, state, "recovery_required", WORKLOAD_MISMATCH)
@@ -550,8 +571,14 @@ class Scheduler:
                 # A concurrent extension is serialized with this transition;
                 # recheck the current expiry under the same write transaction.
                 with self.store.transaction() as db:
-                    db.execute("UPDATE leases SET status='draining', reason='lease expired' WHERE id=? AND status='ready' AND expires_at<=?",
-                               (lease_id, timestamp(now)))
+                    changed = db.execute("UPDATE leases SET status='draining', reason='lease expired' WHERE id=? AND status='ready' AND expires_at<=?",
+                                         (lease_id, timestamp(now))).rowcount
+                    if changed:
+                        db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?",
+                                   (lease_id,))
+                        cancel_stale_idle_notices(db, lease_id, now)
+                return
+            self._reconcile_activity(row, now)
         elif state == "draining":
             # A busy response must leave new submissions blocked across ticks.
             result = self.runtime.drain(row["service_id"], lease_id)
@@ -579,3 +606,215 @@ class Scheduler:
                         self._update(lease_id, state, outcome, "workload failed" if outcome == "failed" else row["reason"] or "lease ended", ended_at=timestamp(now))
             else:
                 self._update(lease_id, state, "recovery_required", "GPU return could not be verified")
+
+    @staticmethod
+    def _merge_sample(activity, sample, now):
+        ready_dt = datetime.fromisoformat(activity["ready_at"])
+        if sample["kind"] == "job":
+            first = activity["first_used_at"] or activity["ready_at"]
+            return first, timestamp(now), 1, 1, activity["work_counts"], True
+        busy = bool(sample["busy"])
+        prev_counts = json.loads(activity["work_counts"] or "{}")
+        counts = sample.get("work_counts") or {}
+        idles = sample.get("work_idle_seconds") or {}
+        work_happened = busy
+        effective_used = now if busy else None
+        merged_counts = dict(prev_counts)
+        for key, count in counts.items():
+            prev = prev_counts.get(key, 0)
+            merged_counts[key] = count
+            if (count < prev and count > 0) or count > prev:
+                work_happened = True
+                age = idles.get(key)
+                candidate = max(ready_dt, now - timedelta(seconds=age)) if (not busy and type(age) is int) else now
+                effective_used = max(effective_used, candidate) if effective_used else candidate
+        first = activity["first_used_at"]
+        last = activity["last_used_at"]
+        new_work = False
+        if work_happened and effective_used is not None:
+            prev_last = datetime.fromisoformat(last) if last else None
+            updated_last = max(prev_last, effective_used) if prev_last else effective_used
+            new_work = busy or prev_last is None or updated_last > prev_last
+            first = first or timestamp(effective_used)
+            last = timestamp(updated_last)
+        return first, last, int(busy), 0, json.dumps(merged_counts, sort_keys=True), new_work
+
+    def _reconcile_activity(self, row, now):
+        if not hasattr(self.runtime, "observe_activity"):
+            return
+        lease_id = row["id"]
+        sample = self.runtime.observe_activity(row["service_id"], lease_id)
+        if sample is None:
+            return
+        should_attempt_return = False
+        return_reason = None
+        with self.store.transaction() as db:
+            lease = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+            if not lease or lease["status"] != "ready":
+                return
+            activity = db.execute("SELECT * FROM gpu_lease_activity WHERE lease_id=?", (lease_id,)).fetchone()
+            if not activity:
+                ready_at = lease["started_at"] or timestamp(now)
+                db.execute("INSERT INTO gpu_lease_activity(lease_id, ready_at) VALUES (?, ?)", (lease_id, ready_at))
+                activity = db.execute("SELECT * FROM gpu_lease_activity WHERE lease_id=?", (lease_id,)).fetchone()
+            first_used, last_used, is_working, is_job, counts_json, new_work = self._merge_sample(activity, sample, now)
+            if is_job:
+                db.execute("""UPDATE gpu_lease_activity
+                    SET first_used_at=?, last_used_at=?, is_working=1, is_job=1, work_counts=?, checked_at=?
+                    WHERE lease_id=?""", (first_used, last_used, counts_json, timestamp(now), lease_id))
+                return
+            if new_work:
+                db.execute("""UPDATE gpu_lease_activity
+                    SET first_used_at=?, last_used_at=?, is_working=?, is_job=0, work_counts=?, checked_at=?,
+                        warning_kind=NULL, warned_at=NULL, final_warned_at=NULL, final_warned_for=NULL,
+                        return_at=NULL, grace_count=0, grace_until=NULL, grace_at=NULL
+                    WHERE lease_id=?""", (first_used, last_used, is_working, counts_json, timestamp(now), lease_id))
+                cancel_stale_idle_notices(db, lease_id, now)
+                if is_working:
+                    return
+                activity = db.execute("SELECT * FROM gpu_lease_activity WHERE lease_id=?", (lease_id,)).fetchone()
+            else:
+                db.execute("""UPDATE gpu_lease_activity
+                    SET first_used_at=?, last_used_at=?, is_working=?, is_job=0, work_counts=?, checked_at=?
+                    WHERE lease_id=?""", (first_used, last_used, is_working, counts_json, timestamp(now), lease_id))
+                if is_working:
+                    return
+                activity = db.execute("SELECT * FROM gpu_lease_activity WHERE lease_id=?", (lease_id,)).fetchone()
+            idle_cfg = self.store.policy["leases"]["idle"]
+            if not idle_cfg["enabled"] or lease["shared_run_id"] is not None:
+                return
+            unused = first_used is None
+            anchor = datetime.fromisoformat(activity["ready_at"] if unused else last_used)
+            has_waiters = idle_waiters_present(db, lease["owner_uid"], now)
+            rule = idle_cfg[("unused_" if unused else "idle_") + ("with_waiters" if has_waiters else "without_waiters")]
+            warn_at = anchor + timedelta(minutes=rule["warn_minutes"])
+            expires_at = datetime.fromisoformat(lease["expires_at"])
+            if now < warn_at:
+                if activity["warning_kind"] is not None or activity["return_at"] is not None:
+                    db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?",
+                               (lease_id,))
+                    cancel_stale_idle_notices(db, lease_id, now)
+                return
+            final_delta = timedelta(minutes=idle_cfg["final_warning_minutes"])
+            grace_until_dt = datetime.fromisoformat(activity["grace_until"]) if activity["grace_until"] else None
+            grace_at_dt = datetime.fromisoformat(activity["grace_at"]) if activity["grace_at"] else None
+            prev_return_dt = datetime.fromisoformat(activity["return_at"]) if activity["return_at"] else None
+            if idle_cfg["auto_return_enabled"] and rule["return_minutes"] is not None:
+                natural_return = anchor + timedelta(minutes=rule["return_minutes"])
+                if grace_until_dt:
+                    natural_return = max(natural_return, grace_until_dt)
+                if prev_return_dt is None and activity["warned_at"] is not None:
+                    # Previously no auto-return applied (e.g. waiter arrived after 60m suggestion).
+                    candidate_return = max(natural_return, now + final_delta)
+                elif prev_return_dt is not None and natural_return < prev_return_dt:
+                    # A newly arrived waiter shortened an already-announced auto-return time.
+                    candidate_return = min(prev_return_dt, max(natural_return, now + final_delta))
+                elif prev_return_dt is None and natural_return <= now:
+                    # Never auto-return without first giving a final warning window.
+                    candidate_return = now + final_delta
+                else:
+                    candidate_return = natural_return
+                effective_return_dt = candidate_return if candidate_return < expires_at else None
+            else:
+                effective_return_dt = None
+            effective_return_str = timestamp(effective_return_dt) if effective_return_dt else None
+            in_grace = grace_until_dt is not None and now < grace_until_dt
+            if effective_return_dt is not None and now >= effective_return_dt and not in_grace:
+                should_attempt_return = True
+                return_reason = "unused_auto_return" if unused else "idle_auto_return"
+                db.execute("UPDATE gpu_lease_activity SET return_at=? WHERE lease_id=?",
+                           (effective_return_str, lease_id))
+            else:
+                in_final_window = (
+                    effective_return_dt is not None
+                    and now >= effective_return_dt - final_delta
+                    and (grace_at_dt is None or effective_return_dt - final_delta > grace_at_dt or not in_grace)
+                )
+                if in_final_window:
+                    if activity["final_warned_for"] != effective_return_str:
+                        reservation_notice(db, lease_id, "idle_final_warning")
+                        db.execute("""UPDATE gpu_lease_activity
+                            SET warning_kind='final', warned_at=coalesce(warned_at, ?),
+                                final_warned_at=?, final_warned_for=?, return_at=?
+                            WHERE lease_id=?""",
+                            (timestamp(now), timestamp(now), effective_return_str, effective_return_str, lease_id))
+                    else:
+                        db.execute("UPDATE gpu_lease_activity SET warning_kind='final', return_at=? WHERE lease_id=?",
+                                   (effective_return_str, lease_id))
+                elif in_grace:
+                    db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=? WHERE lease_id=?",
+                               (effective_return_str, lease_id))
+                else:
+                    kind = "unused" if unused else ("suggest" if rule["return_minutes"] is None else "idle")
+                    if activity["warned_at"] is None:
+                        reservation_notice(db, lease_id, "idle_warning")
+                        db.execute("""UPDATE gpu_lease_activity
+                            SET warning_kind=?, warned_at=?, return_at=?
+                            WHERE lease_id=?""", (kind, timestamp(now), effective_return_str, lease_id))
+                    else:
+                        db.execute("UPDATE gpu_lease_activity SET warning_kind=?, return_at=? WHERE lease_id=?",
+                                   (kind, effective_return_str, lease_id))
+        if not should_attempt_return:
+            return
+        begin = getattr(self.runtime, "begin_idle_return", None)
+        if not callable(begin):
+            return
+        try:
+            outcome, drain_sample = begin(row["service_id"], lease_id)
+        except WorkloadChanged:
+            raise
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, ControlRefused, RuntimeRefused) as error:
+            LOG.warning("GPU lease %d automatic idle return skipped because status is uncertain: %s",
+                        lease_id, type(error).__name__)
+            return
+        if outcome == "exempt":
+            return
+        resume_needed = False
+        with self.store.transaction() as db:
+            live_lease = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
+            live_activity = db.execute("SELECT * FROM gpu_lease_activity WHERE lease_id=?", (lease_id,)).fetchone()
+            if not live_lease or live_lease["status"] != "ready" or not live_activity:
+                resume_needed = outcome == "drained" and bool(live_lease and live_lease["status"] == "ready")
+            else:
+                drain_new_work = False
+                if drain_sample is not None:
+                    first_u, last_u, working_u, _, counts_u, drain_new_work = self._merge_sample(
+                        live_activity, drain_sample, now)
+                if outcome == "busy" or drain_new_work:
+                    resume_needed = outcome == "drained"
+                    if drain_sample is not None:
+                        db.execute("""UPDATE gpu_lease_activity
+                            SET first_used_at=?, last_used_at=?, is_working=?, work_counts=?, checked_at=?,
+                                warning_kind=NULL, warned_at=NULL, final_warned_at=NULL, final_warned_for=NULL,
+                                return_at=NULL, grace_count=0, grace_until=NULL, grace_at=NULL
+                            WHERE lease_id=?""",
+                            (first_u, last_u, working_u, counts_u, timestamp(now), lease_id))
+                    else:
+                        db.execute("""UPDATE gpu_lease_activity
+                            SET first_used_at=coalesce(first_used_at, ?), last_used_at=?, is_working=1, checked_at=?,
+                                warning_kind=NULL, warned_at=NULL, final_warned_at=NULL, final_warned_for=NULL,
+                                return_at=NULL, grace_count=0, grace_until=NULL, grace_at=NULL
+                            WHERE lease_id=?""",
+                            (timestamp(now), timestamp(now), timestamp(now), lease_id))
+                    cancel_stale_idle_notices(db, lease_id, now)
+                elif (live_activity["grace_until"]
+                      and datetime.fromisoformat(live_activity["grace_until"]) > now):
+                    # Concurrent user confirmation won the race while drain was probed.
+                    resume_needed = True
+                elif datetime.fromisoformat(live_lease["expires_at"]) <= now:
+                    db.execute("UPDATE leases SET status='draining', reason='lease expired' WHERE id=? AND status='ready'",
+                               (lease_id,))
+                    db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?",
+                               (lease_id,))
+                    cancel_stale_idle_notices(db, lease_id, now)
+                else:
+                    changed = db.execute("UPDATE leases SET status='draining', reason=? WHERE id=? AND status='ready'",
+                                         (return_reason, lease_id)).rowcount
+                    if changed:
+                        db.execute("""INSERT INTO gpu_lease_events(lease_id, actor_uid, recorded_at, event)
+                            VALUES (?, 'system:idle', ?, 'release_requested')""", (lease_id, timestamp(now)))
+                        db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?",
+                                   (lease_id,))
+                        cancel_stale_idle_notices(db, lease_id, now)
+        if resume_needed and callable(getattr(self.runtime, "cancel_idle_return", None)):
+            self.runtime.cancel_idle_return(row["service_id"], lease_id)

@@ -18,6 +18,7 @@ STYLE = {
     "reserved": ("📅", BLUE), "reservation_upcoming": ("⏰", ORANGE), "reservation_delayed": ("⚠️", AMBER),
     "reservation_cancelled": ("📅", GRAY), "reservation_failed": ("❌", RED),
     "queued": ("⏳", BLUE), "starting": ("🚀", AMBER), "ready": ("✅", GREEN), "expiring": ("⏰", ORANGE),
+    "idle_warning": ("⚠️", AMBER), "idle_final_warning": ("🚨", RED),
     "extended": ("➕", GREEN), "expired": ("⌛", GRAY), "completed": ("🏁", GRAY), "failed": ("❌", RED),
     "blocked": ("⛔", RED), "recovery_required": ("🛠️", RED), "test": ("🔔", BLUE),
     "registration_approved": ("✅", GREEN), "registration_rejected": ("❌", RED),
@@ -98,6 +99,42 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
                 title = "✅ 예약한 GPU 서비스가 준비되었습니다"
             if event == "reservation_delayed":
                 description = lease.get("reservation_delay")
+        if event == "completed" and lease.get("reason") in {"unused_auto_return", "idle_auto_return"}:
+            if lease["reason"] == "unused_auto_return":
+                title = "↩️ 미사용으로 GPU 사용권이 자동 반환되었습니다"
+            else:
+                title = "↩️ 장시간 유휴 상태로 GPU 사용권이 자동 반환되었습니다"
+            color = AMBER
+            description = "진행 중인 작업이 없는 것을 확인한 뒤 서비스를 안전하게 종료하고 GPU를 반환했습니다. 다시 사용하려면 포털에서 신청해 주세요."
+        if event in {"idle_warning", "idle_final_warning"}:
+            warning_kind = lease.get("idle_warning")
+            if event == "idle_final_warning":
+                title = "🚨 GPU 사용권 자동 반환 5분 전입니다"
+                color = RED
+                if lease.get("can_idle_keep", True):
+                    description = "실제 GPU 작업이 시작되지 않으면 곧 사용권이 자동 반환됩니다. 계속 사용하시려면 ‘계속 사용할게요’를 누르거나 작업을 시작해 주세요."
+                else:
+                    description = "확인 유예를 이미 사용했습니다. 실제 GPU 작업을 시작하지 않으면 예정 시각에 사용권이 자동 반환됩니다."
+            elif warning_kind == "suggest":
+                title = "💡 장시간 유휴 중인 GPU 사용권 반환을 권유합니다"
+                color = BLUE
+                description = "마지막 작업 이후 오랫동안 추가 작업이 감지되지 않았습니다. 작업을 마쳤다면 다른 회원이 바로 쓸 수 있도록 반환해 주세요."
+            elif warning_kind == "idle" or lease.get("last_used_at"):
+                title = "⚠️ GPU 사용권이 장시간 유휴 상태입니다"
+                description = "마지막 작업 이후 추가 GPU 작업이 감지되지 않았습니다. 계속 사용하시려면 ‘계속 사용할게요’를 누르거나 작업을 시작해 주세요."
+            else:
+                title = "⚠️ GPU 서비스가 아직 사용되지 않았습니다"
+                description = "서비스 준비 완료 후 실제 GPU 작업이 감지되지 않았습니다. 계속 사용하시려면 ‘계속 사용할게요’를 누르거나 작업을 시작해 주세요."
+            if lease.get("last_used_at"):
+                fields.append(("마지막 사용", moment(lease["last_used_at"])))
+            else:
+                fields.append(("사용 상태", "준비 완료 후 미사용"))
+            if lease.get("idle_return_at"):
+                fields.append(("자동 반환 예정", moment(lease["idle_return_at"])))
+            else:
+                fields.append(("자동 반환", "예정 없음"))
+            if lease.get("expires_at"):
+                fields.append(("원래 종료 예정", moment(lease["expires_at"])))
         if event == "failed" and lease.get("reason") == "admin_takedown":
             # Not the member's job failing: an administrator ended the lease on purpose.
             title = "🛑 운영진이 GPU 서비스를 내렸습니다"
@@ -140,6 +177,13 @@ def action_embed(result, now=None):
         amount = duration(result["minutes"]) + " " if result.get("minutes") else ""
         return _embed(f"➕ 사용권을 {amount}연장했습니다", GREEN, None,
                       [("새 종료 예정", moment(result["expires_at"]))], FOOTER, now)
+    if result["action"] == "keep":
+        fields = [("유예 기한", moment(result["grace_until"]))]
+        if result.get("return_at"):
+            fields.append(("자동 반환 예정", moment(result["return_at"])))
+        return _embed("✅ 계속 사용 의사를 확인했습니다", GREEN,
+                      "유예 시간 동안 실제 GPU 작업을 시작하면 경고가 자동으로 해제됩니다. 추가 유예는 실제 작업 후에만 가능합니다.",
+                      fields, FOOTER, now)
     return _embed("↩️ 사용권 반환을 요청했습니다", BLUE,
                   "작업이 안전하게 종료되면 GPU가 반환됩니다. 포털에서 진행 상황을 볼 수 있습니다.", [], FOOTER, now)
 

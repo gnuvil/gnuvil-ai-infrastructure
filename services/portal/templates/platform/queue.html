@@ -16,9 +16,54 @@
     {% set lease = gpu_queue.active %}
     <div class="card-header">
       <h2 id="current-lease" class="card-title">{{ icon('gpu') }}현재 사용권</h2>
-      {% if lease %}<div class="row">{% if lease.own %}{{ badge('내 사용권', 'primary') }}{% endif %}{{ badge(lease_status(lease.status), lease_tone(lease.status)) }}</div>{% endif %}
+      {% if lease %}<div class="row">{% if lease.own %}{{ badge('내 사용권', 'primary') }}{% endif %}{% if lease.idle_warning == 'final' %}{{ badge('자동 반환 임박', 'danger') }}{% elif lease.idle_warning %}{{ badge('미사용 확인 필요' if lease.idle_state == 'unused' else '유휴 확인 필요', 'warning') }}{% elif lease.idle_state == 'unused' %}{{ badge('준비 후 미사용', 'neutral') }}{% elif lease.idle_state == 'idle' %}{{ badge('유휴 상태', 'neutral') }}{% endif %}{{ badge(lease_status(lease.status), lease_tone(lease.status)) }}</div>{% endif %}
     </div>
     {% if lease %}
+      {% if lease.can_manage and lease.status == 'ready' and lease.idle_warning %}
+        {% call alert('danger' if lease.idle_warning == 'final' else 'warning') %}
+          <div class="stack-sm" id="lease-idle-alert">
+            <div>
+              {% if lease.idle_warning == 'final' %}
+                <strong>자동 반환이 임박했습니다.</strong> {% if lease.idle_state == 'unused' %}서비스 준비 완료 후 {{ lease.idle_minutes|minutes }} 동안{% else %}마지막 작업 이후 {{ lease.idle_minutes|minutes }} 동안{% endif %} 실제 GPU 작업이 감지되지 않았습니다.
+              {% elif lease.idle_warning == 'suggest' %}
+                <strong>장시간 유휴 상태입니다.</strong> 마지막 작업 이후 {{ lease.idle_minutes|minutes }} 동안 추가 GPU 작업이 감지되지 않았습니다. 작업을 마쳤다면 다른 회원이 사용할 수 있도록 반환해 주세요.
+              {% elif lease.idle_warning == 'idle' %}
+                <strong>장시간 유휴 확인이 필요합니다.</strong> 마지막 작업 이후 {{ lease.idle_minutes|minutes }} 동안 추가 GPU 작업이 감지되지 않았습니다.
+              {% else %}
+                <strong>미사용 확인이 필요합니다.</strong> 서비스 준비 완료 후 {{ lease.idle_minutes|minutes }} 동안 실제 GPU 작업이 감지되지 않았습니다.
+              {% endif %}
+            </div>
+            {% if lease.idle_return_at %}
+              <div class="small">자동 반환 예정: <strong><time data-local-time="clock" datetime="{{ lease.idle_return_at }}">{{ lease.idle_return_at }}</time></strong> (<span data-countdown="{{ lease.idle_return_at }}">{{ lease.idle_return_remaining_minutes|minutes }}</span> 남음)</div>
+            {% endif %}
+            <div class="small muted">
+              {% if lease.can_idle_keep %}
+                계속 사용을 확인하면 {{ gpu_queue.idle_grace_minutes|minutes }} 동안 유예됩니다 (실제 작업 전 최대 {{ lease.idle_max_grace }}회). 실제 GPU 작업이 시작되면 경고가 자동으로 해제됩니다.
+              {% elif lease.idle_grace_exhausted %}
+                확인 유예({{ lease.idle_max_grace }}회)를 이미 사용했습니다. 실제 GPU 작업을 시작해야 경고가 해제됩니다.
+              {% endif %}
+            </div>
+            {% if gpu_queue.available %}
+            <div class="row">
+              <form action="/platform/gpu-idle-keep" method="post">
+                <input type="hidden" name="lease_id" value="{{ lease.id }}">
+                <button class="btn btn-primary btn-sm" id="lease-idle-keep" type="submit"{% if not lease.can_idle_keep %} disabled{% endif %}>계속 사용할게요</button>
+              </form>
+              <form action="/platform/gpu-release" method="post">
+                <input type="hidden" name="lease_id" value="{{ lease.id }}">
+                <button class="btn btn-secondary btn-sm" id="lease-idle-release" type="submit" data-confirm="지금 GPU 사용권을 반환할까요? 진행 중인 작업이 없는 것을 확인한 뒤 서비스를 안전하게 종료합니다.">지금 반환하기</button>
+              </form>
+            </div>
+            {% endif %}
+          </div>
+        {% endcall %}
+      {% elif lease.can_manage and lease.status == 'ready' and lease.idle_grace_active %}
+        {% call alert('info') %}
+          <div id="lease-idle-grace">
+            사용 의사가 확인되어 <strong><time data-local-time="clock" datetime="{{ lease.idle_grace_until }}">{{ lease.idle_grace_until }}</time></strong>까지 유예 중입니다.{% if lease.idle_return_at %} 작업이 시작되지 않으면 <time data-local-time="clock" datetime="{{ lease.idle_return_at }}">{{ lease.idle_return_at }}</time>에 자동 반환됩니다.{% endif %} 실제 GPU 작업이 시작되면 유예 상태가 자동으로 해제됩니다.
+          </div>
+        {% endcall %}
+      {% endif %}
       {% if lease.drain_overdue %}{% call alert('warning') %}GPU 반환이 지연되고 있습니다. 진행 중인 작업과 서비스 상태를 확인하세요.{% endcall %}{% endif %}
       {% if lease.status == 'recovery_required' and lease.builtin_key == 'llamacpp' and lease.reason in ['lease workload changed or cannot be verified', 'llama.cpp restart incomplete'] %}
         {% call alert('warning') %}llama.cpp 상태를 확인 중입니다. 같은 컨테이너가 다시 준비되면 기존 사용권이 자동으로 복구됩니다. 컨테이너가 교체됐거나 GPU 상태를 확인할 수 없으면 운영진 확인이 필요합니다.{% endcall %}
@@ -40,6 +85,9 @@
           {% if lease.scheduled_at %}<div><dt>예약 시작</dt><dd><time data-local-time datetime="{{ lease.scheduled_at }}">{{ lease.scheduled_at }}</time></dd></div>{% endif %}
           <div><dt>종료 예정</dt><dd>{% if lease.expires_at %}<time data-local-time datetime="{{ lease.expires_at }}">{{ lease.expires_at }}</time>{% elif lease.scheduled_end %}<time data-local-time datetime="{{ lease.scheduled_end }}">{{ lease.scheduled_end }}</time>{% else %}아직 확인할 수 없음{% endif %}</dd></div>
           <div><dt>실제 작업 상태</dt><dd>{% if not gpu_queue.available or lease.status in ['blocked', 'recovery_required'] %}확인 불가{% elif lease.work_status %}{{ work_status(lease.work_status) }}{% if lease.work_checked_at %} · 확인 <time data-local-time="clock" datetime="{{ lease.work_checked_at }}">{{ lease.work_checked_at }}</time>{% endif %}{% if lease.exit_code is defined and lease.exit_code is not none %} · 종료 코드 {{ lease.exit_code }}{% endif %}{% else %}아직 확인할 수 없음{% endif %}</dd></div>
+          {% if lease.status == 'ready' and not lease.idle_exempt %}
+          <div><dt>마지막 사용 · 유휴</dt><dd>{% if not gpu_queue.available %}확인 불가{% elif lease.idle_state == 'working' %}현재 작업 진행 중{% if lease.first_used_at %} · 최초 사용 <time data-local-time="clock" datetime="{{ lease.first_used_at }}">{{ lease.first_used_at }}</time>{% endif %}{% elif lease.last_used_at %}<time data-local-time="clock" datetime="{{ lease.last_used_at }}">{{ lease.last_used_at }}</time>{% if lease.idle_minutes is not none %} · 유휴 {{ lease.idle_minutes|minutes }}{% endif %}{% else %}사용 기록 없음{% if lease.idle_minutes is not none %} · 준비 후 미사용 {{ lease.idle_minutes|minutes }}{% endif %}{% endif %}</dd></div>
+          {% endif %}
           <div><dt>추가 사용 한도</dt><dd>{{ (lease.extensions * gpu_queue.extension_minutes)|minutes }} / {{ (gpu_queue.max_extensions * gpu_queue.extension_minutes)|minutes }} 사용</dd></div>
           {% if lease.reason %}<div><dt>상태 사유</dt><dd>{{ reason_text(lease.reason) }}</dd></div>{% endif %}
         </dl>

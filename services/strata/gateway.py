@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
@@ -18,8 +19,30 @@ class Gateway:
         self.session = session
         self.auth = {"Authorization": "Bearer " + key}
         self.active = 0
+        self.work_count = 0
+        self.last_work_end = None
+        self.was_slot_busy = False
         self.drained = False
         self.lock = asyncio.Lock()
+
+    def _record_slot_activity(self, ready, slot_busy):
+        now = time.monotonic()
+        if ready and slot_busy:
+            if not self.was_slot_busy and not self.active:
+                self.work_count += 1
+            self.was_slot_busy = True
+            self.last_work_end = now
+        elif self.was_slot_busy:
+            self.was_slot_busy = False
+            if not self.active:
+                self.last_work_end = now
+
+    def _activity(self, busy):
+        work_idle = None
+        if self.work_count > 0:
+            work_idle = 0 if busy else (int(time.monotonic() - self.last_work_end)
+                                        if self.last_work_end is not None else 0)
+        return {"active_users": [], "work_count": self.work_count, "work_idle_seconds": work_idle}
 
     async def status(self):
         try:
@@ -31,7 +54,9 @@ class Gateway:
                 slots = await response.json(content_type=None)
                 if response.status != 200 or not isinstance(slots, list) or not slots:
                     return False, True
-                return True, any(slot.get("is_processing") is not False for slot in slots)
+                slot_busy = any(slot.get("is_processing") is not False for slot in slots)
+                self._record_slot_activity(True, slot_busy)
+                return True, slot_busy
         except (ClientError, TimeoutError, ValueError, AttributeError):
             return False, True
 
@@ -42,21 +67,30 @@ class Gateway:
 
     async def control(self, request):
         async with self.lock:
+            hold = False
             if request.path == "/resume":
                 self.drained = False
             if request.path == "/drain":
                 body = await request.json()
-                if not isinstance(body, dict) or set(body) - {"hold"}:
+                if not isinstance(body, dict) or set(body) - {"hold"} or type(body.get("hold", False)) is not bool:
                     raise web.HTTPBadRequest()
+                hold = body.get("hold", False)
+            ready, slot_busy = await self.status()
+            busy = slot_busy or bool(self.active)
+            if request.path == "/drain" and (hold or (ready and not busy)):
                 self.drained = True
-            ready, busy = await self.status()
-            return web.json_response({"ready": ready, "busy": busy or bool(self.active),
-                                      "drained": self.drained})
+            return web.json_response({"ready": ready, "busy": busy, "drained": self.drained,
+                                      "activity": self._activity(busy)})
 
     async def relay(self, request):
-        if self.drained:
-            raise web.HTTPServiceUnavailable()
-        self.active += 1
+        counted = request.method == "POST"
+        async with self.lock:
+            if self.drained:
+                raise web.HTTPServiceUnavailable()
+            if counted:
+                self.active += 1
+                self.work_count += 1
+                self.last_work_end = None
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() in {
                 "content-type", "authorization", "x-api-key", "anthropic-version", "anthropic-beta", "accept"}}
@@ -75,7 +109,10 @@ class Gateway:
                 await response.write_eof()
                 return response
         finally:
-            self.active -= 1
+            if counted:
+                self.active -= 1
+                if self.active == 0:
+                    self.last_work_end = time.monotonic()
 
 
 async def main():

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
+import time
 
 LIFECYCLE_PORT = 9009
 
@@ -21,6 +22,8 @@ class WorkGate:
         self._ready = False
         self._drained = False
         self._active = 0
+        self._work_count = 0
+        self._last_work_end = None
 
     def mark_ready(self):
         """Call when the application can serve requests and accept GPU work."""
@@ -34,17 +37,30 @@ class WorkGate:
             if not self._ready or self._drained:
                 raise WorkClosed("GPU work is unavailable")
             self._active += 1
+            self._work_count += 1
+            self._last_work_end = None
         try:
             yield
         finally:
             with self._lock:
                 self._active -= 1
+                if self._active == 0:
+                    self._last_work_end = time.monotonic()
 
-    def state(self, *, drain=False):
+    def state(self, *, drain=False, hold=True, resume=False):
         with self._lock:
-            if drain:
+            busy = self._active > 0
+            if resume:
+                self._drained = False
+            elif drain and (hold or (self._ready and not busy)):
                 self._drained = True
-            return {"ready": self._ready, "busy": self._active > 0, "drained": self._drained}
+            work_idle = None
+            if self._work_count > 0:
+                work_idle = 0 if busy else (int(time.monotonic() - self._last_work_end)
+                                            if self._last_work_end is not None else 0)
+            return {"ready": self._ready, "busy": busy, "drained": self._drained,
+                    "activity": {"active_users": [], "work_count": self._work_count,
+                                 "work_idle_seconds": work_idle}}
 
 
 class LifecycleServer(ThreadingHTTPServer):
@@ -100,22 +116,31 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {})
 
     def do_POST(self):
-        if self.path != "/drain":
+        if self.path not in {"/drain", "/resume"}:
             self.reply(404, {})
             return
         try:
             lengths = self.headers.get_all("Content-Length", [])
-            if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
-                    or not lengths[0].isascii() or not lengths[0].isdigit()
-                    or len(lengths[0]) > 3 or not 1 <= int(lengths[0]) <= 128):
+            if (self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1
+                    or (lengths and (not lengths[0].isascii() or not lengths[0].isdigit()
+                                     or len(lengths[0]) > 3 or int(lengths[0]) > 128))):
                 raise ValueError("invalid request length")
-            value = json.loads(self.rfile.read(int(lengths[0])))
-            if not isinstance(value, dict) or set(value) != {"hold"} or value["hold"] is not True:
+            length = int(lengths[0]) if lengths else 0
+            raw = self.rfile.read(length) if length else b"{}"
+            value = json.loads(raw) if raw else {}
+            if not isinstance(value, dict):
+                raise ValueError("invalid control request")
+            if self.path == "/resume":
+                if value:
+                    raise ValueError("invalid resume request")
+                self.reply(200, self.server.gate.state(resume=True))
+                return
+            if set(value) - {"hold"} or ("hold" in value and type(value["hold"]) is not bool):
                 raise ValueError("invalid drain request")
         except (OSError, ValueError):
             self.reply(400, {})
             return
-        self.reply(200, self.server.gate.state(drain=True))
+        self.reply(200, self.server.gate.state(drain=True, hold=value.get("hold", False)))
 
 
 @contextmanager

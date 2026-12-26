@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_state import DeletionBlocked, ExtensionRefused, ReservationRefused, SERVICE_ID, role, timestamp, utcnow, validate_spec
+from platform_state import DeletionBlocked, ExtensionRefused, IdleGraceRefused, ReservationRefused, SERVICE_ID, role, timestamp, utcnow, validate_spec
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
@@ -209,6 +209,8 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
         return {"ok": True}
     if action == "platform-gpu-extend" and set(data) - {"units"} == {"lease_id", "expected_extensions"}:
         return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"], data["expected_extensions"], data.get("units", 1))}
+    if action == "platform-gpu-idle-keep" and set(data) == {"lease_id"}:
+        return {"ok": True, **GpuQueue(store, available=gpu_enabled).keep(principal, data["lease_id"])}
     if action == "platform-gpu-release" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).release(principal, data["lease_id"])
         return {"ok": True}
@@ -626,6 +628,8 @@ class Dispatcher:
             return {"ok": False, "code": "update_blocked", "message": str(error)}
         except ExtensionRefused as error:
             return {"ok": False, "code": "extension_blocked", "message": str(error)}
+        except IdleGraceRefused as error:
+            return {"ok": False, "code": "idle_grace_blocked", "message": str(error)}
         except ReservationRefused as error:
             return {"ok": False, "code": "reservation_conflict", "message": str(error)}
         except (ValueError, TypeError):

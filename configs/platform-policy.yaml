@@ -43,6 +43,25 @@ leases:
     startup_minutes: 5
     shutdown_minutes: 10
     reminder_minutes: 15
+  idle:
+    enabled: true
+    # Keep automatic graceful return off until verified in operations.
+    auto_return_enabled: false
+    unused_without_waiters:
+      warn_minutes: 10
+      return_minutes: 30
+    unused_with_waiters:
+      warn_minutes: 10
+      return_minutes: 20
+    idle_without_waiters:
+      warn_minutes: 60
+      return_minutes: null
+    idle_with_waiters:
+      warn_minutes: 20
+      return_minutes: 40
+    final_warning_minutes: 5
+    grace_minutes: 15
+    max_grace_extensions: 1
 # No work is scheduled until an administrator creates a dated rule.
 shared_schedules:
   enabled: true

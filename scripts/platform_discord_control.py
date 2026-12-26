@@ -13,9 +13,9 @@ import re
 import secrets
 
 from platform_discord import SNOWFLAKE
-from platform_state import extend_ready_lease, timestamp, utcnow
+from platform_state import confirm_lease_active, extend_ready_lease, cancel_stale_idle_notices, timestamp, utcnow
 
-BUTTON = re.compile(r'g2:(extend(?:[1-9][0-9]{0,3})?|release):([1-9][0-9]{0,18}):([1-9][0-9]{0,11}):([0-9]{1,3}):([A-Za-z0-9_-]{8}):([A-Za-z0-9_-]{22})\Z')
+BUTTON = re.compile(r'g2:(extend(?:[1-9][0-9]{0,3})?|release|keep):([1-9][0-9]{0,18}):([1-9][0-9]{0,11}):([0-9]{1,3}):([A-Za-z0-9_-]{8}):([A-Za-z0-9_-]{22})\Z')
 
 
 class ButtonRefused(Exception):
@@ -35,8 +35,8 @@ class DiscordLeaseControls:
     def issue(self, lease_id, discord_id, action, now=None, *, units=1, expected_extensions=None):
         now = now or utcnow()
         if (type(lease_id) is not int or lease_id < 1 or not isinstance(discord_id, str)
-                or not SNOWFLAKE.fullmatch(discord_id) or action not in {'extend', 'release'}
-                or type(units) is not int or units not in (1, 2, 4) or (action == 'release' and units != 1)
+                or not SNOWFLAKE.fullmatch(discord_id) or action not in {'extend', 'release', 'keep'}
+                or type(units) is not int or units not in (1, 2, 4) or (action in {'release', 'keep'} and units != 1)
                 or now.tzinfo is None or now.utcoffset() is None):
             raise ValueError('invalid button input')
         with closing(self.store.connect()) as db:
@@ -111,9 +111,16 @@ class DiscordLeaseControls:
                 except ValueError as exc:
                     raise ButtonRefused(str(exc)) from exc
                 result = {'action': 'extend', 'lease_id': lease_id, 'expires_at': new_expiry, 'minutes': minutes}
+            elif action == 'keep':
+                try:
+                    result = confirm_lease_active(db, row, self.store.policy, now)
+                except ValueError as exc:
+                    raise ButtonRefused(str(exc)) from exc
             else:
                 db.execute("UPDATE leases SET status='draining', reason='released early' WHERE id=? AND status='ready'", (lease_id,))
                 db.execute("INSERT INTO gpu_lease_events(lease_id, actor_uid, recorded_at, event) VALUES (?, ?, ?, 'release_requested')", (lease_id, uid, timestamp(now)))
+                db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?", (lease_id,))
+                cancel_stale_idle_notices(db, lease_id, now)
                 result = {'action': action, 'lease_id': lease_id, 'status': 'draining'}
             db.execute('INSERT INTO discord_interaction_receipts VALUES (?, ?, ?, ?, ?, ?)',
                        (interaction_id, discord_id, lease_id, action, json.dumps(result, sort_keys=True), timestamp(now)))

@@ -37,6 +37,22 @@ class GpuDockerRuntime(SandboxRuntime):
         self.store, self.gpu, self.gpu_policy = store, gpu, gpu_policy
         self.web_services = frozenset(web_services)
         self.storage = storage
+        self._activity_samples = {}
+
+    @staticmethod
+    def _sample_from_probes(probes):
+        busy = any(item["busy"] for _, item in probes)
+        counts, idles = {}, {}
+        for key, item in probes:
+            act = item.get("activity")
+            if isinstance(act, dict):
+                count = act.get("work_count")
+                if type(count) is int and 0 <= count <= 2**53:
+                    counts[key] = count
+                    idle = act.get("work_idle_seconds")
+                    if type(idle) is int and 0 <= idle <= 2**31:
+                        idles[key] = idle
+        return {"kind": "service", "busy": busy, "work_counts": counts, "work_idle_seconds": idles}
 
     def exclusive(self):
         return self.gpu.gpu_lock()
@@ -289,7 +305,12 @@ class GpuDockerRuntime(SandboxRuntime):
                 telemetry = probe(self._lifecycle(obj, lease_id))
                 if not telemetry['ready']:
                     raise RuntimeRefused('GPU web activity is unavailable')
+                self._activity_samples[lease_id] = self._sample_from_probes([("web", telemetry)])
+            else:
+                self._activity_samples[lease_id] = {"kind": "job", "busy": True,
+                                                    "work_counts": {}, "work_idle_seconds": {}}
         else:
+            self._activity_samples.pop(lease_id, None)
             code = state.get('ExitCode')
             if type(code) is not int or not 0 <= code <= 255: raise RuntimeRefused('exit code unavailable')
             graceful_web_stop = False
@@ -316,6 +337,71 @@ class GpuDockerRuntime(SandboxRuntime):
                     raise
         result = self.work_result(service_id, lease_id)
         return 'ready' if result == 'running' else result
+
+    def observe_activity(self, service_id, lease_id):
+        sample = self._activity_samples.pop(lease_id, None)
+        if sample is not None:
+            return sample
+        obj = self._owned(service_id, lease_id)
+        if obj["State"]["Status"] != "running":
+            return None
+        if self._web_binding(service_id, lease_id):
+            telemetry = probe(self._lifecycle(obj, lease_id))
+            if not telemetry["ready"]:
+                raise RuntimeRefused("GPU web activity is unavailable")
+            return self._sample_from_probes([("web", telemetry)])
+        return {"kind": "job", "busy": True, "work_counts": {}, "work_idle_seconds": {}}
+
+    def begin_idle_return(self, service_id, lease_id):
+        from urllib.error import HTTPError
+
+        if self.lease_workload_matches(service_id, lease_id) is not True:
+            raise WorkloadChanged("lease workload changed")
+        if not self._web_binding(service_id, lease_id):
+            return "exempt", None
+        obj = self._owned(service_id, lease_id)
+        if obj["State"]["Status"] != "running":
+            raise RuntimeRefused("GPU web workload is not running")
+        target = self._lifecycle(obj, lease_id)
+        current = probe(target)
+        if not current["ready"]:
+            raise RuntimeRefused("GPU web activity is unavailable")
+        sample = self._sample_from_probes([("web", current)])
+        if current["busy"]:
+            return "busy", sample
+        try:
+            drained = probe(target, "drain")
+        except HTTPError as exc:
+            if exc.code != 400:
+                raise
+            # Older member images only implement POST /drain {"hold": true}.
+            if not hold_drain_services([target]):
+                return "busy", sample
+            return "drained", sample
+        if not drained["ready"]:
+            try:
+                probe(target, "resume")
+            except Exception:
+                pass
+            raise RuntimeRefused("GPU web drain state is unavailable")
+        drain_sample = self._sample_from_probes([("web", drained)])
+        if drained["busy"] or not drained["drained"]:
+            try:
+                probe(target, "resume")
+            except Exception:
+                pass
+            return "busy", drain_sample
+        return "drained", drain_sample
+
+    def cancel_idle_return(self, service_id, lease_id):
+        if not self._web_binding(service_id, lease_id):
+            return
+        obj = self._owned(service_id, lease_id)
+        if obj["State"]["Status"] == "running":
+            try:
+                probe(self._lifecycle(obj, lease_id), "resume")
+            except Exception:
+                pass
 
     def drain(self, service_id, lease_id):
         if self._web_binding(service_id, lease_id):

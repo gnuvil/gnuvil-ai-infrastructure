@@ -323,11 +323,15 @@ class BuiltinRuntime(GpuDockerRuntime):
             return self.work_result(service_id, lease_id)
         started = datetime.fromisoformat(primary["State"]["StartedAt"].replace("Z", "+00:00"))
         try:
-            ready = all(probe(item)["ready"] for item in lifecycle_probes(spec)) and http_ready(spec)
+            probes = [(item.get("probe_socket") or item.get("probe_url") or str(i), probe(item))
+                      for i, item in enumerate(lifecycle_probes(spec))]
+            ready = all(item["ready"] for _, item in probes) and http_ready(spec)
         except (OSError, ValueError, ControlRefused):
             ready = False
+            probes = []
         if ready:
-            self._record(lease_id, "idle")
+            self._activity_samples[lease_id] = self._sample_from_probes(probes)
+            self._record(lease_id, "busy" if any(item["busy"] for _, item in probes) else "idle")
             return "ready"
         timeout = 600 if row["service"] in {"strata", "polystrata"} else self.gpu_policy.get("ready_timeout_seconds", 120)
         if (utcnow() - started).total_seconds() > timeout:
@@ -368,13 +372,19 @@ class BuiltinRuntime(GpuDockerRuntime):
             if job:
                 if row["service"] == "gpu-heater":
                     self._update_heater(lease_id, proof["targets"]["gpu-heater"][0])
+                self._activity_samples[lease_id] = {"kind": "job", "busy": True,
+                                                    "work_counts": {}, "work_idle_seconds": {}}
                 self._record(lease_id, "running")
                 return "running"
-            active = [probe(item) for item in lifecycle_probes(self._spec(row["service"]))]
-            if any(not item["ready"] for item in active):
+            probes = [(item.get("probe_socket") or item.get("probe_url") or str(i), probe(item))
+                      for i, item in enumerate(lifecycle_probes(self._spec(row["service"])))]
+            if any(not item["ready"] for _, item in probes):
+                self._activity_samples.pop(lease_id, None)
                 raise RuntimeRefused("built-in activity cannot be verified")
-            self._record(lease_id, "busy" if any(item["busy"] for item in active) else "idle")
+            self._activity_samples[lease_id] = self._sample_from_probes(probes)
+            self._record(lease_id, "busy" if any(item["busy"] for _, item in probes) else "idle")
             return "running"
+        self._activity_samples.pop(lease_id, None)
         if not all(state["Status"] == "exited" and type(state.get("ExitCode")) is int for state in states):
             raise RuntimeRefused("built-in group exited partially")
         # Services exit with a signal code when stopped; a job must report success itself.
@@ -383,6 +393,78 @@ class BuiltinRuntime(GpuDockerRuntime):
         status = "failed" if code else "completed"
         self._record(lease_id, status, code)
         return status
+
+    def observe_activity(self, service_id, lease_id):
+        row = self._binding(lease_id)
+        if row is None:
+            return super().observe_activity(service_id, lease_id)
+        sample = self._activity_samples.pop(lease_id, None)
+        if sample is not None:
+            return sample
+        self._owned_builtin(row)
+        spec = self._spec(row["service"])
+        if spec["mode"] == "job":
+            return {"kind": "job", "busy": True, "work_counts": {}, "work_idle_seconds": {}}
+        probes = [(item.get("probe_socket") or item.get("probe_url") or str(i), probe(item))
+                  for i, item in enumerate(lifecycle_probes(spec))]
+        if any(not item["ready"] for _, item in probes):
+            raise RuntimeRefused("built-in activity cannot be verified")
+        return self._sample_from_probes(probes)
+
+    def begin_idle_return(self, service_id, lease_id):
+        row = self._binding(lease_id)
+        if row is None:
+            return super().begin_idle_return(service_id, lease_id)
+        self._owned_builtin(row)
+        spec = self._spec(row["service"])
+        if spec["mode"] == "job":
+            return "exempt", None
+        items = lifecycle_probes(spec)
+        probes = [(item.get("probe_socket") or item.get("probe_url") or str(i), probe(item))
+                  for i, item in enumerate(items)]
+        if any(not state["ready"] for _, state in probes):
+            raise ControlRefused("built-in activity cannot be verified")
+        sample = self._sample_from_probes(probes)
+        if sample["busy"]:
+            return "busy", sample
+        attempted = []
+        drained_probes = []
+        try:
+            for index, item in enumerate(items):
+                key = item.get("probe_socket") or item.get("probe_url") or str(index)
+                attempted.append(item)
+                state = probe(item, "drain")
+                if not state["ready"]:
+                    raise ControlRefused("built-in drain readiness cannot be verified")
+                drained_probes.append((key, state))
+                if state["busy"] or not state["drained"]:
+                    for prev in attempted:
+                        try:
+                            probe(prev, "resume")
+                        except Exception:
+                            pass
+                    return "busy", self._sample_from_probes(drained_probes)
+        except Exception:
+            for prev in attempted:
+                try:
+                    probe(prev, "resume")
+                except Exception:
+                    pass
+            raise
+        return "drained", self._sample_from_probes(drained_probes)
+
+    def cancel_idle_return(self, service_id, lease_id):
+        row = self._binding(lease_id)
+        if row is None:
+            return super().cancel_idle_return(service_id, lease_id)
+        spec = self._spec(row["service"])
+        if spec["mode"] == "job":
+            return
+        for item in lifecycle_probes(spec):
+            try:
+                probe(item, "resume")
+            except Exception:
+                pass
 
     def drain(self, service_id, lease_id):
         row = self._binding(lease_id)
