@@ -12,6 +12,14 @@ uv pip install -r /tmp/req-hy20.txt
 uv pip install --no-build-isolation -e .
 stamp custom_rasterizer; (cd hy3dgen/texgen/custom_rasterizer && uv pip install --no-build-isolation --no-deps --reinstall .)
 stamp differentiable_renderer; (cd hy3dgen/texgen/differentiable_renderer && uv pip install --no-build-isolation --no-deps --reinstall .)
+stamp spandrel
+printf 'torch==2.6.0\ntorchvision==0.21.0\n' > /tmp/constraints-hy20.txt
+uv pip install -c /tmp/constraints-hy20.txt spandrel==0.4.2
 stamp import-check
-python -c "import torch, custom_rasterizer, hy3dgen.texgen; print('OK', torch.__version__)"
+python - <<'PY'
+import importlib.metadata
+import torch, custom_rasterizer, hy3dgen.texgen, spandrel
+from spandrel import ModelLoader  # noqa: F401
+print("OK", torch.__version__, torch.version.cuda, importlib.metadata.version("spandrel"))
+PY
 stamp done
