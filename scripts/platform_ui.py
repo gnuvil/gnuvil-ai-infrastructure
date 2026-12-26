@@ -189,20 +189,27 @@ def lease_view(result, now=None):
 
 def nav_state(request):
     """Show privileged navigation only for a verified proxy assertion."""
+    state = getattr(request, "state", None)
+    if state is not None and hasattr(state, "_nav_state"):
+        return state._nav_state
     names = {"token": "x-platform-identity-token", "uid": "x-authentik-uid", "groups": "x-authentik-groups"}
     values = {key: request.headers.getlist(name) for key, name in names.items()}
     if any(len(value) != 1 for value in values.values()):
-        return {"role": None, "uid": None}
-    try:
-        principal = authenticate({key: value[0] for key, value in values.items()}, SECRET, POLICY)
-        email = proxy_profile_field(request.headers, "email", PROFILE_ENCODING).lower()
-        avatar_url = ""
-        if len(email) <= 254 and re.fullmatch(r"[^@\s]+@[^@\s]+", email):
-            digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
-            avatar_url = f"https://0.gravatar.com/avatar/{digest}?s=72&d=404&r=g"
-        return {"role": principal_role(principal, POLICY), "uid": principal.uid, "avatar_url": avatar_url}
-    except PermissionError:
-        return {"role": None, "uid": None}
+        result = {"role": None, "uid": None}
+    else:
+        try:
+            principal = authenticate({key: value[0] for key, value in values.items()}, SECRET, POLICY)
+            email = proxy_profile_field(request.headers, "email", PROFILE_ENCODING).lower()
+            avatar_url = ""
+            if len(email) <= 254 and re.fullmatch(r"[^@\s]+@[^@\s]+", email):
+                digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
+                avatar_url = f"https://0.gravatar.com/avatar/{digest}?s=72&d=404&r=g"
+            result = {"role": principal_role(principal, POLICY), "uid": principal.uid, "avatar_url": avatar_url}
+        except PermissionError:
+            result = {"role": None, "uid": None}
+    if state is not None:
+        state._nav_state = result
+    return result
 
 
 def configure(app, controller_request, base, origin, embed_origins=(), display_name=lambda request: None):

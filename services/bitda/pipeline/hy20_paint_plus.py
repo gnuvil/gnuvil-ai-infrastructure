@@ -5,7 +5,8 @@ Changes vs upstream __call__:
   3. the ORIGINAL illustration is aligned to the mesh's front silhouette (IoU search over scale/shift/flip)
      and composited over the generated front view, then baked with a higher weight -> exact face / line art
 Workdir /bitda/repos/Hunyuan3D-2."""
-import os, subprocess, sys
+from contextlib import contextmanager
+import os, sys
 sys.path.insert(0, "."); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import stage, emit, parser, outdir, mesh_stats
 import numpy as np, torch, trimesh
@@ -29,12 +30,24 @@ ap.add_argument("--feather-ramp", type=float, default=12.0, help="px over which 
 a = ap.parse_args(); out = outdir(a)
 
 import diffusers
-_dp = diffusers.DiffusionPipeline.from_pretrained.__func__
-diffusers.DiffusionPipeline.from_pretrained = classmethod(lambda cls, *x, **k: _dp(cls, *x, **{**k, "trust_remote_code": True}))
 import hy3dgen.texgen.pipelines as _hp
 _hp.Light_Shadow_Remover = lambda cfg: None      # never load the delight model (not used for anime art)
 from hy3dgen.texgen import Hunyuan3DPaintPipeline
 from hy3dgen.texgen.utils.uv_warp_utils import mesh_uv_wrap
+
+
+@contextmanager
+def _trust_local_pipeline_code():
+    """Scope diffusers trust_remote_code=True only to loading the local Hunyuan3D-Paint checkpoint."""
+    orig = diffusers.DiffusionPipeline.from_pretrained
+    orig_func = orig.__func__
+    diffusers.DiffusionPipeline.from_pretrained = classmethod(
+        lambda cls, *x, **k: orig_func(cls, *x, **{**k, "trust_remote_code": True})
+    )
+    try:
+        yield
+    finally:
+        diffusers.DiffusionPipeline.from_pretrained = orig
 
 # ---------------- upscaler (Real-ESRGAN anime 6B via spandrel)
 ESR = "/bitda/models/realesrgan/RealESRGAN_x4plus_anime_6B.pth"
@@ -42,14 +55,17 @@ def get_upscaler():
     if a.no_upscale:
         return None
     try:
-        import spandrel  # noqa
-    except ImportError:
-        subprocess.run(["uv", "pip", "install", "--python", sys.executable, "spandrel"], check=True)
-    if not os.path.exists(ESR):
-        import urllib.request
-        os.makedirs(os.path.dirname(ESR), exist_ok=True)
-        urllib.request.urlretrieve("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth", ESR)
-    import spandrel
+        import spandrel
+    except ImportError as error:
+        raise RuntimeError(
+            "spandrel is not installed in the hy20 environment; runtime installs are disabled "
+            "(/bitda is read-only). Re-provision with `bash /bitda/setup/env-hy20.sh`, or pass --no-upscale."
+        ) from error
+    if not os.path.isfile(ESR):
+        raise RuntimeError(
+            f"Real-ESRGAN weights not found at {ESR}; runtime downloads are disabled. "
+            "Provision them with `python /bitda/setup/download_models.py`, or pass --no-upscale."
+        )
     m = spandrel.ModelLoader().load_from_file(ESR)
     return m.cuda().eval().half()
 
@@ -137,7 +153,8 @@ def align(orig, mask, res=512, flips=(False, True)):
 
 # ---------------- run
 with stage("load"):
-    paint = Hunyuan3DPaintPipeline.from_pretrained("/bitda/models/hunyuan3d-2", subfolder=a.subfolder)
+    with _trust_local_pipeline_code():
+        paint = Hunyuan3DPaintPipeline.from_pretrained("/bitda/models/hunyuan3d-2", subfolder=a.subfolder)
     paint.models.pop("delight_model", None)
     paint.render.set_default_texture_resolution(a.texture_size)
     up = get_upscaler()
@@ -153,11 +170,17 @@ with stage("uv_unwrap_cpu"):
 paint.render.load_mesh(mesh)
 cfg = paint.config
 elevs, azims, weights = list(cfg.candidate_camera_elevs), list(cfg.candidate_camera_azims), list(cfg.candidate_view_weights)
+ELEV_CAMERA_MAP = {-20: (1, 0), 0: (1, 12), 20: (1, 24), -90: (3, 36), 90: (3, 40)}
+
 with stage("multiview"):
     normal_maps = paint.render_normal_multiview(elevs, azims, use_abs_coor=True)
     position_maps = paint.render_position_multiview(elevs, azims)
-    camera_info = [(((az // 30) + 9) % 12) // {-20: 1, 0: 1, 20: 1, -90: 3, 90: 3}[el] + {-20: 0, 0: 12, 20: 24, -90: 36, 90: 40}[el]
-                   for az, el in zip(azims, elevs)]
+    camera_info = []
+    for az, el in zip(azims, elevs):
+        if el not in ELEV_CAMERA_MAP:
+            raise ValueError(f"unsupported camera elevation {el!r}; supported: {sorted(ELEV_CAMERA_MAP)}")
+        div, off = ELEV_CAMERA_MAP[el]
+        camera_info.append((((az // 30) + 9) % 12) // div + off)
     views = paint.models["multiview_model"]([prompt], normal_maps + position_maps, camera_info)
 w512 = Image.new("RGB", (512 * len(views), 512))
 for i, v in enumerate(views):
@@ -229,7 +252,11 @@ def project_art(tag, art, idx, azim, allow_flip):
 
 
 def view_index(azim):
-    return next(i for i, (el, az) in enumerate(zip(elevs, azims)) if el == 0 and az % 360 == azim)
+    target = azim % 360
+    idx = next((i for i, (el, az) in enumerate(zip(elevs, azims)) if el == 0 and az % 360 == target), None)
+    if idx is None:
+        raise ValueError(f"no camera view found at elev=0, azim={target} (available: {list(zip(elevs, azims))})")
+    return idx
 
 
 extra = {tag: Image.open(path).convert("RGBA") for tag, path in EXTRA.items() if path}

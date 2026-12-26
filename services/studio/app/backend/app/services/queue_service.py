@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import json
 import logging
 import os
@@ -306,6 +307,21 @@ def take_batch_siblings(job: "GenerationJob", pending) -> "list[GenerationJob]":
     return siblings
 
 
+def _drain_batch_siblings(job: "GenerationJob", queue: "asyncio.Queue[GenerationJob]") -> "list[GenerationJob]":
+    """Synchronous public-API batch drain: must not await so pending order stays atomic."""
+    pending: collections.deque[GenerationJob] = collections.deque()
+    while True:
+        try:
+            pending.append(queue.get_nowait())
+        except asyncio.QueueEmpty:
+            break
+    try:
+        return take_batch_siblings(job, pending)
+    finally:
+        while pending:
+            queue.put_nowait(pending.popleft())
+
+
 def workflow_models(workflow: dict) -> "set[str]":
     """The checkpoint/diffusion-model files a workflow loads."""
     models = set()
@@ -544,7 +560,7 @@ async def _worker_loop():
         if MAX_BATCH > 1 and _job_queue.empty() and batch_key(job) is not None:
             # "N장" arrives as N requests a few ms apart; give the rest a moment to land so they join this run
             await asyncio.sleep(BATCH_GATHER_SECONDS)
-        siblings = take_batch_siblings(job, _job_queue._queue)
+        siblings = _drain_batch_siblings(job, _job_queue)
         if siblings:
             job.batch_jobs = [job, *siblings]
             logger.info("generation %s runs as a batch of %s with %s", job.generation_id, len(job.batch_jobs),
