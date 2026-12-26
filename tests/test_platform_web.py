@@ -170,6 +170,41 @@ class PlatformWebTests(unittest.TestCase):
         with self.dispatcher._get_store().transaction() as db:
             self.assertEqual(tuple(db.execute("SELECT duration_mode,minimum_minutes FROM leases").fetchone()), ("flexible", 35))
 
+    def test_gap_finder_preview_and_post_keep_the_selected_window(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from platform_gpu_queue import GpuQueue
+        from test_platform_state import MEMBER
+
+        self.dispatcher.gpu_enabled = True
+        self.dispatcher.gpu_runtime = SimpleNamespace(builtins={"studio": "Studio"})
+        store = self.dispatcher._get_store()
+        queue = GpuQueue(store, available=True, builtins=self.dispatcher.gpu_runtime.builtins)
+        moment = datetime(2026, 12, 6, 7, tzinfo=timezone.utc)
+        with patch("platform_gpu_queue.utcnow", return_value=moment):
+            for hour in (17, 19, 22):
+                queue.request(MEMBER, "builtin:studio", 60, scheduled_at=f"2026-12-06T{hour}:00")
+            page = self.client.get("/platform/queue?service=builtin:studio", headers=self.headers)
+            self.assertIn("선택한 빈 구간에서만 사용", page.text)
+            available = self.client.get("/platform/gpu-availability?day=2026-12-06&minutes=60", headers=self.headers).json()
+            self.assertEqual([s["start"][-5:] for s in available["slots"]], ["20:30", "23:30"])
+            gap = available["gaps"][1]
+            value = gap["start"] + "|" + gap["end"]
+            params = {"service": "builtin:studio", "duration_mode": "gap", "minutes": 60, "gap": value}
+            preview = self.client.get("/platform/gpu-preview", params=params, headers=self.headers).json()
+            self.assertEqual(preview["preview"]["estimated_minutes"], 35)
+            headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+            fields = dict(id="builtin:studio", minutes=60, mode="queue", date="2026-12-06", scheduled_at="",
+                          visibility="private", accounts="", duration_mode="gap", gap=value)
+            bad = self.client.post("/platform/gpu-request", headers=headers, data=dict(fields, gap="wrong"))
+            self.assertEqual(bad.status_code, 400)
+            result = self.client.post("/platform/gpu-request", headers=headers, data=fields)
+            self.assertEqual(result.status_code, 200)
+            self.assertIn("빈 구간만", result.text)
+            with store.transaction() as db:
+                row = db.execute("SELECT gap_start, gap_end FROM leases WHERE duration_mode='gap'").fetchone()
+                self.assertEqual(tuple(row), (gap["start"], gap["end"]))
+
     def test_reservation_request_and_conflict_use_same_portal_flow(self):
         from datetime import datetime, timezone
         from types import SimpleNamespace

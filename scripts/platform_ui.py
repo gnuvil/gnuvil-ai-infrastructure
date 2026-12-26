@@ -129,6 +129,8 @@ def _timeline(view, result, now):
         end = _instant(active.get("expires_at")) if view["minutes_remaining"] else None
         if not end and active.get("status") == "starting":
             end = now + timedelta(minutes=active.get("allocated_minutes") or active["requested_minutes"])
+            if deadline := _instant(active.get("gap_end")):
+                end = min(end, deadline)
         if end:
             ranges.append((now, end, "active", active))
         else:
@@ -570,10 +572,12 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     @app.get("/platform/gpu-preview")
     async def platform_gpu_preview(request: Request, service: str, minutes: int,
                                    scheduled_at: str | None = None, duration_mode: str = "fixed",
-                                   minimum_minutes: int | None = None):
+                                   minimum_minutes: int | None = None, gap: str | None = None):
         data = {"id": service, "minutes": minutes, "duration_mode": duration_mode}
         if scheduled_at is not None:
             data["scheduled_at"] = scheduled_at
+        if gap is not None:
+            data["gap"] = gap
         if minimum_minutes is not None:
             data["minimum_minutes"] = minimum_minutes
         try:
@@ -622,6 +626,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             sharing_fields = {"visibility", "accounts"}
             if action == "gpu-request" and set(fields) - sharing_fields in ({"id", "minutes"}, reservation_fields,
                                                             reservation_fields | {"duration_mode"},
+                                                            reservation_fields | {"duration_mode", "gap"},
                                                             reservation_fields | {"duration_mode", "minimum_minutes"}):
                 value = fields["minutes"]
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
@@ -638,6 +643,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                 if mode == "queue":
                     duration_mode = fields.get("duration_mode", "fixed")
                     data["duration_mode"] = duration_mode
+                    if duration_mode == "gap":
+                        data["gap"] = fields.get("gap")
                     if duration_mode == "flexible":
                         minimum = fields.get("minimum_minutes", "")
                         if not re.fullmatch(r"[0-9]{1,4}", minimum):
