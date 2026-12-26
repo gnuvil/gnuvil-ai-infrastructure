@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GNUVIL 이메일 디자인 시안</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f3f5f8; color: #172b43; font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+    .intro { max-width: 1120px; margin: 48px auto 28px; padding: 0 24px; }
+    .eyebrow { margin: 0 0 10px; color: #60738a; font-size: 12px; font-weight: 700; letter-spacing: .12em; }
+    .intro h1 { margin: 0; font-size: 24px; letter-spacing: -.04em; }
+    .intro p { margin: 10px 0 0; color: #60738a; font-size: 14px; line-height: 1.6; }
+    .previews { max-width: 1120px; margin: 0 auto 60px; padding: 0 24px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+    .label { margin: 0 0 12px 2px; color: #60738a; font-size: 12px; font-weight: 700; }
+    .email { background: #fff; border: 1px solid #e3e9ef; border-radius: 8px; overflow: hidden; }
+    .header { padding: 32px 40px 25px; border-bottom: 1px solid #edf1f5; }
+    .header img { display: block; width: 158px; height: auto; }
+    .content { padding: 38px 40px 40px; }
+    .content h2 { margin: 0 0 20px; color: #082f5b; font-size: 24px; line-height: 1.35; letter-spacing: -.04em; }
+    .content p { margin: 0 0 14px; font-size: 15px; line-height: 1.8; color: #42556b; word-break: keep-all; }
+    .button { display: inline-block; margin: 16px 0 24px; padding: 14px 23px; border-radius: 5px; background: #07396d; color: #fff; font-size: 14px; font-weight: 700; text-decoration: none; }
+    .note { padding-top: 22px; border-top: 1px solid #edf1f5; }
+    .content .note p { margin: 0; color: #7a8999; font-size: 13px; line-height: 1.7; }
+    .footer { padding: 22px 40px 26px; background: #f8fafc; color: #8997a6; font-size: 12px; line-height: 1.7; }
+    .footer strong { display: block; color: #63778b; font-size: 12px; }
+    @media (max-width: 760px) { .previews { grid-template-columns: 1fr; } .intro { margin-top: 32px; } .header { padding: 28px 26px 22px; } .content { padding: 32px 26px; } .footer { padding: 20px 26px; } }
+  </style>
+</head>
+<body>
+  <header class="intro">
+    <p class="eyebrow">GNUVIL · EMAIL DESIGN</p>
+    <h1>계정 안내 이메일</h1>
+    <p>로고의 짙은 파란색을 중심으로, 필요한 내용과 버튼만 담은 시안입니다.</p>
+  </header>
+  <main class="previews">
+    <section>
+      <p class="label">01 / 비밀번호 재설정</p>
+      <article class="email">
+        <div class="header"><img src="gnuu.png" alt="GNUVIL"></div>
+        <div class="content">
+          <h2>비밀번호를 재설정해 주세요</h2>
+          <p>안녕하세요, 홍길동님.</p>
+          <p>계정의 비밀번호 재설정을 요청하셨습니다. 아래 버튼을 눌러 새 비밀번호를 설정해 주세요.</p>
+          <a class="button" href="#" onclick="return false">비밀번호 재설정</a>
+          <div class="note"><p>이 링크는 30분 동안 유효합니다. (예시)<br>직접 요청하지 않으셨다면 이 이메일을 무시해 주세요.</p></div>
+        </div>
+        <div class="footer"><strong>한국외국어대학교 중앙동아리 그누빌</strong>본 메일은 계정 관리를 위해 발송된 발신 전용 메일입니다.</div>
+      </article>
+    </section>
+    <section>
+      <p class="label">02 / 이메일 인증</p>
+      <article class="email">
+        <div class="header"><img src="gnuu.png" alt="GNUVIL"></div>
+        <div class="content">
+          <h2>이메일 주소를 확인해 주세요</h2>
+          <p>안녕하세요, 홍길동님.</p>
+          <p>계정 설정을 완료하려면 아래 버튼을 눌러 이메일 주소를 인증해 주세요.</p>
+          <a class="button" href="#" onclick="return false">이메일 인증하기</a>
+          <div class="note"><p>이 링크는 30분 동안 유효합니다. (예시)<br>직접 요청하지 않으셨다면 이 이메일을 무시해 주세요.</p></div>
+        </div>
+        <div class="footer"><strong>한국외국어대학교 중앙동아리 그누빌</strong>본 메일은 계정 관리를 위해 발송된 발신 전용 메일입니다.</div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
