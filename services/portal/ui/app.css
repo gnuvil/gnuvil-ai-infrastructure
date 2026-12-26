@@ -7,12 +7,6 @@
 @source "../static/platform.js";
 @source "../static/services.js";
 @source "../static/models.js";
-@source inline("slot-w-{1..100}");
-
-@utility slot-w-* {
-  flex-grow: --value(integer);
-}
-
 @font-face {
   font-family: "Pretendard Variable";
   font-style: normal;
@@ -431,23 +425,58 @@
     .lease-hero { grid-template-columns: minmax(0, 1fr); }
     .lease-aside { padding: 1rem 0 0; border-left: 0; border-top: 1px solid var(--border); }
   }
-  /* Segments share the bar in proportion to their minutes (slot-w-<percent> sets the share). */
-  .timeline { display: flex; gap: 2px; width: 100%; margin: 0; padding: 0; list-style: none; }
-  .slot { container-type: inline-size; flex: 1 1 0%; min-width: 0; min-height: 3.25rem; padding: .4rem .6rem; border-radius: var(--radius-sm); overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: .1rem; color: var(--text); background: var(--surface-muted); }
-  .slot-name, .slot-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .slot-name { font-size: .8125rem; font-weight: 700; line-height: 1.3; }
-  .slot-meta { font-size: .6875rem; line-height: 1.3; opacity: .85; font-variant-numeric: tabular-nums; }
-  @container (max-width: 6rem) { .slot-meta { display: none; } }
-  @container (max-width: 2.5rem) { .slot-name { display: none; } }
+  .gpu-board { container-type: inline-size; font-variant-numeric: tabular-nums; }
+  .board-heading { display: flex; justify-content: space-between; align-items: center; gap: .5rem; font-size: .875rem; }
+  .timeline { position: relative; height: 4rem; margin-top: 2rem; border-radius: var(--radius-sm); background: var(--surface-muted); }
+  .timeline.two-rows { margin-top: 3.5rem; }
+  .timeline::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(to right, transparent 0 calc(12.5% - 1px), color-mix(in srgb, var(--text) 13%, transparent) calc(12.5% - 1px) 12.5%); }
+  .boundary { position: absolute; top: -.5rem; bottom: 0; width: 1px; background: currentColor; color: var(--muted); z-index: 1; pointer-events: none; }
+  .two-rows .boundary-now b { transform: translateY(-1.5rem); }
+  .boundary-now { color: var(--primary); width: 2px; bottom: -.25rem; }
+  .boundary-mine { color: var(--warning); width: 2px; }
+  .boundary::before { content: ""; position: absolute; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; transform: translate(-40%, -50%); }
+  .boundary b { position: absolute; white-space: nowrap; font-size: .8125rem; bottom: calc(100% + .4rem); }
+  .slot { container-type: inline-size; position: absolute; inset-block: 0; min-width: 2px; border-radius: var(--radius-sm); overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: .2rem; color: var(--text); background: var(--surface-muted); box-shadow: inset -2px 0 var(--surface); cursor: pointer; }
+  .slot-name, .slot-meta, .slot-short { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding-inline: .65rem; }
+  .slot-name { font-size: .8125rem; font-weight: 700; }
+  .slot-meta, .slot-short { font-size: .75rem; }
+  .slot-short { display: none; }
+  .slot-more { position: absolute; right: .25rem; }
+  .slot-detail { display: none; position: absolute; top: calc(100% + .4rem); left: 0; width: max-content; max-width: 100%; padding: .6rem .9rem; z-index: 3; font-size: .8125rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-card); }
+  .slot:focus + .slot-detail { display: block; }
+  @media (hover: hover) { .slot:hover + .slot-detail { display: block; } }
+  .timeline:has(.slot:hover) .slot:not(:hover) + .slot-detail { display: none; }
+  @container (max-width: 10rem) { .slot-length { display: none; } }
+  @container (max-width: 7rem) {
+    .slot-meta, .slot-owner { display: none; }
+    .slot-short { display: block; padding-inline: .25rem; text-align: center; }
+    .slot-name { text-align: center; padding-inline: .25rem; font-size: .75rem; }
+  }
+  @container (max-width: 4rem) {
+    .slot-name { display: none; }
+  }
+  @container (max-width: 2.4rem) { .slot-short { display: none; } }
   .slot-active { background: var(--primary); color: var(--primary-text); }
   .slot-preview { border: 2px dashed var(--primary); background: var(--primary-soft); }
   .shared-windows { padding: .75rem 1rem; border: 1px dashed #9577d4; border-radius: var(--radius-sm); }
   .slot-shared, .legend .key-shared::before { background: #7051b4; color: #fff; }
   .slot-reserved { background: var(--success-border); }
   .slot-wait { background: var(--info-border); }
-  .slot-wait.alt { background: var(--info-soft); }
   .slot-mine { background: var(--warning-border); }
-  .timeline-axis { display: flex; justify-content: space-between; gap: .5rem; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+  .timeline-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: .8125rem; }
+  .timeline-axis span { position: relative; width: 0; display: flex; justify-content: center; }
+  .timeline-axis span::before { content: ""; position: absolute; top: -.5rem; height: .35rem; width: 1px; background: var(--border-strong); }
+  .timeline-axis span:first-child { justify-content: start; }
+  .timeline-axis span:last-child { justify-content: end; }
+  .timeline-axis time { white-space: nowrap; }
+  .timeline-axis time[data-day]::after { content: attr(data-day); display: block; color: var(--muted); font-size: .6875rem; text-align: center; }
+  .timeline-axis span:has(.hour) { color: var(--text); font-weight: 700; }
+  @container (max-width: 34rem) {
+    .timeline-axis span:nth-child(even) time:not([data-day]) { display: none; }
+    .timeline-axis:has(span:nth-child(even) [data-day]) span:nth-child(odd) time { display: none; }
+    .timeline-axis:has(span:nth-child(even) [data-day]) span:nth-child(even) time { display: block; }
+    .timeline-axis { font-size: .75rem; }
+  }
   .legend { display: flex; flex-wrap: wrap; gap: .35rem .9rem; font-size: .75rem; color: var(--muted); }
   .legend span::before { content: ""; display: inline-block; width: .65rem; height: .65rem; margin-right: .35rem; border-radius: 3px; background: var(--surface-muted); vertical-align: -1px; }
   .legend .key-active::before { background: var(--primary); }
