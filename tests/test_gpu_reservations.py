@@ -356,11 +356,77 @@ class ReservationTests(unittest.TestCase):
             bound = db.execute("SELECT lease_id FROM gpu_lease_bindings ORDER BY lease_id").fetchall()
         self.assertEqual([row["lease_id"] for row in bound], ids)
 
-    def test_outbox_uses_preferences_and_records_reservation_lifecycle_once(self):
+    def enable_notifications(self):
         with self.store.transaction() as db:
             db.execute("INSERT INTO discord_links(owner_uid, discord_id, username, linked_at) VALUES (?, ?, 'member', ?)",
                        (MEMBER.uid, "123456789012345678", timestamp(self.now)))
         self.store.set_notification_preferences(MEMBER, {"lease_events": True, "service_events": False})
+
+    def prepare_return(self):
+        self.enable_notifications()
+        booked = self.reserve()
+        client = Mock()
+        outbox = Outbox(self.store, client, None, portal_origin="https://ai.gnuvil.org")
+        self.assertTrue(outbox.deliver_one(self.now))
+        client.reset_mock()
+        job = self.queue.request(OTHER, "builtin:studio", 30)
+        self.scheduler.tick(self.now)
+        self.runtime.ready = "ready"
+        self.scheduler.tick(self.now + timedelta(minutes=1))
+        self.queue.release(OTHER, job)
+        self.runtime.drain_result = "idle"
+        self.scheduler.tick(self.now + timedelta(minutes=2))
+        self.assertFalse(outbox.deliver_one(self.now + timedelta(minutes=2)))
+        return booked, client, outbox
+
+    def test_early_return_offers_gap_without_moving_booking(self):
+        booked, client, outbox = self.prepare_return()
+        self.scheduler.tick(self.now + timedelta(minutes=3))
+        now = self.now + timedelta(minutes=5)
+        self.scheduler.tick(now)
+        self.assertTrue(outbox.deliver_one(now))
+        self.assertFalse(outbox.deliver_one(now))
+        client.send_dm.assert_called_once()
+        message = client.send_dm.call_args.kwargs
+        embed = message["embeds"][0]
+        self.assertIn("일찍 반환", embed["title"])
+        self.assertIn("최대 40분", [field["value"] for field in embed["fields"]])
+        self.assertIn("service=builtin%3Astudio#gpu-request", message["buttons"][0]["url"])
+        self.assertEqual(self.lease(booked)["scheduled_at"], timestamp(self.start))
+        self.assertEqual(self.lease(booked)["status"], "queued")
+
+    def test_early_return_rechecks_queue_before_delivery(self):
+        _, client, outbox = self.prepare_return()
+        now = self.now + timedelta(minutes=3)
+        self.scheduler.tick(now)
+        self.queue.request(OTHER, "builtin:studio", 15)
+        self.assertTrue(outbox.deliver_one(now))
+        client.send_dm.assert_not_called()
+
+    def test_no_early_notice_if_queue_fills_opening(self):
+        _, client, outbox = self.prepare_return()
+        self.queue.request(ADMIN, "builtin:studio", 15)
+        now = self.now + timedelta(minutes=3)
+        self.scheduler.tick(now)
+        self.assertFalse(outbox.deliver_one(now))
+        client.send_dm.assert_not_called()
+
+    def test_early_notice_expires_when_gap_too_short(self):
+        _, client, outbox = self.prepare_return()
+        self.scheduler.tick(self.now + timedelta(minutes=3))
+        self.assertTrue(outbox.deliver_one(self.now + timedelta(minutes=31)))
+        client.send_dm.assert_not_called()
+
+    def test_no_early_notice_if_gpu_return_uncertain(self):
+        _, client, outbox = self.prepare_return()
+        self.runtime.idle = False
+        now = self.now + timedelta(minutes=3)
+        self.scheduler.tick(now)
+        self.assertFalse(outbox.deliver_one(now))
+        client.send_dm.assert_not_called()
+
+    def test_outbox_uses_preferences_and_records_reservation_lifecycle_once(self):
+        self.enable_notifications()
         booked = self.reserve()
         for offset in (14, 13):
             self.scheduler.tick(self.start - timedelta(minutes=offset))
