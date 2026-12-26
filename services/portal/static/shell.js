@@ -130,6 +130,8 @@
     const avatarPreference = document.getElementById('avatar-preference');
     if (avatarPreference) avatarPreference.value = avatarMode;
     for (const tabs of main.querySelectorAll('[data-tabs]')) selectTab(tabs, remembered(tabs));
+    const autoDialog = main.querySelector('dialog[data-auto-dialog]');
+    if (autoDialog?.showModal && !autoDialog.open) autoDialog.showModal();
   };
   const unmount = () => { for (const cleanup of cleanups.splice(0)) cleanup(); };
   const key = url => url.pathname + url.search;
@@ -234,11 +236,16 @@
       render(doc, keep);
       window.htmx?.trigger(document.body, 'gnuvil-refresh'); // header status may have changed
       window.scrollTo(0, stay ? scroll : 0);
+      const modal = main.querySelector('dialog[open]');
       const reveal = main.querySelector('[data-reveal]');
       const flash = main.querySelector('[data-flash]');
-      if (reveal) reveal.scrollIntoView({block: 'start'});
-      (reveal || main).focus({preventScroll: true});
-      if (flash) {
+      if (modal) {
+        (modal.querySelector('[autofocus]') || modal).focus({preventScroll: true});
+      } else {
+        if (reveal) reveal.scrollIntoView({block: 'start'});
+        (reveal || main).focus({preventScroll: true});
+      }
+      if (flash && !modal) {
         const box = flash.getBoundingClientRect();
         if (box.bottom < 64 || box.top > window.innerHeight) UI.toast(flash.textContent.trim(), response.ok ? 'success' : 'danger');
       }

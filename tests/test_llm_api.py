@@ -225,9 +225,10 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
         self.assertIn("https://ai.gnuvil.org/api/strata", detail.text)
         self.assertIn("/platform/settings#api-keys", detail.text)
 
-        # Settings page issues a personal API key once, then hides plaintext on reload.
+        # Settings page focuses strictly on key issuance/management (no service endpoint list).
         settings_page = self.client.get("/platform/settings", headers=self.member_headers)
         self.assertEqual(settings_page.status_code, 200)
+        self.assertNotIn("https://ai.gnuvil.org/api/strata/v1", settings_page.text)
         csrf = {"Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
 
         # Missing CSRF is rejected.
@@ -239,6 +240,8 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
         created_resp = self.client.post("/platform/api-keys/create", headers=self.member_headers | csrf,
                                         data={"name": "Claude Code", "expires_days": "90"})
         self.assertEqual(created_resp.status_code, 200)
+        self.assertIn('id="api-key-dialog"', created_resp.text)
+        self.assertIn("data-auto-dialog", created_resp.text)
         import re
         match = re.search(r"gnv_[A-Za-z0-9_-]{43}", created_resp.text)
         self.assertIsNotNone(match)

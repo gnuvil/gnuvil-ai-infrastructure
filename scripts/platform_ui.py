@@ -866,9 +866,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return await page(request, section="settings",
                               message=result.get("message", "API 키를 발급할 수 없습니다."),
                               status=403 if result.get("code") == "forbidden" else 400)
-        return await page(request, section="settings",
-                          message="새 개인 API 키를 발급했습니다. 지금 키를 복사해 안전한 곳에 보관하세요.",
-                          created_api_key=result["api_key"])
+        return await page(request, section="settings", created_api_key=result["api_key"])
 
     @app.post("/platform/api-keys/revoke", response_class=HTMLResponse)
     async def platform_api_key_revoke(request: Request):
