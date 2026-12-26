@@ -117,13 +117,6 @@
           </span>
         </div>
         <p class="description">{{ service.description }}</p>
-        {% if service.id in llm_apis %}
-        {% set api = llm_apis[service.id] %}
-        <div class="api-inline" aria-label="OpenAI 호환 API 주소">
-          <code title="{{ api.openai_base_url }}">{{ api.openai_base_url }}</code>
-          <button class="btn btn-ghost btn-sm btn-icon" type="button" data-copy="{{ api.openai_base_url }}" data-copy-label="{{ service.name }} API 주소를 복사했습니다." data-tooltip="API 주소 복사" aria-label="{{ service.name }} API 주소 복사">{{ icon('copy', 'icon-sm') }}</button>
-        </div>
-        {% endif %}
         {% if service.started_at %}
         <dl class="service-facts"><div><dt>가동 시간</dt><dd>{{ service.uptime or '확인 불가' }}</dd></div></dl>
         {% endif %}
