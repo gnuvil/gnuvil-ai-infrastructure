@@ -777,6 +777,31 @@ class IdlePolicyAndSchedulerTests(unittest.TestCase):
         self.assertEqual(self.lease(store, lease_id)["status"], "draining")
         self.assertEqual(self.lease(store, lease_id)["reason"], "idle_auto_return")
 
+    def test_cancelled_waiter_clears_premature_idle_warning_and_allows_later_60m_suggestion_dm(self):
+        store, runtime, scheduler, queue, _, client, outbox = self.make_env(auto_return=True)
+        lease_id = self.start_lease(store, runtime, scheduler, queue, minutes=120)
+        runtime.work_count = 1
+        runtime.work_idle_seconds = 0
+        scheduler.tick(self.now + timedelta(minutes=5))
+
+        with patch("platform_gpu_queue.utcnow", return_value=self.now + timedelta(minutes=10)):
+            waiter = queue.request(OTHER, "builtin:polystrata", 30)
+        scheduler.tick(self.now + timedelta(minutes=25))  # 20m idle with waiter -> warning
+        self.assertEqual(self.activity(store, lease_id)["warning_kind"], "idle")
+        self.assertTrue(outbox.deliver_one(self.now + timedelta(minutes=25)))
+
+        # Waiter cancels at t+27m -> drops back below 60m threshold, clearing warning & warned_at.
+        queue.cancel(OTHER, waiter)
+        scheduler.tick(self.now + timedelta(minutes=27))
+        self.assertIsNone(self.activity(store, lease_id)["warning_kind"])
+        self.assertIsNone(self.activity(store, lease_id)["warned_at"])
+
+        # Reaching 60m idle without waiters at t+65m still sends the return-suggestion DM.
+        scheduler.tick(self.now + timedelta(minutes=65))
+        self.assertEqual(self.activity(store, lease_id)["warning_kind"], "suggest")
+        self.assertTrue(outbox.deliver_one(self.now + timedelta(minutes=65)))
+        self.assertIn("반환을 권유합니다", client.send_dm.call_args.kwargs["embeds"][0]["title"])
+
     def test_builtin_companion_drain_rolls_back_if_primary_becomes_busy(self):
         from platform_builtin_gpu import BuiltinRuntime
 

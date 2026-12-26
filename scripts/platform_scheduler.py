@@ -690,9 +690,12 @@ class Scheduler:
             warn_at = anchor + timedelta(minutes=rule["warn_minutes"])
             expires_at = datetime.fromisoformat(lease["expires_at"])
             if now < warn_at:
-                if activity["warning_kind"] is not None or activity["return_at"] is not None:
-                    db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?",
-                               (lease_id,))
+                if (activity["warning_kind"] is not None or activity["return_at"] is not None
+                        or activity["warned_at"] is not None):
+                    db.execute("""UPDATE gpu_lease_activity
+                        SET warning_kind=NULL, warned_at=NULL, final_warned_at=NULL,
+                            final_warned_for=NULL, return_at=NULL
+                        WHERE lease_id=?""", (lease_id,))
                     cancel_stale_idle_notices(db, lease_id, now)
                 return
             final_delta = timedelta(minutes=idle_cfg["final_warning_minutes"])
