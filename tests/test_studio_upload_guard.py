@@ -44,9 +44,13 @@ class UploadNameTests(unittest.TestCase):
 
     def test_saving_writes_inside_uploads_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(uploads, "UPLOADS_DIR", Path(tmp)):
+            alias = Path(tmp) / "alias"
+            target = Path(tmp) / "uploads"
+            target.mkdir()
+            alias.symlink_to(target, target_is_directory=True)
+            with mock.patch.object(uploads, "UPLOADS_DIR", alias):
                 path = uploads.save_upload("shot.png", b"data")
-            self.assertEqual(path, Path(tmp) / "shot.png")
+            self.assertEqual(path, target.resolve() / "shot.png")
             self.assertEqual(path.read_bytes(), b"data")
 
 

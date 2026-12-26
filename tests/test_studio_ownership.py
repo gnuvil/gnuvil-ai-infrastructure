@@ -15,7 +15,7 @@ try:
     from fastapi import HTTPException
     from pydantic import ValidationError
     from starlette.datastructures import Headers
-    from app.api import admin, characters, gallery, monitor, queue as queue_api
+    from app.api import admin, characters, gallery, models, monitor, queue as queue_api
     from app.models.schemas import GenerateRequest
     from app.services import lifecycle
 except ModuleNotFoundError as error:
@@ -97,6 +97,26 @@ class ActorFromHeaderTests(unittest.TestCase):
             self.assertIsNone(lifecycle.actor_from_headers(Headers({})))
 
 
+@unittest.skipIf(admin is None, "requires Studio dependencies")
+class PublicGenerationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_history_and_detail_keep_identity_private(self):
+        token = lifecycle.CURRENT_ACTOR.set(ALICE)
+        self.addCleanup(lifecycle.CURRENT_ACTOR.reset, token)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(models.db, "DATABASE_PATH", Path(tmp) / "test.db"):
+            models.db.init_db()
+            gid = models.db.create_generation(prompt="shared", model="m", seed=1, steps=10,
+                                              cfg=4, width=512, height=512, sampler="euler")
+            stored = dict(models.db.get_generation(gid))
+            self.assertEqual(stored.pop("owner_uid"), ALICE["uid"])
+            self.assertEqual(stored.pop("owner_name"), ALICE["name"])
+            lifecycle.CURRENT_ACTOR.set(BOB)
+            with self.subTest(endpoint="history"):
+                self.assertEqual((await models.get_history())["generations"], [stored])
+            with self.subTest(endpoint="detail"):
+                self.assertEqual(await models.get_generation(gid), stored)
+
+
+@unittest.skipIf(admin is None, "requires Studio dependencies")
 class PromptBoundTests(unittest.TestCase):
     def test_an_oversized_prompt_is_rejected(self):
         with self.assertRaises(ValidationError):

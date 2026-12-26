@@ -63,10 +63,22 @@ async def get_bbox_detectors():
     return {"bbox_detectors": await comfyui_client.get_bbox_detectors()}
 
 
+# Shared responses must not expose ownership or future internal database columns.
+_PUBLIC_GENERATION_FIELDS = (
+    "id", "prompt", "negative_prompt", "model", "loras", "seed", "steps", "cfg",
+    "width", "height", "sampler", "parent_image_id", "image_path", "prompt_id",
+    "status", "created_at", "media_type", "frames", "started_at", "finished_at",
+)
+
+
+def _public_generation(row) -> dict:
+    return {field: row[field] for field in _PUBLIC_GENERATION_FIELDS}
+
+
 @router.get("/history")
 async def get_history(limit: int = 50):
     rows = db.list_generations(limit=limit)
-    return {"generations": [dict(row) for row in rows]}
+    return {"generations": [_public_generation(row) for row in rows]}
 
 
 @router.get("/generation/{generation_id}")
@@ -74,7 +86,7 @@ async def get_generation(generation_id: int):
     row = db.get_generation(generation_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Generation not found")
-    return dict(row)
+    return _public_generation(row)
 
 
 @router.get("/gpu")

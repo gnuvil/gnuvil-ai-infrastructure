@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.api.admin import is_gpu_admin
 from app.core.comfyui_client import comfyui_client
 from app.core.config import OUTPUTS_DIR
-from app.models.schemas import GenerateResponse
+from app.models.schemas import GenerateResponse, MAX_PROMPT_CHARS
 from app.services import db, lifecycle, output_files, queue_service, video_extend
 from app.services.generation_service import run_workflow_and_save
 from app.services.request_logging import log_generation_request
@@ -938,8 +938,8 @@ async def create_video_job(
 
 @router.post("/video_generate", response_model=GenerateResponse)
 async def video_generate(
-    prompt: str = Form(...),
-    negative_prompt: str = Form(DEFAULT_NEGATIVE),
+    prompt: str = Form(..., max_length=MAX_PROMPT_CHARS),
+    negative_prompt: str = Form(DEFAULT_NEGATIVE, max_length=MAX_PROMPT_CHARS),
     seed: Optional[int] = Form(None),
     steps: int = Form(20),
     cfg: float = Form(5.0),

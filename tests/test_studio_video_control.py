@@ -24,7 +24,7 @@ try:
 except ModuleNotFoundError as error:
     if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
         raise
-    video = None
+    video = video_extend = None
 
 Q8 = "Wan2.2-TI2V-5B-Q8_0.gguf"
 FUN = "Wan2.2-Fun-5B-Control-Q8_0.gguf"  # has "wan" and "5b" and sorts before the TI2V model
@@ -40,6 +40,34 @@ SCAIL = "SCAIL-2-Q4_K_M.gguf"
 DPO = "wan2.1_SCAIL_2_DPO_lora_bf16.safetensors"
 SAM = "sam3.1_multiplex_fp16.safetensors"
 CKPTS = ["Illustrious-XL-v2.0.safetensors", "NoobAI-XL-Vpred-v1.0.safetensors", SAM]
+
+
+@unittest.skipIf(video is None, "requires Studio dependencies")
+class VideoPromptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_video_form_enforces_both_prompt_limits_before_logging(self):
+        try:
+            import httpx
+        except ImportError:
+            self.skipTest("requires httpx for ASGI requests")
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.include_router(video.router, prefix="/api")
+        result = {"generation_id": 1, "prompt_id": "", "status": "queued"}
+        with mock.patch.object(video, "create_video_job", return_value=result) as create, \
+                mock.patch.object(video, "log_generation_request") as log:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                data = {"prompt": "가" * 8000, "negative_prompt": "x" * 8000}
+                for field in data:
+                    with self.subTest(field=field):
+                        response = await client.post("/api/video_generate", data={**data, field: data[field] + "x"})
+                        self.assertEqual(response.status_code, 422)
+                        self.assertEqual(response.json()["detail"][0]["loc"][-1], field)
+                create.assert_not_awaited()
+                log.assert_not_called()
+                response = await client.post("/api/video_generate", data=data)
+                self.assertEqual(response.status_code, 200)
+                create.assert_awaited_once()
 
 
 @unittest.skipIf(video is None, "requires Studio's FastAPI, aiohttp and Pillow dependencies")
