@@ -213,17 +213,16 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
         return lease_id
 
     def test_portal_pages_expose_api_urls_and_manage_keys_with_csrf(self):
-        # Service catalog and service detail pages display exact API base URLs.
+        # Service catalog stays compact without inline API URL boxes; detail pages expose full API endpoints.
         catalog = self.client.get("/services", headers=self.member_headers)
         self.assertEqual(catalog.status_code, 200)
         for service in ("polystrata", "strata", "llamacpp"):
-            self.assertIn(f"https://ai.gnuvil.org/api/{service}/v1", catalog.text)
-
-        detail = self.client.get("/services/strata", headers=self.member_headers)
-        self.assertEqual(detail.status_code, 200)
-        self.assertIn("https://ai.gnuvil.org/api/strata/v1", detail.text)
-        self.assertIn("https://ai.gnuvil.org/api/strata", detail.text)
-        self.assertIn("/platform/settings#api-keys", detail.text)
+            self.assertNotIn(f"https://ai.gnuvil.org/api/{service}/v1", catalog.text)
+            detail = self.client.get(f"/services/{service}", headers=self.member_headers)
+            self.assertEqual(detail.status_code, 200)
+            self.assertIn(f"https://ai.gnuvil.org/api/{service}/v1", detail.text)
+            self.assertIn(f"https://ai.gnuvil.org/api/{service}", detail.text)
+            self.assertIn("/platform/settings#api-keys", detail.text)
 
         # Settings page focuses strictly on key issuance/management (no service endpoint list).
         settings_page = self.client.get("/platform/settings", headers=self.member_headers)
@@ -252,8 +251,12 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
         self.assertNotIn(issued_key, reloaded.text)
         self.assertIn(issued_key[:12] + "…", reloaded.text)
 
-        # Active lease queue page displays the active LLM API base URL to permitted viewers only.
+        # Active lease queue page displays the active LLM API base URL to permitted viewers only;
+        # dashboard summary stays compact without the API box.
         self.start_ready_lease("strata", owner=MEMBER, visibility="private")
+        summary = self.client.get("/platform/queue-summary", headers=self.member_headers)
+        self.assertEqual(summary.status_code, 200)
+        self.assertNotIn("https://ai.gnuvil.org/api/strata/v1", summary.text)
         owner_queue = self.client.get("/platform/queue", headers=self.member_headers)
         self.assertIn("https://ai.gnuvil.org/api/strata/v1", owner_queue.text)
         other_headers = {**self.member_headers, "X-Authentik-Uid": OTHER.uid}

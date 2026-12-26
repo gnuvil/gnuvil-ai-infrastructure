@@ -602,8 +602,6 @@
   .copy-field > code, .copy-field > .code-input { flex: 1 1 15rem; min-width: 0; }
   .copy-field > code { padding: .4rem .7rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-muted); font-size: .8125rem; overflow-wrap: anywhere; word-break: break-all; }
   .api-key-dialog { width: min(36rem, calc(100% - 2rem)); }
-  .api-inline { display: flex; align-items: center; justify-content: space-between; gap: .4rem; padding: .35rem .55rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-muted); font-size: .78rem; min-width: 0; }
-  .api-inline > code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .api-lease-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem; padding: .65rem .85rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-muted); font-size: .8125rem; }
   .api-lease-box code { font-size: .8125rem; overflow-wrap: anywhere; word-break: break-all; }
 
