@@ -469,6 +469,16 @@ def others_waiting(db, owner_uid):
     return db.execute("SELECT 1 FROM leases WHERE status='queued' AND scheduled_at IS NULL AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
 
 
+def extension_choices(db, row, policy, now):
+    """Return the same allowed units and refusal reason for web and Discord."""
+    if not row:
+        return [], None
+    reason = extension_blocker(db, row, policy, now)
+    if reason:
+        return [], reason
+    return [1] + [n for n in (2, 4) if not extension_blocker(db, row, policy, now, n)], None
+
+
 def extension_blocker(db, row, policy, now, units=1):
     """Why this lease cannot be extended right now, or None.
 

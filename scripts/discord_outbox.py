@@ -5,9 +5,9 @@ from hashlib import sha256
 from urllib.parse import urlencode
 
 from discord_bot_client import DeliveryError, DeliveryRateLimited
-from discord_messages import notice_embed, portal_button
+from discord_messages import duration, notice_embed, portal_button
 from platform_discord_control import ButtonRefused
-from platform_state import early_opening, extension_blocker, reservation_end, timestamp, utcnow
+from platform_state import early_opening, extension_choices, reservation_end, timestamp, utcnow
 
 MAX_ATTEMPTS = 7
 
@@ -28,6 +28,7 @@ class Outbox:
             if not row:
                 return None
             opening = early_opening(db, self.store.policy, now) if early else None
+            options, blocker = extension_choices(db, row, self.store.policy, now) if row["status"] == "ready" else ([], None)
             policy = self.store.policy["leases"]
             return {"service_id": row["service_id"], "opening": opening,
                     "name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
@@ -39,7 +40,7 @@ class Outbox:
                     "reservation_delay": row["reservation_delay"], "status": row["status"], "reason": row["reason"],
                     "position": db.execute("SELECT count(*) FROM leases WHERE status='queued' AND scheduled_at IS NULL AND id<=?",
                                            (lease_id,)).fetchone()[0] if row["status"] == "queued" and not row["scheduled_at"] else None,
-                    "extend_blocker": extension_blocker(db, row, self.store.policy, now) if row["status"] == "ready" else None}
+                    "extension_options": options, "extend_blocker": blocker}
 
     def _buttons(self, event, lease_id, discord_id, view, now):
         """Link first, then the signed controls the lease can really use right now."""
@@ -50,16 +51,19 @@ class Outbox:
                 return [{"label": "앞당겨 사용하기", "url": self.portal["url"] + "platform/queue#gpu-reservations"}]
             query = urlencode({"service": view["service_id"]})
             buttons = [{"label": "빈 구간 확인하기", "url": self.portal["url"] + "platform/queue?" + query + "#gpu-request"}]
-        if self.controls is not None and event in {"ready", "expiring", "extended"}:
-            actions = [("연장", "extend", 1), ("반환", "release", 2)]
-            for label, action, style in actions:
-                if action == "extend" and (view is None or view["extend_blocker"]):
-                    continue  # Never offer an extension the policy would refuse.
+        if self.controls is not None and view and event in {"ready", "expiring", "extended"}:
+            actions = [(duration(n * view["extension_minutes"]) + " 연장", "extend", 1, n)
+                       for n in view["extension_options"]]
+            actions.append(("반환", "release", 2, 1))
+            controls = []
+            for label, action, style, units in actions:
                 try:
-                    buttons.append({"label": label, "style": style,
-                                    "custom_id": self.controls.issue(lease_id, discord_id, action, now)})
+                    token = self.controls.issue(lease_id, discord_id, action, now, units=units,
+                                                expected_extensions=view["extensions"])
                 except ButtonRefused:
-                    break  # A stale notice has no actionable buttons.
+                    return buttons  # Never mix buttons from different lease versions.
+                controls.append({"label": label, "style": style, "custom_id": token})
+            buttons.extend(controls)
         return buttons
 
     @staticmethod

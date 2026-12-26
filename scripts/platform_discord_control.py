@@ -15,7 +15,7 @@ import secrets
 from platform_discord import SNOWFLAKE
 from platform_state import extend_ready_lease, timestamp, utcnow
 
-BUTTON = re.compile(r'g2:(extend|release):([1-9][0-9]{0,18}):([1-9][0-9]{0,11}):([0-9]{1,3}):([A-Za-z0-9_-]{8}):([A-Za-z0-9_-]{22})\Z')
+BUTTON = re.compile(r'g2:(extend(?:[1-9][0-9]{0,3})?|release):([1-9][0-9]{0,18}):([1-9][0-9]{0,11}):([0-9]{1,3}):([A-Za-z0-9_-]{8}):([A-Za-z0-9_-]{22})\Z')
 
 
 class ButtonRefused(Exception):
@@ -32,10 +32,11 @@ class DiscordLeaseControls:
         raw = hmac.new(self.secret, (payload + ':' + discord_id).encode('ascii'), hashlib.sha256).digest()[:16]
         return base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii')
 
-    def issue(self, lease_id, discord_id, action, now=None):
+    def issue(self, lease_id, discord_id, action, now=None, *, units=1, expected_extensions=None):
         now = now or utcnow()
         if (type(lease_id) is not int or lease_id < 1 or not isinstance(discord_id, str)
                 or not SNOWFLAKE.fullmatch(discord_id) or action not in {'extend', 'release'}
+                or type(units) is not int or units not in (1, 2, 4) or (action == 'release' and units != 1)
                 or now.tzinfo is None or now.utcoffset() is None):
             raise ValueError('invalid button input')
         with closing(self.store.connect()) as db:
@@ -46,6 +47,11 @@ class DiscordLeaseControls:
         expires = datetime.fromisoformat(row['expires_at'])
         if expires <= now:
             raise ButtonRefused('이미 만료된 사용권입니다.')
+        if expected_extensions is not None and row['extensions'] != expected_extensions:
+            raise ButtonRefused('사용권이 변경되었습니다.')
+        if action == 'extend':
+            # Bind the displayed minutes to the button even if policy changes later.
+            action += str(units * self.store.policy['leases']['extension_minutes'])
         # Limit stale notifications even if a future policy permits long leases.
         deadline = min(expires, now + timedelta(hours=24))
         payload = f'g2:{action}:{lease_id}:{int(deadline.timestamp())}:{row["extensions"]}:{secrets.token_urlsafe(6)}'
@@ -93,12 +99,18 @@ class DiscordLeaseControls:
             expires = datetime.fromisoformat(row['expires_at'])
             if expires <= now:
                 raise ButtonRefused('이미 만료된 사용권입니다.')
-            if action == 'extend':
+            if action.startswith('extend'):
+                unit = self.store.policy['leases']['extension_minutes']
+                # Previously issued g2:extend buttons represent one unit.
+                minutes = int(action[6:]) if action != 'extend' else unit
+                units, remainder = divmod(minutes, unit)
+                if remainder or units not in (1, 2, 4):
+                    raise ButtonRefused('연장 정책이 변경되었습니다. 포털에서 다시 확인하세요.')
                 try:
-                    new_expiry = extend_ready_lease(db, row, self.store.policy, int(expected_extensions), now)
+                    new_expiry = extend_ready_lease(db, row, self.store.policy, int(expected_extensions), now, units=units)
                 except ValueError as exc:
                     raise ButtonRefused(str(exc)) from exc
-                result = {'action': action, 'lease_id': lease_id, 'expires_at': new_expiry}
+                result = {'action': 'extend', 'lease_id': lease_id, 'expires_at': new_expiry, 'minutes': minutes}
             else:
                 db.execute("UPDATE leases SET status='draining', reason='released early' WHERE id=? AND status='ready'", (lease_id,))
                 db.execute("INSERT INTO gpu_lease_events(lease_id, actor_uid, recorded_at, event) VALUES (?, ?, ?, 'release_requested')", (lease_id, uid, timestamp(now)))

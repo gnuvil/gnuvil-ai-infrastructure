@@ -121,7 +121,7 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
                 description = f"{lease['extend_blocker']} 작업 내용을 저장해 주세요."
             else:
                 where = "아래 연장 버튼으로" if extend_button else "포털에서"
-                description = f"작업이 더 필요하면 {where} {lease['extension_minutes']}분 더 사용할 수 있습니다."
+                description = f"작업을 계속하려면 {where} 추가할 시간을 선택하세요."
     return _embed(title, color, description, fields, footer, now)
 
 
@@ -137,7 +137,8 @@ def portal_button(origin):
 def action_embed(result, now=None):
     """Ephemeral answer to a pressed button."""
     if result["action"] == "extend":
-        return _embed("➕ 사용권을 연장했습니다", GREEN, None,
+        amount = duration(result["minutes"]) + " " if result.get("minutes") else ""
+        return _embed(f"➕ 사용권을 {amount}연장했습니다", GREEN, None,
                       [("새 종료 예정", moment(result["expires_at"]))], FOOTER, now)
     return _embed("↩️ 사용권 반환을 요청했습니다", BLUE,
                   "작업이 안전하게 종료되면 GPU가 반환됩니다. 포털에서 진행 상황을 볼 수 있습니다.", [], FOOTER, now)

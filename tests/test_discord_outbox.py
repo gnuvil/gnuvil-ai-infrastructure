@@ -10,6 +10,9 @@ import json
 from test_platform_discord_control import ButtonTests
 from discord_bot_client import DeliveryError, DeliveryRateLimited
 from discord_outbox import Outbox
+from discord_messages import action_embed
+from platform_discord_control import ButtonRefused
+from test_discord_bot_client import DiscordBotClient, Opener
 from platform_state import timestamp
 
 
@@ -68,7 +71,7 @@ class OutboxTests(ButtonTests):
             self.assertEqual((row['attempts'], row['last_error']), (1, 'delivery_failed'))
         self.assertFalse(self.outbox.deliver_one(self.now))
         self.assertTrue(self.outbox.deliver_one(self.now + timedelta(seconds=31)))
-        self.assertEqual(len(self.client.send_dm.call_args.kwargs['buttons']), 2)
+        self.assertEqual(len(self.client.send_dm.call_args.kwargs['buttons']), 4)
         with self.store.connect() as db:
             self.assertIsNotNone(db.execute('SELECT delivered_at FROM discord_outbox').fetchone()[0])
 
@@ -92,7 +95,8 @@ class OutboxTests(ButtonTests):
                 now = self.now + timedelta(minutes=elapsed)
                 self.assertTrue(self.outbox.deliver_one(now))
                 self.assertIn(f"{remaining}분 이내", text(self.client))
-                self.assertEqual(len(self.client.send_dm.call_args.kwargs["buttons"]), 2)
+                self.assertEqual([b["label"] for b in self.client.send_dm.call_args.kwargs["buttons"]],
+                                 ["30분 연장", "1시간 연장", "2시간 연장", "반환"])
                 self.assertFalse(self.outbox.deliver_one(now))
 
     def test_thirty_minute_lease_skips_whole_window_reminder_and_keeps_buttons(self):
@@ -111,7 +115,7 @@ class OutboxTests(ButtonTests):
         self.assertTrue(self.outbox.deliver_one(at_ten))
         self.assertIn("10분 이내", text(self.client))
         self.assertEqual([button["label"] for button in self.client.send_dm.call_args.kwargs["buttons"]],
-                         ["연장", "반환"])
+                         ["30분 연장", "1시간 연장", "2시간 연장", "반환"])
 
     def test_starting_notice_is_queued_once_when_start_returns_to_queue(self):
         self.store.set_notification_preferences(self.store_principal(), {"lease_events": True, "service_events": False})
@@ -153,7 +157,8 @@ class OutboxTests(ButtonTests):
             self.assertEqual(row["last_error"], "stale")
         self.assertTrue(self.outbox.deliver_one(warning_time + timedelta(seconds=31)))
         self.assertIn("GPU 사용권이 연장", text(self.client))
-        self.assertEqual(len(self.client.send_dm.call_args.kwargs["buttons"]), 2)
+        self.assertEqual([b["label"] for b in self.client.send_dm.call_args.kwargs["buttons"]],
+                         ["30분 연장", "1시간 연장", "반환"])
 
     def test_test_message_needs_link_but_not_optional_preferences(self):
         with self.store.transaction() as db:
@@ -244,8 +249,50 @@ class OutboxTests(ButtonTests):
         self.assertNotIn("content", client.send_dm.call_args.kwargs)
         buttons = client.send_dm.call_args.kwargs["buttons"]
         self.assertEqual(buttons[0], {"label": "ai.gnuvil.org 바로가기", "url": "https://ai.gnuvil.org/"})
-        self.assertEqual([b["label"] for b in buttons[1:]], ["연장", "반환"])
+        self.assertEqual([b["label"] for b in buttons[1:]], ["30분 연장", "1시간 연장", "2시간 연장", "반환"])
         self.assertTrue(all(b["custom_id"].startswith("g2:") for b in buttons[1:]))
+
+    def test_ready_buttons_fit_one_row_and_apply_selected_time_once(self):
+        self.prepare()
+        opener = Opener()
+        worker = Outbox(self.store, DiscordBotClient("x" * 30, opener=opener), self.buttons,
+                        portal_origin="https://ai.gnuvil.org")
+        self.assertTrue(worker.deliver_one(self.now))
+        buttons = json.loads(opener.calls[-1][0].data)["components"][0]["components"]
+        self.assertEqual(len(buttons), 5)
+        one, two = buttons[2]["custom_id"], buttons[3]["custom_id"]
+        result = self.buttons.execute(self.discord, "555555555555555555", one, self.now)
+        self.assertEqual(result["expires_at"], timestamp(self.now + timedelta(hours=2)))
+        self.assertIn("1시간", action_embed(result)["title"])
+        with self.assertRaises(ButtonRefused):
+            self.buttons.execute(self.discord, "555555555555555556", two, self.now)
+        self.assertTrue(worker.deliver_one(self.now))
+        remaining = json.loads(opener.calls[-1][0].data)["components"][0]["components"]
+        self.assertEqual([b["label"] for b in remaining], ["30분 연장", "1시간 연장", "반환"])
+
+    def test_two_hour_button_exhausts_allowance(self):
+        self.prepare()
+        self.outbox.deliver_one(self.now)
+        token = self.client.send_dm.call_args.kwargs["buttons"][2]["custom_id"]
+        result = self.buttons.execute(self.discord, "555555555555555555", token, self.now)
+        self.assertEqual(result["expires_at"], timestamp(self.now + timedelta(hours=3)))
+        self.assertTrue(self.outbox.deliver_one(self.now))
+        self.assertEqual([b["label"] for b in self.client.send_dm.call_args.kwargs["buttons"]], ["반환"])
+
+    def test_new_booking_blocks_long_button_but_leaves_short_choices(self):
+        self.prepare()
+        self.outbox.deliver_one(self.now)
+        token = self.client.send_dm.call_args.kwargs["buttons"][2]["custom_id"]
+        from test_platform_state import OTHER
+        from platform_gpu_queue import GpuQueue
+        with patch("platform_gpu_queue.utcnow", return_value=self.now):
+            GpuQueue(self.store, available=True, builtins={"studio": "Studio"}).request(
+                OTHER, "builtin:studio", 60, scheduled_at="2026-01-01T11:15")
+        with self.assertRaisesRegex(ButtonRefused, "예약"):
+            self.buttons.execute(self.discord, "555555555555555555", token, self.now)
+        self.assertTrue(self.outbox.deliver_one(self.now + timedelta(minutes=50)))
+        self.assertEqual([b["label"] for b in self.client.send_dm.call_args.kwargs["buttons"]],
+                         ["30분 연장", "1시간 연장", "반환"])
 
     def test_portal_link_only_on_ready_and_only_for_a_plain_https_origin(self):
         self.prepare()
@@ -267,7 +314,7 @@ class OutboxTests(ButtonTests):
         warning = self.now + timedelta(minutes=30)
         self.assertTrue(Outbox(self.store, client, self.buttons).deliver_one(warning))
         self.assertIn("아래 연장 버튼", text(client))
-        self.assertEqual([b["label"] for b in client.send_dm.call_args.kwargs["buttons"]], ["연장", "반환"])
+        self.assertEqual([b["label"] for b in client.send_dm.call_args.kwargs["buttons"]], ["30분 연장", "1시간 연장", "2시간 연장", "반환"])
         # Someone else queues: the same warning must stop offering what the policy would refuse.
         from test_platform_state import ADMIN, OTHER, SPEC, attest_gpu
         self.store.register(OTHER, {**SPEC, "id": "waiting-app", "name": "기다리는 서비스"})

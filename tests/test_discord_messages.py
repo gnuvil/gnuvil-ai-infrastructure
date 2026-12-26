@@ -46,7 +46,7 @@ class MessageTests(unittest.TestCase):
     def test_expiring_wording_follows_what_can_be_done(self):
         free = notice_embed("expiring", threshold=10, lease=LEASE, extend_button=True)
         self.assertIn("아래 연장 버튼", free["description"])
-        self.assertIn("30분 더", free["description"])
+        self.assertIn("추가할 시간을 선택", free["description"])
         portal_only = notice_embed("expiring", threshold=10, lease=LEASE)
         self.assertIn("포털에서", portal_only["description"])
         refused = notice_embed("expiring", threshold=1, lease={**LEASE, "extend_blocker": "다른 사용자가 대기 중이어서 연장할 수 없습니다."})

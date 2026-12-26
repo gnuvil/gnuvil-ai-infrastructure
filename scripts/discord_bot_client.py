@@ -80,7 +80,9 @@ def _row(buttons):
         if set(button) == {'label', 'url'}:
             parts = urlsplit(button['url']) if isinstance(button['url'], str) and len(button['url']) <= 512 else None
             if (not parts or parts.scheme != 'https' or not parts.hostname or parts.username
-                    or parts.password or parts.fragment):
+                    or parts.password
+                    or (parts.fragment and (parts.path != '/platform/queue'
+                        or parts.fragment not in {'gpu-reservations', 'gpu-request'}))):
                 raise ValueError('Invalid Discord button')
             row.append({'type': 2, 'style': 5, **button})
         elif set(button) in ({'label', 'custom_id'}, {'label', 'custom_id', 'style'}):

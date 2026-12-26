@@ -6,7 +6,7 @@ import re
 import sqlite3
 
 from platform_lease_access import can_access, sharing_values
-from platform_state import (GPU_ACTIVE, KST, ReservationRefused, early_opening, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
+from platform_state import (GPU_ACTIVE, KST, ReservationRefused, early_opening, extension_choices, forecast_allocations, gpu_drain_overdue, lease_request_time,
                             queue_windows, reservation_block, reservation_constraints, reservation_end, reservation_padding,
                             request_duration, role, timestamp, utcnow)
 
@@ -66,10 +66,7 @@ class GpuQueue:
                       (SELECT 1 FROM leases l WHERE l.shared_run_id=r.id AND l.status='queued')))
                 ORDER BY r.opens,r.id LIMIT 10""", (timestamp(now + timedelta(hours=24)), timestamp(now))).fetchall()
             current = next((row for row in rows if row["status"] != "queued"), None)
-            extend_block = extension_blocker(db, current, self.store.policy, now) if current else None
-            options = [1] if current and not extend_block else []
-            if options:
-                options.extend(n for n in (2, 4) if not extension_blocker(db, current, self.store.policy, now, n))
+            options, extend_block = extension_choices(db, current, self.store.policy, now)
             opening = early_opening(db, self.store.policy, now) if self.available and not current else None
             candidate = self._preview_request(db, principal, now, **preview) if preview is not None else None
         active, waiting, reservations = None, [], []
