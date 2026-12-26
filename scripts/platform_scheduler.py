@@ -94,6 +94,12 @@ class Scheduler:
                 self._reservation_tick(now, return_state.get(active["status"], "이전 사용권이 아직 종료되지 않았습니다."))
             else:
                 self._start_next(now, realtime=realtime)
+            if self.heal_logged:
+                with closing(self.store.connect()) as db:
+                    recovery_ids = {
+                        r["id"] for r in db.execute("SELECT id FROM leases WHERE status='recovery_required'")
+                    }
+                self.heal_logged.intersection_update(recovery_ids)
 
     def _reservation_tick(self, now, delay=None):
         reminder = timedelta(minutes=self.store.policy["leases"]["reservations"]["reminder_minutes"])
@@ -307,6 +313,7 @@ class Scheduler:
             db.execute("UPDATE gpu_lease_workloads SET work_status='failed', checked_at=? WHERE lease_id=?", (ended, lease_id))
             db.execute("""UPDATE gpu_admin_takedowns SET finished_at=?, result='done', message='서비스를 내리고 사용권을 끝냈습니다.'
                           WHERE id=?""", (ended, request["id"]))
+        self.heal_logged.discard(lease_id)
         self.failing_since.pop(lease_id, None)
         LOG.warning("GPU lease %d was taken down by an administrator", lease_id)
 

@@ -19,20 +19,42 @@ os.makedirs(a.out, exist_ok=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=a.mesh)
 scene = bpy.context.scene
-arm = next(o for o in scene.objects if o.type == "ARMATURE")
+arm = next((o for o in scene.objects if o.type == "ARMATURE"), None)
+if arm is None:
+    raise RuntimeError(f"no ARMATURE object found in {a.mesh}")
 all_meshes = [o for o in scene.objects if o.type == "MESH"]
 meshes = [o for o in all_meshes if len(o.vertex_groups) and any(m.type == "ARMATURE" for m in o.modifiers)]
 print("BITDA {\"stage\": \"meshes\", \"skinned\": %d, \"all\": %d}" % (len(meshes), len(all_meshes)), flush=True)
+if not meshes:
+    raise RuntimeError(f"no skinned meshes found in {a.mesh}")
 pts = [o.matrix_world @ v.co for o in meshes for v in o.data.vertices]
+if not pts:
+    raise RuntimeError(f"skinned meshes in {a.mesh} contain no vertices")
 zmin = min(p.z for p in pts); zmax = max(p.z for p in pts); H = zmax - zmin
 
 bones = arm.data.bones
-hips = bones[a.hips] if a.hips else next(b for b in bones if b.parent is None)
+if a.hips:
+    if a.hips not in bones:
+        raise RuntimeError(f"hip bone {a.hips!r} not found in armature")
+    hips = bones[a.hips]
+else:
+    hips = next((b for b in bones if b.parent is None), None)
+    if hips is None:
+        raise RuntimeError(f"no root bone found in armature of {a.mesh}")
 if a.legs:
-    legs = [bones[n] for n in a.legs.split(",")]
+    legs = []
+    for raw in a.legs.split(","):
+        n = raw.strip()
+        if not n:
+            continue
+        if n not in bones:
+            raise RuntimeError(f"leg bone {n!r} not found in armature")
+        legs.append(bones[n])
 else:   # children of the root whose chain goes down
     legs = [c for c in hips.children if (arm.matrix_world @ c.tail_local).z < (arm.matrix_world @ c.head_local).z - 0.05 * H
             or any((arm.matrix_world @ g.head_local).z < zmin + 0.4 * H for g in c.children_recursive)]
+if not legs:
+    raise RuntimeError(f"no leg bones detected under hip bone {hips.name!r}")
 leg_chains = []
 for l in legs:
     chain = [l] + [b for b in l.children_recursive]

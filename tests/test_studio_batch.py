@@ -5,13 +5,16 @@ import sys
 from pathlib import Path
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
-sys.path.insert(0, str(ROOT / "scripts"))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from _studio_env import ROOT, backend_on_path, is_missing_studio_dependency  # noqa: E402
+
+backend_on_path()
 try:
     from app.services import queue_service as qs
-except ModuleNotFoundError as error:
-    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic"}:
+except (ModuleNotFoundError, RuntimeError) as error:
+    if not is_missing_studio_dependency(error):
         raise
     qs = None
 
@@ -57,6 +60,20 @@ class BatchMergeTests(unittest.TestCase):
         self.assertEqual([s.generation_id for s in siblings], [2, 3, 4])  # MAX_BATCH 4 in all
         self.assertEqual(first.workflow["5"]["inputs"]["batch_size"], 4)
         self.assertEqual([j.generation_id for j in pending], [5])
+
+    def test_drain_batch_siblings_uses_public_queue_api_and_preserves_order(self):
+        import asyncio
+
+        queue: asyncio.Queue = asyncio.Queue()
+        first = self.job(1, 100)
+        for job in (self.job(2, 101), self.job(3, 102, actor="bob"), self.job(4, 103)):
+            queue.put_nowait(job)
+        siblings = qs._drain_batch_siblings(first, queue)
+        self.assertEqual([s.generation_id for s in siblings], [2])
+        remaining = []
+        while not queue.empty():
+            remaining.append(queue.get_nowait().generation_id)
+        self.assertEqual(remaining, [3, 4])
 
     def test_different_prompt_person_or_cancelled_job_stops_the_batch(self):
         for other in (self.job(2, 101, **{"6": {"text": "1boy"}}), self.job(2, 101, actor="bob")):

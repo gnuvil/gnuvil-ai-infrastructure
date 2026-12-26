@@ -353,6 +353,11 @@ class SchedulerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.scheduler.tick(datetime(2026, 1, 1))
 
+    def test_heal_logged_prunes_stale_lease_ids_on_tick(self):
+        self.scheduler.heal_logged.add(999999)
+        self.tick()
+        self.assertNotIn(999999, self.scheduler.heal_logged)
+
 
 if __name__ == "__main__":
     unittest.main()

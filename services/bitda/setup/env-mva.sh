@@ -12,8 +12,13 @@ uv pip install -r /tmp/req-mva.txt
 stamp nvdiffrast; uv pip install --no-build-isolation --no-deps --reinstall "git+https://github.com/NVlabs/nvdiffrast.git"
 stamp cvcuda; uv pip install cvcuda_cu12 || echo "!! cvcuda install failed (texture projection step only)"
 mkdir -p checkpoints
-[ -s checkpoints/RealESRGAN_x2plus.pth ] || curl -fL --retry 3 -o checkpoints/RealESRGAN_x2plus.pth https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
-[ -s checkpoints/big-lama.pt ] || curl -fL --retry 3 -o checkpoints/big-lama.pt https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt
+# GitHub publishes no digest for these legacy releases; verify exact byte size (and SHA-256 once pinned).
+fetch_verified "$PWD/checkpoints/RealESRGAN_x2plus.pth" \
+    https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth \
+    67061725 ""
+fetch_verified "$PWD/checkpoints/big-lama.pt" \
+    https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt \
+    205669692 ""
 stamp import-check
 python - <<'PY'
 import importlib

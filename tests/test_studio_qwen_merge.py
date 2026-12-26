@@ -7,9 +7,12 @@ from pathlib import Path
 from unittest import mock
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "services/studio/app/backend"))
-sys.path.insert(0, str(ROOT / "scripts"))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+from _studio_env import ROOT, backend_on_path, is_missing_studio_dependency  # noqa: E402
+
+backend_on_path()
 try:
     from fastapi import HTTPException
     from PIL import Image
@@ -18,10 +21,11 @@ try:
     from app.models.schemas import LoRAConfig, QwenEditParams
     from app.services import lifecycle, uploads
     from app.services.workflow_service import build_qwen_edit_workflow
-except ModuleNotFoundError as error:
-    if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic", "starlette", "multipart", "python_multipart"}:
+except (ModuleNotFoundError, RuntimeError) as error:
+    if not is_missing_studio_dependency(error):
         raise
-    qwen = None
+    HTTPException = Image = UploadFile = qwen = None
+    LoRAConfig = QwenEditParams = lifecycle = uploads = build_qwen_edit_workflow = None
 
 T2I = "qwen-image-Q4_K_S.gguf"
 EDIT = "qwen-image-edit-2511-Q4_K_S.gguf"

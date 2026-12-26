@@ -741,5 +741,24 @@ class LeaseTimelineTests(unittest.TestCase):
         self.assertIn("시작 예상", text)
 
 
+class NavStateCacheTests(unittest.TestCase):
+    def test_nav_state_is_verified_once_per_request(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        headers = Mock()
+        headers.getlist.side_effect = lambda name: ["value"]
+        request = SimpleNamespace(headers=headers, state=SimpleNamespace())
+        principal = SimpleNamespace(uid="member")
+        with patch.object(platform_ui, "authenticate", return_value=principal) as authenticate, \
+                patch.object(platform_ui, "principal_role", return_value="member"), \
+                patch.object(platform_ui, "proxy_profile_field", return_value=""):
+            first = platform_ui.nav_state(request)
+            second = platform_ui.nav_state(request)
+        self.assertEqual(authenticate.call_count, 1)
+        self.assertIs(first, second)
+        self.assertEqual((first["role"], first["uid"]), ("member", "member"))
+
+
 if __name__ == "__main__":
     unittest.main()

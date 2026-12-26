@@ -201,14 +201,17 @@ class ComfyUIClient:
             except aiohttp.ClientConnectionError as e:
                 raise ComfyUIUnavailableError(COMFYUI_OFF_MESSAGE) from e
 
+    HISTORY_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=30)
+    IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=60)
+
     async def get_history(self, prompt_id: str) -> dict:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(timeout=self.HISTORY_TIMEOUT) as session:
             async with session.get(f"{self.base_url}/history/{prompt_id}") as resp:
                 return await resp.json()
 
     async def get_image_bytes(self, filename: str, subfolder: str, folder_type: str) -> bytes:
         params = {"filename": filename, "subfolder": subfolder, "type": folder_type}
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(timeout=self.IMAGE_TIMEOUT) as session:
             async with session.get(f"{self.base_url}/view", params=params) as resp:
                 return await resp.read()
 
