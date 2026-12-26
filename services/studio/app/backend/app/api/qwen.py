@@ -10,11 +10,12 @@ from PIL import Image
 
 from app.api.admin import is_gpu_admin
 from app.core.comfyui_client import comfyui_client
-from app.core.config import OUTPUTS_DIR, UPLOADS_DIR
+from app.core.config import OUTPUTS_DIR
 from app.models.schemas import GenerateResponse, LoRAConfig, QwenEditParams, QwenGenerateParams
 from app.services import db, lifecycle, queue_service
 from app.services.workflow_service import build_qwen_edit_workflow, build_qwen_txt2img_workflow
 from app.services.request_logging import log_generation_request
+from app.services.uploads import read_upload, save_upload
 
 router = APIRouter()
 
@@ -162,7 +163,7 @@ def _generation_image(generation_id: int) -> tuple[str, bytes]:
 
 async def _edit_refs(files: Optional[list[UploadFile]], generation_ids: str) -> list[tuple[str, bytes]]:
     """Picture 2 and 3 of an edit, from uploads first, then gallery generations; each must be a readable image."""
-    refs = [(f.filename or "ref.png", await f.read()) for f in files or []]
+    refs = [await read_upload(f, "ref.png") for f in files or []]
     refs += [_generation_image(gid) for gid in parse_generation_ids(generation_ids)]
     if len(refs) > MAX_EDIT_REFS:
         raise HTTPException(status_code=400, detail=f"추가 그림은 {MAX_EDIT_REFS}장까지 넣을 수 있습니다 (편집할 그림 포함 3장).")
@@ -273,10 +274,8 @@ async def qwen_edit(
     ref_images = await _edit_refs(refs, ref_generation_ids)
 
     if file is not None:
-        content = await file.read()
-        filename = file.filename or "upload.png"
-        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-        (UPLOADS_DIR / filename).write_bytes(content)
+        filename, content = await read_upload(file, "upload.png")
+        save_upload(filename, content)
     else:
         source = db.get_generation(source_generation_id)
         if source is None or not source["image_path"]:

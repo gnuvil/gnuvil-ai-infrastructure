@@ -33,6 +33,16 @@ class RequestLogSwitchTests(unittest.TestCase):
                 info.assert_not_called()
             self.assertEqual(request_logging.list_generation_requests(), [], value)
 
+    def test_a_long_value_is_cut_for_both_the_feed_and_the_console(self):
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertLogs("uvicorn.error", "INFO") as logs:
+            request_logging.log_generation_request("/api/generate", {"prompt": "x" * 9000})
+        [event] = request_logging.list_generation_requests()
+        prompt = event["payload"]["prompt"]
+        self.assertTrue(prompt.endswith("…(cut)"))
+        self.assertLess(len(prompt), 9000)
+        # the console copy is cut as well, so one oversized request cannot flood the log
+        self.assertLess(len(logs.output[0]), 9000)
+
     def test_off_does_not_tag_a_later_logged_request(self):
         with mock.patch.dict(os.environ, {}, clear=True), self.assertLogs("uvicorn.error", "INFO"):
             request_logging.log_generation_request("/api/generate", {"prompt": "first"})

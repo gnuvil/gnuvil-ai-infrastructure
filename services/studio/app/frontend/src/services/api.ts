@@ -276,6 +276,8 @@ export interface GalleryItem {
   created_at: string
   file_size: number | null
   file_missing: boolean
+  /** The gallery is shared, but deleting is not: only the sender and operator accounts get this. */
+  can_delete: boolean
 }
 
 export async function getGallery(offset: number, limit: number, media?: 'image' | 'video'): Promise<{ total: number; items: GalleryItem[] }> {
@@ -574,6 +576,8 @@ export async function characterFromGeneration(generationId: number, name: string
 export interface StudioMe {
   user: { name: string; username: string } | null
   can_unload_gpu: boolean
+  /** Operator accounts only; the request dashboard lists everyone's prompts. */
+  is_operator: boolean
 }
 
 export async function getMe(): Promise<StudioMe> {

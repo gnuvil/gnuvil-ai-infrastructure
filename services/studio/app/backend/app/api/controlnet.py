@@ -11,6 +11,7 @@ from app.services import db, queue_service
 from app.services.generation_service import run_workflow_and_save
 from app.services.workflow_service import build_controlnet_workflow, build_depth_preprocess_node, build_pose_preprocess_node, load_workflow
 from app.services.request_logging import log_generation_request
+from app.services.uploads import read_upload
 
 router = APIRouter()
 
@@ -47,8 +48,7 @@ async def preprocess_canny(
             detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.",
         )
 
-    content = await file.read()
-    filename = file.filename or "upload.png"
+    filename, content = await read_upload(file, "upload.png")
     upload_result = await comfyui_client.upload_image(filename, content)
 
     workflow = load_workflow("canny_preprocess")
@@ -72,8 +72,8 @@ async def preprocess_openpose(file: UploadFile):
             detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.",
         )
 
-    content = await file.read()
-    upload_result = await comfyui_client.upload_image(file.filename or "upload.png", content)
+    filename, content = await read_upload(file, "upload.png")
+    upload_result = await comfyui_client.upload_image(filename, content)
 
     workflow = load_workflow("canny_preprocess")
     workflow["1"]["inputs"]["image"] = upload_result["name"]
@@ -96,8 +96,8 @@ async def preprocess_depth(file: UploadFile):
             detail="ComfyUI가 꺼져 있습니다. 포털에서 ComfyUI를 켠 뒤 다시 시도하세요.",
         )
 
-    content = await file.read()
-    upload_result = await comfyui_client.upload_image(file.filename or "upload.png", content)
+    filename, content = await read_upload(file, "upload.png")
+    upload_result = await comfyui_client.upload_image(filename, content)
 
     workflow = load_workflow("canny_preprocess")
     workflow["1"]["inputs"]["image"] = upload_result["name"]
@@ -212,8 +212,7 @@ async def controlnet_generate(
         if missing:
             raise HTTPException(status_code=400, detail=f"LoRA를 찾을 수 없습니다: {missing}")
 
-    content = await file.read()
-    filename = file.filename or "control.png"
+    filename, content = await read_upload(file, "control.png")
     upload_result = await comfyui_client.upload_image(filename, content)
 
     params.width, params.height = match_reference_aspect(content, params.width, params.height)

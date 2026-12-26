@@ -1,6 +1,11 @@
 from pydantic import BaseModel, Field
 from typing import Optional
 
+# Prompt text is the one input with no natural bound. The request log keeps 500 of these in memory
+# and prints each one, and studio runs with a 2 GB limit, so an unbounded prompt is a memory and log
+# flood as much as an input problem. The numeric fields below were always bounded; this closes the gap.
+MAX_PROMPT_CHARS = 8000
+
 
 class LoRAConfig(BaseModel):
     name: str
@@ -8,9 +13,9 @@ class LoRAConfig(BaseModel):
 
 
 class GenerateRequest(BaseModel):
-    prompt: str
-    prompt_prefix: Optional[str] = None
-    negative_prompt: str = ""
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    prompt_prefix: Optional[str] = Field(default=None, max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
     checkpoint: str
     seed: Optional[int] = None
     steps: int = Field(default=28, ge=1, le=150)
@@ -37,8 +42,8 @@ class GenerateRequest(BaseModel):
 
 
 class Img2ImgParams(BaseModel):
-    prompt: str
-    negative_prompt: str = ""
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
     checkpoint: str
     seed: Optional[int] = None
     steps: int = Field(default=28, ge=1, le=150)
@@ -58,8 +63,8 @@ class Img2ImgParams(BaseModel):
 
 
 class InpaintParams(BaseModel):
-    prompt: str
-    negative_prompt: str = ""
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
     checkpoint: str
     seed: Optional[int] = None
     steps: int = Field(default=28, ge=1, le=150)
@@ -82,8 +87,8 @@ class InpaintParams(BaseModel):
 
 
 class ControlNetGenerateParams(BaseModel):
-    prompt: str
-    negative_prompt: str = ""
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
     checkpoint: str
     seed: Optional[int] = None
     steps: int = Field(default=28, ge=1, le=150)
@@ -111,8 +116,8 @@ class ControlNetGenerateParams(BaseModel):
 
 
 class IPAdapterGenerateParams(BaseModel):
-    prompt: str
-    negative_prompt: str = ""
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
     checkpoint: str
     seed: Optional[int] = None
     steps: int = Field(default=28, ge=1, le=150)
@@ -141,8 +146,8 @@ class IPAdapterGenerateParams(BaseModel):
 class QwenGenerateParams(BaseModel):
     # steps/cfg/width/height share the same bounds as GenerateRequest: the frontend reuses that
     # one sidebar state for every mode, so a narrower range here would reject values the UI itself allows.
-    prompt: str
-    negative_prompt: str = ""
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
     seed: Optional[int] = None
     steps: int = Field(default=20, ge=1, le=150)
     cfg: float = Field(default=4.5, ge=0.0, le=30.0)
@@ -153,7 +158,7 @@ class QwenGenerateParams(BaseModel):
 
 
 class QwenEditParams(BaseModel):
-    prompt: str
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     seed: Optional[int] = None
     steps: int = Field(default=20, ge=1, le=150)
     cfg: float = Field(default=4.0, ge=0.0, le=30.0)

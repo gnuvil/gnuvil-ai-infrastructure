@@ -16,7 +16,7 @@ try:
     from starlette.datastructures import UploadFile
     from app.api import qwen
     from app.models.schemas import LoRAConfig, QwenEditParams
-    from app.services import lifecycle
+    from app.services import lifecycle, uploads
     from app.services.workflow_service import build_qwen_edit_workflow
 except ModuleNotFoundError as error:
     if error.name not in {"aiohttp", "PIL", "fastapi", "pydantic", "starlette", "multipart", "python_multipart"}:
@@ -86,7 +86,7 @@ class MergeEndpointTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.patches = [
             mock.patch.object(qwen, "comfyui_client", client),
-            mock.patch.object(qwen, "UPLOADS_DIR", Path(self.tmp.name)),
+            mock.patch.object(uploads, "UPLOADS_DIR", Path(self.tmp.name)),
             mock.patch.object(qwen.queue_service, "enqueue", enqueue),
             mock.patch.object(qwen.db, "create_generation", return_value=77),
             mock.patch.object(qwen, "log_generation_request"),

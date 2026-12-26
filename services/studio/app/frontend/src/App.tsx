@@ -41,6 +41,7 @@ import { randomCharacterPrompt, todaysCharacterPrompt } from './lib/randomCharac
 import TagSuggestField from './components/TagSuggestField'
 import CharacterPanel from './components/CharacterPanel'
 import ApiDashboard from './components/ApiDashboard'
+import DashboardButton from './components/DashboardButton'
 import Gallery from './components/Gallery'
 import PromptHistory, { type ReusedPrompt } from './components/PromptHistory'
 import GpuUnloadButton from './components/GpuUnloadButton'
@@ -2122,9 +2123,7 @@ function App() {
             <button className="chip" onClick={() => setGalleryMode(true)}>
               🖼 갤러리
             </button>
-            <button className="chip" onClick={() => setDashboardMode(true)}>
-              API 요청 대시보드
-            </button>
+            <DashboardButton onOpen={() => setDashboardMode(true)} />
             </div>
           </div>
         </header>

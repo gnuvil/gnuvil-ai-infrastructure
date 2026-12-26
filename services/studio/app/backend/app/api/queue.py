@@ -2,7 +2,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
-from app.api.admin import is_gpu_admin
+from app.api.admin import is_gpu_admin, may_manage
 from app.core.comfyui_client import comfyui_client
 from app.services import lifecycle, queue_service, db
 
@@ -68,11 +68,18 @@ async def cancel(generation_id: int):
 
 @router.websocket("/ws/progress/{generation_id}")
 async def ws_progress(websocket: WebSocket, generation_id: int):
+    # The admission middleware skips non-HTTP scopes, so the handshake carries the identity here.
+    actor = lifecycle.actor_from_headers(websocket.headers)
     await websocket.accept()
 
     row = db.get_generation(generation_id)
     if row is None:
         await websocket.send_json({"type": "error", "message": "Generation not found"})
+        await websocket.close()
+        return
+
+    if not may_manage(row["owner_uid"], actor):
+        await websocket.send_json({"type": "error", "message": "다른 사람의 작업 상태는 볼 수 없습니다."})
         await websocket.close()
         return
 

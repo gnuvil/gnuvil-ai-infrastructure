@@ -11,11 +11,12 @@ from pydantic import BaseModel
 
 from app.api.admin import is_gpu_admin
 from app.core.comfyui_client import comfyui_client
-from app.core.config import OUTPUTS_DIR, UPLOADS_DIR
-from app.models.schemas import GenerateResponse
+from app.core.config import OUTPUTS_DIR
+from app.models.schemas import GenerateResponse, MAX_PROMPT_CHARS
 from app.services import db, lifecycle, output_files, queue_service, video_extend
 from app.services.generation_service import run_workflow_and_save
 from app.services.request_logging import log_generation_request
+from app.services.uploads import read_upload, save_upload
 from app.services.workflow_service import (
     VIDEO_CONTROL_TYPES,
     apply_interpolation,
@@ -160,8 +161,7 @@ def parse_ffmpeg_fps(stderr: str) -> Optional[float]:
 async def _read_input_image(file: Optional[UploadFile], generation_id: Optional[int], role: str) -> tuple[bytes, str]:
     """Bytes and a file name of an uploaded image or of an image generation (not a video), checked by Pillow."""
     if file is not None:
-        content = await file.read()
-        name = Path(file.filename or f"{role}.png").name
+        name, content = await read_upload(file, f"{role}.png")
     else:
         row = db.get_generation(generation_id)
         if row is None or not row["image_path"]:
@@ -641,10 +641,8 @@ async def create_video_job(
     content: Optional[bytes] = None
     filename = "video_source.png"
     if file is not None:
-        content = await file.read()
-        filename = file.filename or filename
-        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-        (UPLOADS_DIR / filename).write_bytes(content)
+        filename, content = await read_upload(file, filename)
+        save_upload(filename, content)
     elif source_generation_id is not None:
         source = db.get_generation(source_generation_id)
         if source is None or not source["image_path"]:
@@ -940,8 +938,8 @@ async def create_video_job(
 
 @router.post("/video_generate", response_model=GenerateResponse)
 async def video_generate(
-    prompt: str = Form(...),
-    negative_prompt: str = Form(DEFAULT_NEGATIVE),
+    prompt: str = Form(..., max_length=MAX_PROMPT_CHARS),
+    negative_prompt: str = Form(DEFAULT_NEGATIVE, max_length=MAX_PROMPT_CHARS),
     seed: Optional[int] = Form(None),
     steps: int = Form(20),
     cfg: float = Form(5.0),

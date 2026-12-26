@@ -8,6 +8,7 @@ from app.models.schemas import GenerateResponse, IPAdapterGenerateParams, LoRACo
 from app.services import db, queue_service
 from app.services.workflow_service import build_ipadapter_workflow
 from app.services.request_logging import log_generation_request
+from app.services.uploads import read_upload
 
 router = APIRouter()
 
@@ -119,12 +120,12 @@ async def ipadapter_generate(
         if missing:
             raise HTTPException(status_code=400, detail=f"LoRA를 찾을 수 없습니다: {missing}")
 
-    content = await file.read()
-    upload_result = await comfyui_client.upload_image(file.filename or "reference.png", content)
+    filename, content = await read_upload(file, "reference.png")
+    upload_result = await comfyui_client.upload_image(filename, content)
     log_generation_request(
         "/api/ipadapter_generate",
         params,
-        uploaded_file=file.filename or "reference.png",
+        uploaded_file=filename,
     )
 
     workflow, seed_used = build_ipadapter_workflow(params, upload_result["name"])

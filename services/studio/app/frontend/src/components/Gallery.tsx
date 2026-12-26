@@ -87,6 +87,9 @@ export default function Gallery({ onBack, onDeleted }: { onBack: () => void; onD
   }, [viewIndex, items.length, confirmIds])
 
   const totalSize = useMemo(() => items.reduce((s, i) => s + (i.file_size ?? 0), 0), [items])
+  // Deleting is limited to what the server says this viewer may delete, so the buttons match the API.
+  const deletable = useMemo(() => new Set(items.filter((i) => i.can_delete).map((i) => i.id)), [items])
+  const selectedDeletable = useMemo(() => [...selected].filter((id) => deletable.has(id)), [selected, deletable])
 
   function toggle(id: number) {
     setSelected((prev) => {
@@ -143,15 +146,15 @@ export default function Gallery({ onBack, onDeleted }: { onBack: () => void; onD
         <div className="ml-auto flex items-center gap-2">
           {selecting && (
             <>
-              <button className="chip" onClick={() => setSelected(new Set(items.map((i) => i.id)))}>
+              <button className="chip" onClick={() => setSelected(new Set(deletable))}>
                 전체 선택
               </button>
               <button
                 className="text-xs px-3 py-1.5 rounded-full bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500/25 disabled:opacity-40"
-                disabled={selected.size === 0}
-                onClick={() => setConfirmIds([...selected])}
+                disabled={selectedDeletable.length === 0}
+                onClick={() => setConfirmIds(selectedDeletable)}
               >
-                {selected.size}개 삭제
+                {selectedDeletable.length}개 삭제
               </button>
             </>
           )}
@@ -182,7 +185,14 @@ export default function Gallery({ onBack, onDeleted }: { onBack: () => void; onD
                 className={`tile group relative aspect-square rounded-xl overflow-hidden border bg-neutral-900 text-left ${
                   isSel ? 'border-violet-400 ring-2 ring-violet-500/60' : 'border-neutral-800 hover:border-neutral-600'
                 }`}
-                onClick={() => (selecting ? toggle(item.id) : setViewIndex(idx))}
+                onClick={() => {
+                  if (!selecting) {
+                    setViewIndex(idx)
+                    return
+                  }
+                  // Someone else's result cannot be selected for deletion, so it is not selectable here.
+                  if (deletable.has(item.id)) toggle(item.id)
+                }}
               >
                 <Thumb item={item} />
                 <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/80 to-transparent opacity-0 group-hover:opacity-100 transition-opacity">
@@ -192,7 +202,7 @@ export default function Gallery({ onBack, onDeleted }: { onBack: () => void; onD
                 {item.media_type === 'video' && (
                   <span className="absolute top-2 right-2 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-neutral-200">영상</span>
                 )}
-                {selecting && (
+                {selecting && deletable.has(item.id) && (
                   <span
                     className={`absolute bottom-2 right-2 w-5 h-5 rounded-md border grid place-items-center text-xs ${
                       isSel ? 'bg-violet-500 border-violet-400 text-white' : 'bg-black/50 border-neutral-500'
@@ -257,12 +267,14 @@ export default function Gallery({ onBack, onDeleted }: { onBack: () => void; onD
               <a className="chip" href={viewing.image_path} download>
                 다운로드
               </a>
-              <button
-                className="text-xs px-3 py-1.5 rounded-full bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500/25"
-                onClick={() => setConfirmIds([viewing.id])}
-              >
-                삭제
-              </button>
+              {viewing.can_delete && (
+                <button
+                  className="text-xs px-3 py-1.5 rounded-full bg-red-500/15 border border-red-500/40 text-red-300 hover:bg-red-500/25"
+                  onClick={() => setConfirmIds([viewing.id])}
+                >
+                  삭제
+                </button>
+              )}
             </div>
           </aside>
         </div>

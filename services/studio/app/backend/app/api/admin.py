@@ -34,6 +34,17 @@ def is_gpu_admin(actor: dict | None) -> bool:
     return bool(actor) and actor.get("username") in GPU_ADMINS
 
 
+def may_manage(owner_uid: str, actor: dict | None) -> bool:
+    """A stored row belongs to whoever sent it, and operator accounts may manage any of them.
+
+    A row with no recorded owner was created without a trusted identity, so only an operator may
+    manage it — the same fail-closed rule the GPU admin list uses when it is empty.
+    """
+    if is_gpu_admin(actor):
+        return True
+    return bool(owner_uid) and bool(actor) and actor["uid"] == owner_uid
+
+
 def _mb(status) -> float | None:
     return round(status.used_mb, 1) if status is not None else None
 

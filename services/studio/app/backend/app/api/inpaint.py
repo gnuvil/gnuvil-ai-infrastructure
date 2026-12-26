@@ -7,13 +7,14 @@ from fastapi import APIRouter, Form, HTTPException, UploadFile
 from PIL import Image, ImageStat
 
 from app.core.comfyui_client import comfyui_client
-from app.core.config import UPLOADS_DIR, OUTPUTS_DIR
+from app.core.config import OUTPUTS_DIR
 from app.models.schemas import InpaintParams, GenerateResponse, LoRAConfig
 from app.services.workflow_service import build_inpaint_workflow
 from app.services import inpaint_context
 from app.services.generation_service import run_workflow_and_save
 from app.services import db, queue_service
 from app.services.request_logging import log_generation_request
+from app.services.uploads import read_upload, save_upload
 
 router = APIRouter()
 
@@ -85,10 +86,8 @@ async def inpaint(
         raise HTTPException(status_code=400, detail="마스크 이미지가 필요합니다.")
 
     if file is not None:
-        content = await file.read()
-        filename = file.filename or "upload.png"
-        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-        (UPLOADS_DIR / filename).write_bytes(content)
+        filename, content = await read_upload(file, "upload.png")
+        save_upload(filename, content)
     else:
         source = db.get_generation(source_generation_id)
         if source is None or not source["image_path"]:
@@ -101,9 +100,8 @@ async def inpaint(
         if parent_image_id is None:
             parent_image_id = source_generation_id
 
-    mask_content = await mask_file.read()
+    mask_filename, mask_content = await read_upload(mask_file, "mask.png")
     inpaint_mode, _mode_note = resolve_inpaint_mode(inpaint_mode, content, mask_content)
-    mask_filename = mask_file.filename or "mask.png"
 
     try:
         lora_list = [LoRAConfig(**l) for l in json.loads(loras)]

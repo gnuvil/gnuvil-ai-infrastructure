@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timezone
 
 from app.core.config import DATABASE_PATH
+from app.services import lifecycle
 from app.services.request_logging import associate_generation_with_current_request
 
 DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +44,10 @@ def init_db():
         ("frames", "INTEGER NOT NULL DEFAULT 0"),
         ("started_at", "TEXT"),  # when the worker began running it (queue wait = started_at - created_at)
         ("finished_at", "TEXT"),  # completed / failed / cancelled
+        # Who sent it, so a finished job can still be attributed once the in-memory queue forgets it.
+        # '' means no trusted identity was present (for example a request sent from inside the VM).
+        ("owner_uid", "TEXT NOT NULL DEFAULT ''"),
+        ("owner_name", "TEXT NOT NULL DEFAULT ''"),
     ):
         try:
             conn.execute(f"ALTER TABLE generations ADD COLUMN {column} {ddl}")
@@ -119,13 +124,15 @@ def delete_generation(generation_id: int) -> None:
 
 
 def create_generation(**kwargs) -> int:
+    actor = lifecycle.CURRENT_ACTOR.get() or {}
     conn = get_connection()
     cur = conn.execute(
         """
         INSERT INTO generations
             (prompt, negative_prompt, model, loras, seed, steps, cfg, width, height,
-             sampler, parent_image_id, prompt_id, status, created_at, media_type, frames)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             sampler, parent_image_id, prompt_id, status, created_at, media_type, frames,
+             owner_uid, owner_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             kwargs["prompt"],
@@ -144,6 +151,8 @@ def create_generation(**kwargs) -> int:
             datetime.now(timezone.utc).isoformat(),
             kwargs.get("media_type", "image"),
             kwargs.get("frames", 0),
+            actor.get("uid", ""),
+            actor.get("name", ""),
         ),
     )
     conn.commit()
