@@ -2,11 +2,12 @@
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from urllib.parse import urlencode
 
 from discord_bot_client import DeliveryError, DeliveryRateLimited
 from discord_messages import notice_embed, portal_button
 from platform_discord_control import ButtonRefused
-from platform_state import extension_blocker, reservation_end, timestamp, utcnow
+from platform_state import early_opening, extension_blocker, reservation_end, timestamp, utcnow
 
 MAX_ATTEMPTS = 7
 
@@ -17,7 +18,7 @@ class Outbox:
         self.portal = portal_button(portal_origin)
         self.resume_delivery_at = None
 
-    def _lease_view(self, lease_id, now):
+    def _lease_view(self, lease_id, now, *, early=False):
         """What a notice may show about a lease, read fresh at delivery time."""
         with closing(self.store.connect()) as db:
             db.execute("BEGIN")
@@ -26,8 +27,10 @@ class Outbox:
                 LEFT JOIN builtin_gpu_leases b ON b.lease_id=l.id WHERE l.id=?""", (lease_id,)).fetchone()
             if not row:
                 return None
+            opening = early_opening(db, self.store.policy, now) if early else None
             policy = self.store.policy["leases"]
-            return {"name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
+            return {"service_id": row["service_id"], "opening": opening,
+                    "name": row["name"], "minutes": row["requested_minutes"], "expires_at": row["expires_at"],
                     "allocated_minutes": row["allocated_minutes"], "duration_mode": row["duration_mode"],
                     "extensions": row["extensions"], "max_extensions": policy["max_extensions"],
                     "extension_minutes": policy["extension_minutes"],
@@ -42,6 +45,9 @@ class Outbox:
         """Link first, then the signed controls the lease can really use right now."""
         buttons = [self.portal] if self.portal and (event == "ready" or event == "reserved"
                                                      or event.startswith("reservation_")) else []
+        if buttons and event == "reservation_early":
+            query = urlencode({"service": view["service_id"]})
+            buttons = [{"label": "빈 구간 확인하기", "url": self.portal["url"] + "platform/queue?" + query + "#gpu-request"}]
         if self.controls is not None and event in {"ready", "expiring", "extended"}:
             actions = [("연장", "extend", 1), ("반환", "release", 2)]
             for label, action, style in actions:
@@ -118,10 +124,14 @@ class Outbox:
         stale = is_reminder and (row["lease_status"] != "ready" or row["current_expiry"] != row["reminder_expiry"]
             or self._warning_threshold(row["reminder_expiry"], now, row["lease_started_at"]) != row["threshold"])
         is_lease = row["category"] == "lease"
-        view = self._lease_view(row["object_id"], now) if permitted and is_lease else None
+        early = row["event"] == "reservation_early"
+        view = self._lease_view(row["object_id"], now, early=early) if permitted and is_lease else None
         if row["event"] in {"reservation_upcoming", "reservation_delayed"}:
             stale = (not view or view["status"] != "queued"
                      or (row["event"] == "reservation_upcoming" and datetime.fromisoformat(view["scheduled_at"]) <= now))
+        if permitted and early:
+            opening = view and view["opening"]
+            stale = not opening or opening["id"] != row["object_id"] or opening["owner"] != row["owner_uid"]
         if not permitted or stale:
             with self.store.transaction() as db:
                 db.execute("UPDATE discord_outbox SET delivered_at=?, last_error=? WHERE id=? AND delivered_at IS NULL",

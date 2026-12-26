@@ -423,6 +423,29 @@ def lease_request_time(db, principal, minutes, scheduled_at, policy, now):
     return timestamp(start)
 
 
+def early_opening(db, policy, now):
+    """An immediate, unclaimed window before the next member reservation."""
+    row = db.execute("""SELECT id, owner_uid, scheduled_at, shared_run_id, gpu_group FROM leases
+        WHERE status='queued' AND scheduled_at IS NOT NULL ORDER BY scheduled_at LIMIT 1""").fetchone()
+    if not row or row["shared_run_id"] is not None:
+        return None
+    count, duplicate = db.execute("""SELECT count(*), max(gpu_group=?) FROM leases WHERE owner_uid=?
+        AND status='queued' AND scheduled_at IS NULL""", (row["gpu_group"], row["owner_uid"])).fetchone()
+    if duplicate or count >= policy["leases"]["max_queued_per_member"]:
+        return None
+    active, _, _, gaps = queue_windows(db, policy, now)
+    startup, shutdown = reservation_padding(policy)
+    ready = now + startup
+    close = datetime.fromisoformat(row["scheduled_at"]) - shutdown
+    if active or not gaps or gaps[0] != (ready, close):
+        return None
+    minutes = int((close - ready).total_seconds() // 60)
+    if minutes < min(policy["leases"]["durations_minutes"]):
+        return None
+    return dict(id=row["id"], owner=row["owner_uid"], start=timestamp(ready), end=timestamp(close),
+                minutes=min(minutes, max(policy["leases"]["durations_minutes"])))
+
+
 def reservation_notice(db, lease_id, event):
     db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
         SELECT l.owner_uid, 'lease', l.id, ? FROM leases l

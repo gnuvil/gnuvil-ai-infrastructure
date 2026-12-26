@@ -16,7 +16,7 @@ from platform_shared import SharedSchedules
 from platform_update import UpdateRefused
 from service_runtime import ControlRefused, TakedownRefused
 
-from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, gpu_drain_overdue, next_reservation, pending_reservations,
+from platform_state import (GPU_ACTIVE as ACTIVE, allocation_minutes, early_opening, gpu_drain_overdue, next_reservation, pending_reservations,
                             reservation_end, reservation_notice, reservation_padding, timestamp, utcnow, validate_spec)
 
 LOG = logging.getLogger("gnuvil.controller")
@@ -54,7 +54,15 @@ class Scheduler:
         with self.store.transaction() as db:
             result = db.execute(f"UPDATE leases SET {', '.join(assignments)} WHERE id=? AND status=?",
                                 (state, reason, *fields.values(), lease_id, expected))
-            return result.rowcount == 1
+            changed = result.rowcount == 1
+            if changed and state == "completed" and expected in {"ready", "stopping"}:
+                ended = datetime.fromisoformat(fields["ended_at"])
+                released = db.execute("SELECT expires_at, owner_uid FROM leases WHERE id=?", (lease_id,)).fetchone()
+                if released["expires_at"] and ended < datetime.fromisoformat(released["expires_at"]):
+                    opening = early_opening(db, self.store.policy, ended)
+                    if opening and opening["owner"] != released["owner_uid"]:
+                        reservation_notice(db, opening["id"], "reservation_early")
+            return changed
 
     def tick(self, now=None):
         """Expire queued windows and advance one workload under the shared GPU lock."""

@@ -14,6 +14,7 @@ BLUE, GREEN, AMBER, ORANGE, RED, GRAY = 0x3B82F6, 0x22C55E, 0xF59E0B, 0xF97316, 
 FOOTER = "Gnuvil AI Lab"
 
 STYLE = {
+    "reservation_early": ("🟢", GREEN),
     "reserved": ("📅", BLUE), "reservation_upcoming": ("⏰", ORANGE), "reservation_delayed": ("⚠️", AMBER),
     "reservation_cancelled": ("📅", GRAY), "reservation_failed": ("❌", RED),
     "queued": ("⏳", BLUE), "starting": ("🚀", AMBER), "ready": ("✅", GREEN), "expiring": ("⏰", ORANGE),
@@ -79,6 +80,12 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
         description = SERVICE_ADVICE
     if lease:
         fields.append(("서비스", plain(lease["name"])))
+        if event == "reservation_early" and lease.get("opening"):
+            gap = lease["opening"]
+            description = ("기존 예약은 그대로 유지됩니다. 포털에서 ‘선택한 빈 구간에서만 사용’으로 별도 신청하세요. "
+                           "다른 신청이 먼저 들어오면 사용 가능 시간이 달라질 수 있습니다.")
+            fields.extend([("준비 후 시작 예상", moment(gap["start"])), ("반환 기한", moment(gap["end"])),
+                           ("지금 신청 시", "최대 " + duration(gap["minutes"]))])
         if lease.get("scheduled_at"):
             for label, field in (("예약 시작", "scheduled_at"), ("예약 종료", "scheduled_end")):
                 stamp = int(datetime.fromisoformat(lease[field]).timestamp())
