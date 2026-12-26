@@ -33,10 +33,12 @@ def open_chat_log():
 
 
 def start_exchange(request, body):
-    # Only key holders reach the gateway: the portal relay sends no client headers and
-    # the LAN proxy overwrites X-Real-IP and X-Gnuvil-Via for every request.
-    via = "lan" if request.headers.get("X-Gnuvil-Via") == "lan" else "portal"
-    exchange = chatlog.Exchange(request, None, ip=request.headers.get("X-Real-IP") if via == "lan" else None,
+    # Only key holders reach the gateway: the portal API relay sets X-Gnuvil-Via=api and X-Gnuvil-Uid.
+    raw_via = request.headers.get("X-Gnuvil-Via")
+    via = raw_via if raw_via in {"api", "lan"} else "portal"
+    uid = request.headers.get("X-Gnuvil-Uid", "").strip() if via == "api" else ""
+    actor = {"uid": uid[:80], "name": ""} if uid else None
+    exchange = chatlog.Exchange(request, actor, ip=request.headers.get("X-Real-IP") if via in {"api", "lan"} else None,
                                 extra={"service": "polystrata", "via": via})
     exchange.feed_request(body)
     return exchange

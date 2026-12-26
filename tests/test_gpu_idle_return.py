@@ -454,7 +454,7 @@ class IdlePolicyAndSchedulerTests(unittest.TestCase):
         with patch("platform_state.utcnow", return_value=self.now):
             migrated = Store(store.path, store.policy)
         with closing(migrated.connect()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 32)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 33)
             row = db.execute("SELECT ready_at, first_used_at FROM gpu_lease_activity WHERE lease_id=?",
                              (lease_id,)).fetchone()
             self.assertEqual(row["ready_at"], timestamp(self.now))

@@ -61,30 +61,20 @@ sudo python3 -B scripts/polystrata.py
 
 호스트 127.0.0.1:8093의 별도 키로 /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens를 사용한다. 기존 8092 클라이언트는 주소와 키를 변경해야 한다. qwen4-35b-a3b(무검열판), qwen4-standard, qwen4-cyber, gemma4-26b-a4b 별칭을 지원한다. API는 switch_on_request로 지정한 모델을 선택한다. 공식 gate가 작업 종료를 기다린다. 웹에서 명시적 전환은 스트림이나 대기 요청, 다른 전환이 있으면 409, drain 중에는 503이다. 202 뒤에는 상태를 폴링한다. 브라우저가 끊겨도 로드를 계속하고 실패 시 upstream이 이전 엔진을 다시 시작한다. 이전 ID와 loaded가 확인되어야 restored로 표시한다. unverified인 경우 운영 전환을 중단하고 로그와 사용권을 확인한다.
 
-## 사용권에 연동된 내부망 API
+## 개인 API 키 기반 외부·내부망 API
 
-내부망 클라이언트에서 `http://192.168.50.14:8093/v1`을 사용한다. 키는 필요 없고 SDK가 필수로 요구하면 임의 값을 쓴다. 허용 대역의 다른 사용자도 활성 사용권으로 추론하고 모델을 바꿀 수 있다. 사용자별 소유권을 확인하지 않는 평문 HTTP이므로 신뢰된 LAN에서만 사용한다.
+외부와 내부망 API 클라이언트는 모두 포털의 `https://ai.gnuvil.org/api/polystrata/v1`(OpenAI 호환) 또는 `https://ai.gnuvil.org/api/polystrata`(Anthropic Messages 호환)를 사용한다. 회원은 포털의 **사용자 설정 → 언어 모델 개인 API 키**에서 `gnv_…` 형식의 개인 API 키를 발급받아 `Authorization: Bearer <키>` 또는 `x-api-key: <키>`로 전달한다.
 
-systemd 서비스는 부팅 후 대기한다. 0.5초마다 로컬 제어 소켓과 플랫폼 SQLite의 사용권을 읽기 전용으로 확인한다. 컨테이너 정보가 기록된 유효한 PolyStrata 사용권이 ready인 동안에만 Nginx를 실행한다. 예약 대기나 모델 최초 로딩 중에는 열지 않는다. 반납·만료·복구 대기 또는 상태 조회 실패 시 다음 검사에서 SIGQUIT으로 신규 연결을 닫고 기존 응답은 마치도록 한다. 컨트롤러가 재검증을 마치면 다시 열린다. 모델 자체의 종료와 GPU 반환은 기존 스케줄러가 담당한다.
-
-AI VM 배포 디렉터리에서 운영자가 다음 명령으로 설치한다. 수동 실행용 기존 유닛은 원본 해시가 일치할 때만 교체한다. 다른 변경이 있거나 이미 실행 중이면 설치를 중단한다.
-
-```sh
-sudo bash services/polystrata/lan/install.sh
-sudo systemctl enable --now gnuvil-polystrata-lan-proxy
-```
-
-프록시를 끄려면 `sudo systemctl disable --now gnuvil-polystrata-lan-proxy`를 실행한다. 키 교체 후에는 해당 유닛을 재시작한다. 유닛이 active여도 사용권이 없으면 8093의 LAN 리스너는 닫혀 있다. VM 일반 사용자로 `cd services/polystrata/lan && PATH=/usr/sbin:$PATH python3 -m unittest test_lease_proxy`를 실행하면 임시 DB와 루프백의 모의 API를 이용해 검사한다.
-
-- 192.168.50.0/24에서 VM IP로 접속하는 비브라우저 클라이언트만 허용한다. 외부 NPM(.8), 다른 네트워크, 브라우저 Origin, 임의 Host를 거절한다. 도메인이나 인터넷 포트 포워딩을 추가하지 않는다.
-- 위 다섯 /v1 경로만 중계한다. /api/models, /api/models/load, /health와 관리 소켓은 공개하지 않는다. 기존 인증과 drain은 로컬 게이트웨이에서 계속 적용한다. 프록시가 서버 키를 시작 시 root 전용 /run 파일로 읽어 주입한다. 실제 키를 저장소나 클라이언트로 보내지 않는다.
-- 검증 시 LAN 클라이언트에서 `curl -fsS http://192.168.50.14:8093/v1/models`로 조회하고, 비허용 출처와 관리 경로 거절, 스트리밍, 이미지 입력, 키 비노출과 사용권 반납 후 차단을 확인한다.
+- 포털과 컨트롤러가 요청마다 개인 API 키의 유효성·만료·폐기 여부, 실시간 Authentik 동아리 회원 자격, 현재 `ready` 상태 PolyStrata 사용권의 공개 범위(비공개·동아리원 공개·특정 계정 공개) 및 컨테이너 일치를 검증한 뒤 내부 서버 키로 중계한다. 내부 서버 키(`/etc/gnuvil-ai/polystrata/api-key`)는 클라이언트에 노출하지 않는다.
+- `/v1/models`, `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/messages/count_tokens` 다섯 경로만 공개하며 요청 본문은 최대 32 MiB까지 허용한다. `/api/models`, `/api/models/load`, `/health`와 제어 소켓은 외부 API 경로로 공개하지 않는다.
+- NPM 앞단에서는 [services/portal/npm/llm-api.conf.example](../portal/npm/llm-api.conf.example)을 포털 Proxy Host에 포함해 `/api/` 경로에서 Authentik 쿠키 리다이렉트 대신 포털의 API 키 인증과 SSE 스트리밍이 동작하도록 구성한다.
+- 이전에 수동 설치했던 무인증 LAN 프록시(`gnuvil-polystrata-lan-proxy`)가 VM에 남아 있다면 사용권 공개 범위 우회를 막기 위해 `sudo systemctl disable --now gnuvil-polystrata-lan-proxy`로 비활성화한다.
 
 ## 대화 기록
 
-게이트웨이는 llama.cpp와 같은 `services/llamacpp/chatlog.py`로 `/v1/chat/completions`, `/v1/responses`, `/v1/messages` 요청과 답변을 `/srv/ai-data/logs/polystrata/날짜.jsonl`에 저장한다. 포털 채팅과 LAN API를 모두 기록한다. `/v1/models`와 `count_tokens`는 기록하지 않는다. 웹 화면에는 안내가 없으므로 운영자가 사용자에게 알린다. 기록된 응답에는 `X-Gnuvil-Chat-Logging: on` 헤더가 붙는다.
+게이트웨이는 llama.cpp와 같은 `services/llamacpp/chatlog.py`로 `/v1/chat/completions`, `/v1/responses`, `/v1/messages` 요청과 답변을 `/srv/ai-data/logs/polystrata/날짜.jsonl`에 저장한다. 포털 채팅과 개인 API 키 호출을 모두 기록한다. `/v1/models`와 `count_tokens`는 기록하지 않는다. 웹 화면에는 안내가 없으므로 운영자가 사용자에게 알린다. 기록된 응답에는 `X-Gnuvil-Chat-Logging: on` 헤더가 붙는다.
 
-- 각 기록의 `via`는 `portal` 또는 `lan`이다. 포털 채팅은 본인 사용권이 있어야 열리므로 그 시각의 사용권 보유자가 사용자다. LAN 기록의 `ip`는 LAN 프록시가 넘긴 실제 클라이언트 주소다.
+- 각 기록의 `via`는 `portal` 또는 `api`다. API 호출 기록에는 인증된 API 키 소유자의 `user.uid`와 프록시가 전달한 클라이언트 `ip`가 함께 남는다.
 - 첨부 이미지의 base64는 저장하지 않는다. API 키와 요청 헤더도 저장하지 않는다. 30일이 지난 파일은 게이트웨이가 지운다(`LLM_CHAT_LOG_DAYS`).
 - 게이트웨이와 기록 모듈은 Compose로 마운트하므로 바꿔도 CUDA 이미지를 다시 빌드하지 않는다. 기록 디렉터리는 `sudo install -d -o 65534 -g 65534 -m 0700 /srv/ai-data/logs/polystrata`로 만든다. 기록을 끄려면 compose.yaml의 `LLM_CHAT_LOG_DIR`를 지운다.
 

@@ -8,8 +8,11 @@ from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import json
 import re
+import secrets
 import sqlite3
 
 
@@ -17,6 +20,11 @@ SERVICE_ID = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)/([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@sha256:([a-f0-9]{64})\Z")
 LOCAL_IMAGE = re.compile(r"sha256:[a-f0-9]{64}\Z")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,63}\Z")
+API_KEY_PREFIX = "gnv_"
+API_KEY_PATTERN = re.compile(r"gnv_[A-Za-z0-9_-]{43}\Z")
+API_KEY_EXPIRY_DAYS = (7, 30, 90, 365)
+MAX_API_KEYS_PER_MEMBER = 10
+LLM_API_SERVICES = ("strata", "polystrata", "llamacpp")
 
 
 @dataclass(frozen=True)
@@ -646,6 +654,18 @@ class DeletionBlocked(Exception):
     """The service still has work that needs an explicit safe resolution."""
 
 
+class ApiKeyRefused(ValueError):
+    """An API key issuance limit refusal safe to show to the requesting member."""
+
+
+class ApiKeyUnauthorized(Exception):
+    """The supplied API key is missing, malformed, revoked, or expired."""
+
+
+class ApiKeyForbidden(PermissionError):
+    """The API key is valid, but membership or active lease access is not satisfied."""
+
+
 class Store:
     """SQLite transactions protect registration and queue state across processes."""
 
@@ -656,7 +676,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(33):
+            if version not in range(34):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -1080,6 +1100,21 @@ class Store:
                 db.execute("""INSERT OR IGNORE INTO gpu_lease_activity(lease_id, ready_at)
                     SELECT id, ? FROM leases WHERE status='ready'""", (timestamp(utcnow()),))
                 db.execute("PRAGMA user_version=32")
+                version = 32
+            if version == 32:
+                db.execute("""CREATE TABLE IF NOT EXISTS api_keys (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_uid TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    key_prefix TEXT NOT NULL,
+                    key_hash TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT,
+                    last_used_at TEXT,
+                    revoked_at TEXT
+                )""")
+                db.execute("CREATE INDEX IF NOT EXISTS api_keys_owner ON api_keys(owner_uid, id)")
+                db.execute("PRAGMA user_version=33")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -1409,3 +1444,93 @@ class Store:
                        (lease_id, principal.uid, timestamp(now)))
             db.execute("UPDATE gpu_lease_activity SET warning_kind=NULL, return_at=NULL WHERE lease_id=?", (lease_id,))
             cancel_stale_idle_notices(db, lease_id, now)
+
+    def list_api_keys(self, principal, *, now=None):
+        role(principal, self.policy)
+        now_ts = timestamp(now or utcnow())
+        with closing(self.connect()) as db:
+            rows = db.execute("""SELECT id, name, key_prefix, created_at, expires_at, last_used_at
+                FROM api_keys WHERE owner_uid=? AND revoked_at IS NULL ORDER BY id DESC""",
+                (principal.uid,)).fetchall()
+        return [{
+            "id": row["id"],
+            "name": row["name"],
+            "key_prefix": row["key_prefix"],
+            "created_at": row["created_at"],
+            "expires_at": row["expires_at"],
+            "last_used_at": row["last_used_at"],
+            "expired": bool(row["expires_at"] and row["expires_at"] <= now_ts),
+        } for row in rows]
+
+    def create_api_key(self, principal, name, *, expires_days=90, now=None):
+        role(principal, self.policy)
+        if not isinstance(name, str):
+            raise ValueError("API 키 이름을 1~64자로 입력하세요.")
+        clean = name.strip()
+        if not 1 <= len(clean) <= 64 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in clean):
+            raise ValueError("API 키 이름을 1~64자로 입력하세요.")
+        if expires_days is not None and (type(expires_days) is not int or expires_days not in API_KEY_EXPIRY_DAYS):
+            raise ValueError("API 키 유효 기간을 확인하세요.")
+        raw_key = API_KEY_PREFIX + secrets.token_urlsafe(32)
+        if not API_KEY_PATTERN.fullmatch(raw_key):
+            raise RuntimeError("Generated API key does not match pattern")
+        digest = hashlib.sha256(raw_key.encode("ascii")).hexdigest()
+        prefix = raw_key[:12]
+        current = now or utcnow()
+        now_ts = timestamp(current)
+        expires_ts = timestamp(current + timedelta(days=expires_days)) if expires_days is not None else None
+        with self.transaction() as db:
+            count = db.execute("SELECT count(*) FROM api_keys WHERE owner_uid=? AND revoked_at IS NULL",
+                               (principal.uid,)).fetchone()[0]
+            if count >= MAX_API_KEYS_PER_MEMBER:
+                raise ApiKeyRefused(f"개인 API 키는 최대 {MAX_API_KEYS_PER_MEMBER}개까지 보유할 수 있습니다. 사용하지 않는 키를 먼저 폐기하세요.")
+            db.execute("""DELETE FROM api_keys WHERE owner_uid=? AND revoked_at IS NOT NULL
+                AND id NOT IN (SELECT id FROM api_keys WHERE owner_uid=? AND revoked_at IS NOT NULL ORDER BY id DESC LIMIT 20)""",
+                (principal.uid, principal.uid))
+            cursor = db.execute("""INSERT INTO api_keys(owner_uid, name, key_prefix, key_hash, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?)""",
+                (principal.uid, clean, prefix, digest, now_ts, expires_ts))
+            return {
+                "id": cursor.lastrowid,
+                "name": clean,
+                "key": raw_key,
+                "key_prefix": prefix,
+                "created_at": now_ts,
+                "expires_at": expires_ts,
+            }
+
+    def revoke_api_key(self, principal, key_id, *, now=None):
+        role(principal, self.policy)
+        if type(key_id) is not int or not 0 < key_id < 2**63:
+            raise ValueError("API 키 번호를 확인하세요.")
+        with self.transaction() as db:
+            updated = db.execute("UPDATE api_keys SET revoked_at=? WHERE id=? AND owner_uid=? AND revoked_at IS NULL",
+                                 (timestamp(now or utcnow()), key_id, principal.uid))
+            if updated.rowcount != 1:
+                raise ValueError("폐기할 API 키를 찾을 수 없습니다.")
+
+    def authenticate_api_key(self, raw_key, *, now=None):
+        if not isinstance(raw_key, str) or not API_KEY_PATTERN.fullmatch(raw_key):
+            raise ApiKeyUnauthorized("유효하지 않은 API 키입니다.")
+        digest = hashlib.sha256(raw_key.encode("ascii")).hexdigest()
+        now_ts = timestamp(now or utcnow())
+        with closing(self.connect()) as db:
+            row = db.execute("""SELECT id, owner_uid, key_hash, expires_at, revoked_at, last_used_at
+                FROM api_keys WHERE key_hash=?""", (digest,)).fetchone()
+        if (row is None or not hmac.compare_digest(row["key_hash"], digest)
+                or row["revoked_at"] is not None
+                or (row["expires_at"] is not None and row["expires_at"] <= now_ts)):
+            raise ApiKeyUnauthorized("유효하지 않거나 만료된 API 키입니다.")
+        return {"id": row["id"], "owner_uid": row["owner_uid"], "last_used_at": row["last_used_at"]}
+
+    def touch_api_key(self, key_id, last_used_at=None, *, now=None):
+        current = now or utcnow()
+        if last_used_at:
+            try:
+                if (current - datetime.fromisoformat(last_used_at)).total_seconds() < 60:
+                    return
+            except ValueError:
+                pass
+        with self.transaction() as db:
+            db.execute("UPDATE api_keys SET last_used_at=? WHERE id=? AND revoked_at IS NULL",
+                       (timestamp(current), key_id))

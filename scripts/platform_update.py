@@ -158,8 +158,9 @@ def changes_for(paths):
                 "discord-bot", "platform_identity_lookup", "platform_state", "service_config"}
             controller |= module not in {"discord-bot", "discord_interactions", "discord_outbox",
                                          "discord_bot_client", "discord_messages", "discord_http",
-                                         "validate", "platform-preflight"}
-            bundled = module in {"platform_state", "service_config", "platform_auth", "identity"}
+                                         "validate", "platform-preflight", "strata_ui", "llm_api"}
+            bundled = module in {"platform_state", "service_config", "platform_auth", "identity",
+                                 "strata_ui", "llm_api"}
             portal |= bundled
             build |= bundled
             migration |= path == "scripts/platform_state.py"

@@ -26,6 +26,16 @@
         {% if queue_summary.get('host_gpu') == 'external' %}{{ badge('외부 GPU 작업도 감지됨', 'warning') }}{% endif %}
         {{ lease_steps(holder.status) }}
         <p class="small muted">실제 작업 상태: {{ work_status(holder.work_status if queue_summary.available and holder.status not in ['blocked', 'recovery_required'] else none) }}</p>
+        {% if holder.status == 'ready' and holder.builtin_key in llm_apis and (holder.can_access|default(holder.own)) %}
+        {% set summary_api = llm_apis[holder.builtin_key] %}
+        <div class="api-lease-box">
+          <code>{{ summary_api.openai_base_url }}</code>
+          <div class="row">
+            <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ summary_api.openai_base_url }}" data-copy-label="{{ summary_api.name }} API 주소를 복사했습니다.">{{ icon('copy', 'icon-sm') }}복사</button>
+            <a class="btn btn-secondary btn-sm" href="/platform/settings#api-keys">{{ icon('key', 'icon-sm') }}API 키</a>
+          </div>
+        </div>
+        {% endif %}
       {% elif queue_summary.get('host_gpu') == 'external' %}
         <div class="row">{{ badge('외부 GPU 작업 감지', 'warning') }}</div>
         <p class="muted small">등록되지 않은 프로세스 또는 GPU를 할당받은 외부 컨테이너가 있습니다. GPU가 비면 대기열이 이어집니다.</p>

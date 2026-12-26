@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.datastructures import MutableHeaders
 
 from service_config import START_BLOCKS, load_portal, validate_portal
+from llm_api import llm_api_endpoints
 import platform_ui
 from platform_ui import configure as configure_platform, humanize_mib, humanize_minutes, nav_state
 from identity import extract_identity, read_identity_token
@@ -43,6 +44,7 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 templates = Jinja2Templates(directory=BASE / "templates")
 templates.env.globals["nav_state"] = nav_state
 templates.env.globals["viewer_name"] = lambda request: (trusted_identity(request.headers) or {}).get("name")
+templates.env.globals["llm_apis"] = llm_api_endpoints(SETTINGS["public_origin"])
 templates.env.filters["minutes"] = humanize_minutes
 templates.env.filters["mib"] = humanize_mib
 
@@ -53,8 +55,9 @@ def trusted_identity(headers):
 
 async def controller_request(payload):
     writer = None
+    budget = 6 if isinstance(payload, dict) and payload.get("action") == "platform-api-key-access" else 4
     try:
-        async with asyncio.timeout(4):
+        async with asyncio.timeout(budget):
             reader, writer = await asyncio.open_unix_connection(SOCKET_PATH, limit=262144)
             writer.write(json.dumps(payload, ensure_ascii=False).encode() + b"\n")
             await writer.drain()
@@ -105,12 +108,13 @@ class SecurityMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         request = Request(scope)
+        is_api = request.url.path == "/api" or request.url.path.startswith("/api/")
         denied = None
         if request.url.path != "/healthz":
             provided = request.headers.get("x-portal-token", "")
             if len(PROXY_TOKEN) < 32 or not hmac.compare_digest(provided.encode(), PROXY_TOKEN.encode()):
                 denied = "인증된 Reverse Proxy를 통해 접속해 주세요."
-            elif request.method not in {"GET", "HEAD"}:
+            elif not is_api and request.method not in {"GET", "HEAD"}:
                 cookie = request.cookies.get(COOKIE, "")
                 csrf = request.headers.get("x-csrf-token", "")
                 if (request.headers.get("origin") != SETTINGS["public_origin"] or len(cookie) < 32
@@ -137,6 +141,11 @@ class SecurityMiddleware:
             await send(message)
 
         if denied:
+            if is_api:
+                return await JSONResponse(
+                    {"type": "error", "error": {"message": denied, "type": "permission_error"}},
+                    status_code=403,
+                )(scope, receive, secure_send)
             return await HTMLResponse(denied, status_code=403)(scope, receive, secure_send)
         await self.app(scope, receive, secure_send)
 

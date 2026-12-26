@@ -69,8 +69,18 @@
   });
 
   // Safari does not focus buttons on tap, so expose the same details as keyboard focus.
-  document.addEventListener('click', event => {
+  document.addEventListener('click', async event => {
     event.target.closest('.timeline .slot')?.focus({ preventScroll: true });
+    const copyButton = event.target.closest?.('[data-copy]');
+    if (!copyButton) return;
+    const text = copyButton.dataset.copy;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(copyButton.dataset.copyLabel || '클립보드에 복사했습니다.');
+    } catch (_) {
+      toast('클립보드에 복사할 수 없습니다. 직접 선택해 복사해 주세요.', 'danger');
+    }
   });
 
   function formatTimes(root = document) {

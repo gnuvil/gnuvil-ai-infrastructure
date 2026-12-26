@@ -17,8 +17,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 
 from identity import proxy_profile_field
+from llm_api import configure_llm_api, llm_api_endpoints
 from platform_auth import authenticate
-from platform_state import KST, SERVICE_ID, role as principal_role, validate_policy, validate_spec
+from platform_state import (API_KEY_EXPIRY_DAYS, KST, MAX_API_KEYS_PER_MEMBER, SERVICE_ID,
+                            role as principal_role, validate_policy, validate_spec)
 from service_config import load_yaml
 from strata_ui import configure_strata
 
@@ -247,6 +249,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     templates = Jinja2Templates(directory=base / "templates")
     templates.env.globals["nav_state"] = nav_state
     templates.env.globals["viewer_name"] = display_name
+    templates.env.globals["llm_apis"] = llm_api_endpoints(origin)
     templates.env.filters["minutes"] = humanize_minutes
     templates.env.filters["kst"] = lambda value: _instant(value).astimezone(KST).strftime("%m.%d %H:%M") if value else "—"
     templates.env.filters["mib"] = humanize_mib
@@ -267,8 +270,9 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
 
     configure_strata(app, call, COOKIE)
     configure_strata(app, call, COOKIE, service="polystrata")
+    configure_llm_api(app, controller_request, lambda: SECRET)
 
-    async def page(request, *, message="", review=None, values=None, inspection=None, status=200, section=None):
+    async def page(request, *, message="", review=None, values=None, inspection=None, status=200, section=None, created_api_key=None):
         try:
             result = await call(request, "platform-list", {})
         except PermissionError:
@@ -280,13 +284,16 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         if section is None:
             section = {"/platform/review": "new", "/platform/inspect-image": "detail",
                        "/platform/decision": "admin", "/platform/decision-image": "admin", "/platform/gpu-attest": "admin",
-                       "/platform/delete-decide": "admin", "/platform/notification-settings": "settings"}.get(request.url.path, "my")
+                       "/platform/delete-decide": "admin", "/platform/notification-settings": "settings",
+                       "/platform/api-keys/create": "settings", "/platform/api-keys/revoke": "settings"}.get(request.url.path, "my")
         if section == "admin" and result["role"] != "admin":
             return HTMLResponse("운영진 권한을 확인해 주세요.", status_code=403)
         gpu_history = None
         gpu_filters = {"gpu_service": "", "gpu_status": "", "gpu_from": "", "gpu_to": "", "gpu_page": 1}
         preferences = None
         discord = None
+        api_keys = []
+        max_api_keys = MAX_API_KEYS_PER_MEMBER
         gpu_queue = None
         if section == "queue":
             try:
@@ -299,13 +306,18 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             try:
                 preference_result = await call(request, "platform-notification-settings", {})
                 discord = await call(request, "platform-discord-status", {})
+                api_key_result = await call(request, "platform-api-key-list", {})
             except (OSError, TimeoutError, ValueError):
                 return HTMLResponse("알림 설정을 불러올 수 없습니다.", status_code=503)
             if not preference_result.get("ok"):
                 return HTMLResponse("알림 설정을 불러올 수 없습니다.", status_code=503)
             if not discord.get("ok"):
                 return HTMLResponse("Discord 연결 상태를 불러올 수 없습니다.", status_code=503)
+            if not api_key_result.get("ok"):
+                return HTMLResponse("API 키 목록을 불러올 수 없습니다.", status_code=503)
             preferences = preference_result["preferences"]
+            api_keys = api_key_result["keys"]
+            max_api_keys = api_key_result.get("max_keys", MAX_API_KEYS_PER_MEMBER)
         if section == "admin":
             try:
                 discord = await call(request, "platform-discord-status", {})
@@ -342,6 +354,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             "section": section,
             "requested_gpu_service": request.query_params.get("service", "") if section == "queue" else "",
             "image_downloads": image_downloads, "viewer_uid": nav_state(request)["uid"], "notification_preferences": preferences, "discord": discord, "gpu_queue": gpu_queue,
+            "api_keys": api_keys, "max_api_keys": max_api_keys, "created_api_key": created_api_key,
             "deletion_history": result.get("deletion_history", []),
             "resource_policy": result.get("resource_policy"), "gpu_available": result.get("gpu_available", False),
             "gpu_history": gpu_history, "gpu_filters": gpu_filters, "member_domain": MEMBER_DOMAIN, "jobs_query": urlencode(gpu_filters),
@@ -825,6 +838,56 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         if request.query_params.get("discord") == "restart":
             message = "Discord 연결을 완료하지 못했습니다. 여기서 다시 시작하세요."
         return await page(request, section="settings", message=message)
+
+    @app.post("/platform/api-keys/create", response_class=HTMLResponse)
+    async def platform_api_key_create(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            if set(fields) != {"name", "expires_days"}:
+                raise ValueError("API 키 이름과 유효 기간을 확인하세요.")
+            raw_days = fields["expires_days"]
+            if raw_days == "none":
+                expires_days = None
+            elif raw_days.isascii() and raw_days.isdigit() and int(raw_days) in API_KEY_EXPIRY_DAYS:
+                expires_days = int(raw_days)
+            else:
+                raise ValueError("API 키 유효 기간을 확인하세요.")
+            result = await call(request, "platform-api-key-create",
+                                {"name": fields["name"], "expires_days": expires_days})
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError) as error:
+            msg = str(error) if isinstance(error, ValueError) and not isinstance(error, UnicodeError) else "API 키 발급 입력을 확인하세요."
+            return await page(request, section="settings", message=msg, status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("API 키를 발급할 수 없습니다.", status_code=503)
+        if not result.get("ok"):
+            return await page(request, section="settings",
+                              message=result.get("message", "API 키를 발급할 수 없습니다."),
+                              status=403 if result.get("code") == "forbidden" else 400)
+        return await page(request, section="settings",
+                          message="새 개인 API 키를 발급했습니다. 지금 키를 복사해 안전한 곳에 보관하세요.",
+                          created_api_key=result["api_key"])
+
+    @app.post("/platform/api-keys/revoke", response_class=HTMLResponse)
+    async def platform_api_key_revoke(request: Request):
+        try:
+            identity(request)
+            fields = await form(request)
+            key_id = fields.get("key_id", "")
+            if set(fields) != {"key_id"} or not re.fullmatch(r"[1-9][0-9]{0,17}", key_id):
+                raise ValueError("폐기할 API 키를 확인하세요.")
+            result = await call(request, "platform-api-key-revoke", {"id": int(key_id)})
+        except PermissionError:
+            return HTMLResponse("회원 인증 또는 권한을 확인해 주세요.", status_code=403)
+        except (ValueError, UnicodeError):
+            return await page(request, section="settings", message="폐기할 API 키를 확인하세요.", status=400)
+        except (OSError, TimeoutError):
+            return HTMLResponse("API 키를 폐기할 수 없습니다.", status_code=503)
+        return await page(request, section="settings",
+                          message="API 키를 폐기했습니다." if result.get("ok") else result.get("message", "API 키를 폐기할 수 없습니다."),
+                          status=200 if result.get("ok") else 400)
 
     @app.post("/platform/notification-settings", response_class=HTMLResponse)
     async def platform_notification_settings(request: Request):
