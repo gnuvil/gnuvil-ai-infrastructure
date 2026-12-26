@@ -239,7 +239,7 @@ class OutboxTests(ButtonTests):
         client = self.deliver()
         embed = client.send_dm.call_args.kwargs["embeds"][0]
         self.assertIn("GPU 사용권이 준비되었습니다", embed["title"])
-        self.assertEqual(set(fields(client)), {"서비스", "종료 예정", "연장 횟수"})
+        self.assertEqual(set(fields(client)), {"서비스", "종료 예정", "추가 사용 한도"})
         self.assertIn(f"사용권 번호 {self.lease}", embed["footer"]["text"])
         self.assertNotIn("content", client.send_dm.call_args.kwargs)
         buttons = client.send_dm.call_args.kwargs["buttons"]
@@ -307,7 +307,7 @@ class OutboxTests(ButtonTests):
             self.assertIsNone(extension_blocker(db, row, self.store.policy, self.now))
             self.assertIn("만료", extension_blocker(db, row, self.store.policy, self.now + timedelta(hours=2)))
             exhausted = dict(row, extensions=self.store.policy["leases"]["max_extensions"])
-            self.assertIn("연장 가능 횟수", extension_blocker(db, exhausted, self.store.policy, self.now))
+            self.assertIn("연장 한도", extension_blocker(db, exhausted, self.store.policy, self.now))
             self.assertIn("사용 중인", extension_blocker(db, dict(row, status="draining"), self.store.policy, self.now))
 
     def test_message_that_can_never_be_valid_does_not_wedge_the_queue(self):

@@ -82,7 +82,7 @@ def validate_policy(policy):
     bounded_int(leases["extension_minutes"], 1, 1440, "extension_minutes")
     bounded_int(leases["max_extensions"], 0, 100, "max_extensions")
     bounded_int(leases["max_queued_per_member"], 1, 100, "max_queued_per_member")
-    reservation_defaults = {"horizon_days": 14, "max_per_member": 3, "slot_minutes": 30,
+    reservation_defaults = {"horizon_days": 14, "max_per_member": 3, "slot_minutes": 15,
                             "startup_minutes": 5, "shutdown_minutes": 10, "reminder_minutes": 15}
     reservations = leases.get("reservations", {})
     if not isinstance(reservations, dict) or set(reservations) - set(reservation_defaults):
@@ -291,21 +291,52 @@ def reservation_block(start, minutes, policy, constraints):
     return None
 
 
-def request_duration(db, policy, minutes, mode, minimum, scheduled_at, now):
+def queue_windows(db, policy, now):
+    """Residual intervals after reservations, handoffs and earlier queue requests."""
+    active = db.execute(f"SELECT * FROM leases WHERE status IN ({','.join('?' for _ in GPU_ACTIVE)})", GPU_ACTIVE).fetchone()
+    waiting = db.execute("SELECT * FROM leases WHERE status='queued' AND scheduled_at IS NULL ORDER BY id").fetchall()
+    bookings = pending_reservations(db)
+    gaps = []
+    forecast = forecast_allocations(waiting, bookings, active, policy, now, include_idle=True, gaps=gaps)
+    return active, bookings, forecast, gaps
+
+
+def request_duration(db, policy, minutes, mode, minimum, scheduled_at, now, gap=None):
     durations = policy["leases"]["durations_minutes"]
     if type(minutes) is not int or minutes not in durations:
         raise ReservationRefused("허용된 사용 시간을 선택하세요.")
+    if gap is not None and mode != "gap":
+        raise ReservationRefused("빈 구간 신청 방식을 확인하세요.")
     if mode == "fixed" and minimum is None:
-        return minutes, None
+        return minutes, None, None, None
     if scheduled_at is not None:
         raise ReservationRefused("시간 지정 예약은 고정 사용 시간만 선택할 수 있습니다.")
     if mode == "flexible" and type(minimum) is int and min(durations) <= minimum <= minutes:
-        return minutes, minimum
-    if mode == "until" and minimum is None:
-        upcoming = next_reservation(db)
-        if upcoming and upcoming > now:
-            return max(durations), min(durations)
-        raise ReservationRefused("다가오는 확정 예약이 없습니다. 고정 또는 유연한 사용 시간을 선택하세요.")
+        return minutes, minimum, None, None
+    if mode in ("gap", "until") and minimum is None:
+        _, bookings, _, gaps = queue_windows(db, policy, now)
+        if not bookings:
+            raise ReservationRefused("다가오는 확정 예약이 없습니다. 고정 또는 유연한 사용 시간을 선택하세요.")
+        for ready, close in gaps:
+            if not close or close - ready < timedelta(minutes=min(durations)):
+                continue
+            if mode == "until":
+                # Older clients mean the immediately upcoming reservation only.
+                if close + reservation_padding(policy)[1] != datetime.fromisoformat(bookings[0]["scheduled_at"]):
+                    break
+                minutes = max(durations)
+            else:
+                if not isinstance(gap, str) or gap.partition("|")[2] != timestamp(close):
+                    continue
+                try:
+                    selected = datetime.fromisoformat(gap.partition("|")[0])
+                except ValueError:
+                    continue
+                # The first opening moves with the clock between preview and submit.
+                if not selected.tzinfo or not ready - timedelta(minutes=2) <= selected <= ready:
+                    continue
+            return minutes, min(durations), timestamp(ready), timestamp(close)
+        raise ReservationRefused("선택한 빈 구간에 배정할 수 없습니다. 일정을 다시 확인하세요.")
     raise ReservationRefused("최소 사용 시간은 정책 최솟값 이상, 희망 시간 이하여야 합니다.")
 
 
@@ -313,6 +344,11 @@ def allocation_minutes(lease, ready_at, upcoming, shutdown, policy):
     """Return the authorized whole minutes that fit this gap."""
     desired = lease["requested_minutes"]
     minimum = lease["minimum_minutes"] or desired
+    if lease["duration_mode"] in ("gap", "until") and lease["gap_end"]:
+        if ready_at < datetime.fromisoformat(lease["gap_start"]):
+            return None
+        limit = datetime.fromisoformat(lease["gap_end"]) + shutdown
+        upcoming = min(upcoming, limit) if upcoming else limit
     if upcoming is None:
         return (max(minimum, min(desired, policy["leases"]["default_minutes"]))
                 if lease["duration_mode"] == "until" else desired)
@@ -321,7 +357,7 @@ def allocation_minutes(lease, ready_at, upcoming, shutdown, policy):
     return actual if actual >= minimum else None
 
 
-def forecast_allocations(waiting, reservations, active, policy, now, *, available=True, include_idle=False):
+def forecast_allocations(waiting, reservations, active, policy, now, *, available=True, include_idle=False, gaps=None):
     """Schedule queued requests in the first gap that can accommodate them."""
     startup, shutdown = reservation_padding(policy)
     windows = sorted((datetime.fromisoformat(row["scheduled_at"]), reservation_end(row) + shutdown) for row in reservations)
@@ -344,19 +380,26 @@ def forecast_allocations(waiting, reservations, active, policy, now, *, availabl
         deferred = []
         for job in remaining:
             ready = estimate + startup if windows else estimate
+            if job["duration_mode"] in ("gap", "until") and job["gap_start"]:
+                ready = max(ready, datetime.fromisoformat(job["gap_start"]))
             minutes = allocation_minutes(job, ready, start, shutdown, policy)
             if minutes is None:
                 # The gap only gets shorter. A later request can backfill it
                 # without affecting this request's first feasible gap.
                 deferred.append(job)
                 continue
-            forecast[job["id"]] = (ready, minutes, index > 0, start is None and job["duration_mode"] == "until")
+            forecast[job["id"]] = (ready, minutes, index > 0, start is None and job["duration_mode"] == "until" and not job["gap_end"])
             finish = ready + timedelta(minutes=minutes)
             estimate = finish + shutdown if windows else finish
         remaining = deferred
+        if gaps is not None:
+            ready = estimate + startup if windows else estimate
+            close = start - shutdown if start else None
+            if not close or ready < close:
+                gaps.append((ready, close))
         if end:
             estimate = max(estimate, end)
-        if not remaining:
+        if not remaining and gaps is None:
             break
     return forecast
 
@@ -380,6 +423,40 @@ def lease_request_time(db, principal, minutes, scheduled_at, policy, now):
     return timestamp(start)
 
 
+def early_opening(db, policy, now):
+    """An immediate, unclaimed window before the next member reservation."""
+    row = db.execute("""SELECT id, owner_uid, scheduled_at, shared_run_id, gpu_group, requested_minutes, extensions FROM leases
+        WHERE status='queued' AND scheduled_at IS NOT NULL ORDER BY scheduled_at LIMIT 1""").fetchone()
+    if not row or row["shared_run_id"] is not None:
+        return None
+    count, duplicate = db.execute("""SELECT count(*), max(gpu_group=?) FROM leases WHERE owner_uid=?
+        AND status='queued' AND scheduled_at IS NULL""", (row["gpu_group"], row["owner_uid"])).fetchone()
+    if duplicate or count >= policy["leases"]["max_queued_per_member"]:
+        return None
+    active, _, _, gaps = queue_windows(db, policy, now)
+    startup, shutdown = reservation_padding(policy)
+    ready = now + startup
+    close = datetime.fromisoformat(row["scheduled_at"]) - shutdown
+    if active or not gaps or gaps[0] != (ready, close):
+        return None
+    minutes = int((close - ready).total_seconds() // 60)
+    if minutes < min(policy["leases"]["durations_minutes"]):
+        return None
+    # Move to the next whole minute, preserving the original end to the second.
+    scheduled = datetime.fromisoformat(row["scheduled_at"])
+    advance = int((scheduled - now).total_seconds() // 60)
+    leases = policy["leases"]
+    unit = leases["extension_minutes"]
+    units = (advance + unit - 1) // unit
+    earlier = scheduled - timedelta(minutes=advance)
+    can_advance = (0 < units <= leases["max_extensions"] - row["extensions"]
+                   and (row["requested_minutes"] != 480 or earlier.astimezone(KST).hour < 5)
+                   and not others_waiting(db, row["owner_uid"]))
+    return dict(id=row["id"], owner=row["owner_uid"], start=timestamp(ready), end=timestamp(close),
+                advance=advance if can_advance else None, units=units if can_advance else None,
+                minutes=min(minutes, max(policy["leases"]["durations_minutes"])))
+
+
 def reservation_notice(db, lease_id, event):
     db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
         SELECT l.owner_uid, 'lease', l.id, ? FROM leases l
@@ -392,30 +469,36 @@ def others_waiting(db, owner_uid):
     return db.execute("SELECT 1 FROM leases WHERE status='queued' AND scheduled_at IS NULL AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
 
 
-def extension_blocker(db, row, policy, now):
+def extension_blocker(db, row, policy, now, units=1):
     """Why this lease cannot be extended right now, or None.
 
     The web portal, Discord buttons and Discord notices all ask this one
     question so a notice never offers what the policy would refuse.
     """
+    if row["gap_end"]:
+        return "빈 구간에만 신청한 사용권은 연장할 수 없습니다."
     if row["owner_uid"] == ORGANIZATION:
         return "공용 작업은 연장할 수 없습니다."
     if row["status"] != "ready":
         return "사용 중인 사용권만 연장할 수 있습니다."
+    if type(units) is not int or units not in (1, 2, 4):
+        return "연장 시간을 확인하세요."
     if row["extensions"] >= policy["leases"]["max_extensions"]:
-        return "연장 가능 횟수를 모두 사용했습니다."
+        return "연장 한도를 모두 사용했습니다."
+    if row["extensions"] + units > policy["leases"]["max_extensions"]:
+        return "남은 연장 한도를 초과합니다."
     if datetime.fromisoformat(row["expires_at"]) <= now:
         return "이미 만료된 사용권입니다."
     reservations = pending_reservations(db)
     _, shutdown = reservation_padding(policy)
-    expiry = datetime.fromisoformat(row["expires_at"]) + timedelta(minutes=policy["leases"]["extension_minutes"])
+    expiry = datetime.fromisoformat(row["expires_at"]) + timedelta(minutes=units * policy["leases"]["extension_minutes"])
     if reservations and expiry + shutdown > datetime.fromisoformat(reservations[0]["scheduled_at"]):
         return "다음 시간 지정 예약 또는 GPU 반환 여유 시간과 겹쳐 연장할 수 없습니다."
     if not policy["leases"]["extend_while_others_wait"]:
         if others_waiting(db, row["owner_uid"]):
             return "다른 사용자가 대기 중이어서 연장할 수 없습니다. 작업을 마치면 반납해 주세요."
         return None
-    waiting = db.execute("""SELECT id, requested_minutes, minimum_minutes, duration_mode FROM leases
+    waiting = db.execute("""SELECT id, requested_minutes, minimum_minutes, duration_mode, gap_start, gap_end FROM leases
         WHERE status='queued' AND scheduled_at IS NULL ORDER BY id""").fetchall()
     if not waiting:
         return None
@@ -436,19 +519,19 @@ class ExtensionRefused(ValueError):
     """A policy refusal safe to show to the requesting member."""
 
 
-def extend_ready_lease(db, row, policy, expected_extensions, now):
+def extend_ready_lease(db, row, policy, expected_extensions, now, units=1):
     if type(expected_extensions) is not int or expected_extensions < 0:
         raise ValueError("사용권의 현재 연장 횟수를 확인하세요.")
     if row["status"] != "ready":
         raise ValueError("사용 중인 사용권만 연장할 수 있습니다.")
     if row["extensions"] != expected_extensions:
         raise ValueError("이미 사용권이 연장되었습니다. 갱신된 사용권을 확인하세요.")
-    blocked = extension_blocker(db, row, policy, now)
+    blocked = extension_blocker(db, row, policy, now, units)
     if blocked:
         raise ExtensionRefused(blocked)
     expires = datetime.fromisoformat(row["expires_at"])
-    new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
-    db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))
+    new_expiry = timestamp(expires + timedelta(minutes=units * policy["leases"]["extension_minutes"]))
+    db.execute("UPDATE leases SET expires_at=?, extensions=extensions+? WHERE id=?", (new_expiry, units, row["id"]))
     db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
         SELECT p.owner_uid, 'lease', ?, 'extended' FROM notification_preferences p
         JOIN discord_links d ON d.owner_uid=p.owner_uid
@@ -470,7 +553,7 @@ class Store:
         # first starts cannot both attempt the migration.
         with self.transaction() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in range(31):
+            if version not in range(32):
                 raise RuntimeError("Unsupported platform database version")
             if version == 0:
                 db.execute("""CREATE TABLE services (
@@ -860,6 +943,15 @@ class Store:
                     WHERE shared_run_id IS NOT NULL AND status NOT IN ('failed','completed','cancelled')""")
                 db.execute("CREATE INDEX IF NOT EXISTS shared_attempts ON leases(shared_run_id, id)")
                 db.execute("PRAGMA user_version=30")
+                version = 30
+            if version == 30:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(leases)")}
+                for column in ("gap_start", "gap_end"):
+                    if column not in columns:
+                        db.execute(f"ALTER TABLE leases ADD COLUMN {column} TEXT")
+                db.execute("""CREATE INDEX IF NOT EXISTS queued_gap_deadlines ON leases(gap_end)
+                            WHERE status='queued' AND gap_end IS NOT NULL""")
+                db.execute("PRAGMA user_version=31")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
@@ -1111,7 +1203,7 @@ class Store:
         return revision
 
     def request_lease(self, principal, service_id, gpu_group, minutes, purpose="", *, allowed_modes=None,
-                      scheduled_at=None, duration_mode="fixed", minimum_minutes=None,
+                      scheduled_at=None, duration_mode="fixed", minimum_minutes=None, gap=None,
                       visibility="private", shared_uids="[]"):
         role(principal, self.policy)
         if not isinstance(gpu_group, str) or not SERVICE_ID.fullmatch(gpu_group) or gpu_group != service_id:
@@ -1121,13 +1213,13 @@ class Store:
         with self.transaction() as db:
             revision = self.lease_revision(db, principal, service_id, allowed_modes=allowed_modes)
             now = utcnow()
-            minutes, minimum = request_duration(db, self.policy, minutes, duration_mode, minimum_minutes, scheduled_at, now)
+            minutes, minimum, opens, closes = request_duration(db, self.policy, minutes, duration_mode, minimum_minutes, scheduled_at, now, gap)
             scheduled = lease_request_time(db, principal, minutes, scheduled_at, self.policy, now)
             cursor = db.execute("""INSERT INTO leases(owner_uid, service_id, gpu_group, requested_minutes, purpose, status,
-                                created_at, scheduled_at, duration_mode, minimum_minutes, visibility, shared_uids)
-                                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)""",
+                                created_at, scheduled_at, duration_mode, minimum_minutes, gap_start, gap_end, visibility, shared_uids)
+                                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)""",
                                 (principal.uid, service_id, gpu_group, minutes, purpose, timestamp(now), scheduled,
-                                 duration_mode, minimum, visibility, shared_uids))
+                                 duration_mode, minimum, opens, closes, visibility, shared_uids))
             db.execute("INSERT INTO gpu_lease_bindings(lease_id, revision_id, spec) VALUES (?, ?, ?)",
                        (cursor.lastrowid, revision["id"], revision["spec"]))
             return cursor.lastrowid
@@ -1154,13 +1246,13 @@ class Store:
             if row["scheduled_at"]:
                 reservation_notice(db, lease_id, "reservation_cancelled")
 
-    def extend(self, principal, lease_id, *, expected_extensions, now=None):
+    def extend(self, principal, lease_id, *, expected_extensions, now=None, units=1):
         actor_role = role(principal, self.policy)
         with self.transaction() as db:
             row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
             if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
                 raise PermissionError("사용권을 관리할 권한이 없습니다.")
-            return extend_ready_lease(db, row, self.policy, expected_extensions, now or utcnow())
+            return extend_ready_lease(db, row, self.policy, expected_extensions, now or utcnow(), units)
 
     def release(self, principal, lease_id):
         """Request a graceful return; the scheduler must still verify drain and stop."""
