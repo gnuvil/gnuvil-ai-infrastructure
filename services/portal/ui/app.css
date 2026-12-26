@@ -240,9 +240,22 @@
   .finder-line input[type=number] { width: 5rem; }
   .finder-key { margin-left: auto; font-size: .75rem; color: var(--muted); }
   .finder-key span::before { content: ""; display: inline-block; margin-right: .3rem; width: .65rem; height: .65rem; border-radius: 2px; }
-  .finder-strip { position: relative; height: 3.25rem; border-radius: .45rem; overflow: hidden; background: var(--surface-muted); }
+  .finder-strip { cursor: crosshair; touch-action: pan-y; user-select: none; position: relative; height: 3.25rem; border-radius: .45rem; overflow: hidden; background: var(--surface-muted); }
+  .finder-strip::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(to right, transparent 0 calc(var(--tick) - 1px), color-mix(in srgb, var(--text) 10%, transparent) calc(var(--tick) - 1px) var(--tick)); }
+  .selection-band { position: absolute; inset-block: 0; border: 2px solid var(--primary); background: var(--primary-soft); border-radius: .25rem; z-index: 1; }
+  .selection-band.invalid { border-color: var(--warning); background: var(--warning-soft); }
+  .finder-line button.recommended { color: var(--success); border-color: var(--success-border); }
+  #more-durations { flex-basis: 100%; }
+  #finder-guide { margin-top: .5rem; }
   .period { position: absolute; inset-block: 0; container-type: inline-size; display: grid; place-items: center; overflow: hidden; border-radius: .25rem; }
-  .period b { font-size: .75rem; white-space: nowrap; }
+  .period b { font-size: .75rem; white-space: nowrap; text-align: center; }
+  @media (min-width: 768px) { [data-long-bookings] { display: none; } }
+  .period b span, .period b small { display: none; }
+  @container (min-width: 7rem) {
+    .period b span { display: inline; }
+    .period:not(.cross-day) b small { display: block; font-size: .75rem; font-weight: 500; }
+  }
+  @container (min-width: 10rem) { .period.cross-day b small { display: block; font-size: .75rem; font-weight: 500; } }
   @container (max-width: 3rem) { .period b { display: none; } }
   @container (min-width: 2rem) and (max-width: 3rem) { .period:not(.period-mine) b { display: block; font-size: .6875rem; } }
   .period-free { background: var(--border); }
@@ -260,7 +273,7 @@
   .finder-panel [data-fast] { text-align: left; cursor: pointer; display: grid; gap: .2rem; }
   .finder-panel [data-wait] { color: var(--muted); }
   .finder-panel [data-first] { color: var(--primary); font-size: 1.2rem; }
-  .finder-times { max-height: 8rem; overflow: auto; }
+  .finder-times { position: relative; max-height: 8rem; overflow: auto; }
   .duration-choice { position: relative; }
   .duration-choice input { position: absolute; opacity: 0; }
   .duration-choice span, .finder-line button { display: inline-block; padding: .38rem .75rem; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); cursor: pointer; font-size: .875rem; background: var(--surface); }

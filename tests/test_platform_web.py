@@ -187,7 +187,8 @@ class PlatformWebTests(unittest.TestCase):
             page = self.client.get("/platform/queue?service=builtin:studio", headers=self.headers)
             self.assertIn("선택한 빈 구간에서만 사용", page.text)
             available = self.client.get("/platform/gpu-availability?day=2026-12-06&minutes=60", headers=self.headers).json()
-            self.assertEqual([s["start"][-5:] for s in available["slots"]], ["20:30", "23:30"])
+            self.assertEqual([s["start"][-5:] for s in available["slots"]], ["20:15", "20:30", "20:45", "23:15", "23:30", "23:45"])
+            self.assertEqual(available["recommended"], "2026-12-06T20:15")
             gap = available["gaps"][1]
             value = gap["start"] + "|" + gap["end"]
             params = {"service": "builtin:studio", "duration_mode": "gap", "minutes": 60, "gap": value}

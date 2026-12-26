@@ -82,7 +82,7 @@ def validate_policy(policy):
     bounded_int(leases["extension_minutes"], 1, 1440, "extension_minutes")
     bounded_int(leases["max_extensions"], 0, 100, "max_extensions")
     bounded_int(leases["max_queued_per_member"], 1, 100, "max_queued_per_member")
-    reservation_defaults = {"horizon_days": 14, "max_per_member": 3, "slot_minutes": 30,
+    reservation_defaults = {"horizon_days": 14, "max_per_member": 3, "slot_minutes": 15,
                             "startup_minutes": 5, "shutdown_minutes": 10, "reminder_minutes": 15}
     reservations = leases.get("reservations", {})
     if not isinstance(reservations, dict) or set(reservations) - set(reservation_defaults):

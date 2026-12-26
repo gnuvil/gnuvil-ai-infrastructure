@@ -11,6 +11,23 @@ from platform_state import (GPU_ACTIVE, KST, ReservationRefused, extension_block
                             request_duration, role, timestamp, utcnow)
 
 
+def _booking_rank(start, end, constraints, step, minimum, shutdown):
+    """Prefer edges of free intervals that preserve usable, grid-aligned time."""
+    earliest, _, intervals, _ = constraints
+    left = max([earliest, *(finish for _, finish in intervals if finish <= start)])
+    right = min((begin for begin, _ in intervals if begin >= end), default=None)
+    grid = timedelta(minutes=step)
+    # Round the left opening up and the next possible start after this booking
+    # up to the same grid. The preceding reservation already includes teardown.
+    before = (start - left) // grid * grid
+    after = (right - end - shutdown) // grid * grid if right else None
+    sides = [before] if after is None else [before, after]
+    turn = -(-shutdown // grid) * grid
+    usable = timedelta(minutes=minimum) + turn
+    fragments = sum(timedelta() < room < usable for room in sides)
+    return fragments, min(sides), start
+
+
 class GpuQueueUnavailable(Exception):
     pass
 
@@ -182,6 +199,10 @@ class GpuQueue:
             constraints = reservation_constraints(db, principal, self.store.policy, now)
             active, bookings, forecast, gaps = queue_windows(db, self.store.policy, now)
         options, reasons = [], set()
+        startup, shutdown = reservation_padding(self.store.policy)
+        minimum = min(self.store.policy["leases"]["durations_minutes"])
+        best = None
+        recommended = None
         step = self.store.policy["leases"]["reservations"]["slot_minutes"]
         for offset in range(0, 1440, step):
             start = midnight + timedelta(minutes=offset)
@@ -192,10 +213,23 @@ class GpuQueue:
                 end = start + timedelta(minutes=minutes)
                 options.append({"start": start.isoformat(timespec="minutes")[:16],
                                 "end": end.isoformat(timespec="minutes")[:16]})
+                rank = _booking_rank(start, end, constraints, step, minimum, shutdown)
+                if best is None or rank < best:
+                    best = rank
+                    recommended = options[-1]["start"]
         # Only timestamps leave this endpoint, never owners or service names.
-        startup, shutdown = reservation_padding(self.store.policy)
         segments = []
         tomorrow = midnight + timedelta(days=1)
+
+        next_start = None
+        _, latest, _, at_limit = constraints
+        if not options and not at_limit and timedelta(minutes=minutes) > startup:
+            candidate = tomorrow
+            while candidate <= latest:
+                if not reservation_block(candidate, minutes, self.store.policy, constraints):
+                    next_start = candidate.isoformat(timespec="minutes")[:16]
+                    break
+                candidate += timedelta(minutes=step)
 
         def add(kind, start, end):
             if end > midnight and start < tomorrow and end > start:
@@ -215,7 +249,6 @@ class GpuQueue:
             busy("waiting", ready, ready + timedelta(minutes=length))
 
         choices = []
-        minimum = min(self.store.policy["leases"]["durations_minutes"])
         for ready, close in gaps:
             if bookings:
                 add("buffer", ready - startup, ready)
@@ -228,7 +261,9 @@ class GpuQueue:
                 continue
             choices.append(dict(start=timestamp(ready), end=timestamp(close) if close else None,
                                 minutes=length, fits=length is None or length >= minutes))
-        return {"slots": options, "reasons": sorted(reasons), "segments": segments,
+        return {"slots": options, "recommended": recommended, "step": step,
+                "next_start": next_start,
+                "reasons": sorted(reasons), "segments": segments,
                 "gaps": choices, "now": timestamp(now), "minimum": minimum}
 
     def request(self, principal, service_id, minutes, *, name=None, scheduled_at=None,
