@@ -425,7 +425,7 @@ def lease_request_time(db, principal, minutes, scheduled_at, policy, now):
 
 def early_opening(db, policy, now):
     """An immediate, unclaimed window before the next member reservation."""
-    row = db.execute("""SELECT id, owner_uid, scheduled_at, shared_run_id, gpu_group FROM leases
+    row = db.execute("""SELECT id, owner_uid, scheduled_at, shared_run_id, gpu_group, requested_minutes, extensions FROM leases
         WHERE status='queued' AND scheduled_at IS NOT NULL ORDER BY scheduled_at LIMIT 1""").fetchone()
     if not row or row["shared_run_id"] is not None:
         return None
@@ -442,7 +442,18 @@ def early_opening(db, policy, now):
     minutes = int((close - ready).total_seconds() // 60)
     if minutes < min(policy["leases"]["durations_minutes"]):
         return None
+    # Move to the next whole minute, preserving the original end to the second.
+    scheduled = datetime.fromisoformat(row["scheduled_at"])
+    advance = int((scheduled - now).total_seconds() // 60)
+    leases = policy["leases"]
+    unit = leases["extension_minutes"]
+    units = (advance + unit - 1) // unit
+    earlier = scheduled - timedelta(minutes=advance)
+    can_advance = (0 < units <= leases["max_extensions"] - row["extensions"]
+                   and (row["requested_minutes"] != 480 or earlier.astimezone(KST).hour < 5)
+                   and not others_waiting(db, row["owner_uid"]))
     return dict(id=row["id"], owner=row["owner_uid"], start=timestamp(ready), end=timestamp(close),
+                advance=advance if can_advance else None, units=units if can_advance else None,
                 minutes=min(minutes, max(policy["leases"]["durations_minutes"])))
 
 
@@ -458,7 +469,7 @@ def others_waiting(db, owner_uid):
     return db.execute("SELECT 1 FROM leases WHERE status='queued' AND scheduled_at IS NULL AND owner_uid<>? LIMIT 1", (owner_uid,)).fetchone() is not None
 
 
-def extension_blocker(db, row, policy, now):
+def extension_blocker(db, row, policy, now, units=1):
     """Why this lease cannot be extended right now, or None.
 
     The web portal, Discord buttons and Discord notices all ask this one
@@ -470,13 +481,17 @@ def extension_blocker(db, row, policy, now):
         return "공용 작업은 연장할 수 없습니다."
     if row["status"] != "ready":
         return "사용 중인 사용권만 연장할 수 있습니다."
+    if type(units) is not int or units not in (1, 2, 4):
+        return "연장 시간을 확인하세요."
     if row["extensions"] >= policy["leases"]["max_extensions"]:
-        return "연장 가능 횟수를 모두 사용했습니다."
+        return "연장 한도를 모두 사용했습니다."
+    if row["extensions"] + units > policy["leases"]["max_extensions"]:
+        return "남은 연장 한도를 초과합니다."
     if datetime.fromisoformat(row["expires_at"]) <= now:
         return "이미 만료된 사용권입니다."
     reservations = pending_reservations(db)
     _, shutdown = reservation_padding(policy)
-    expiry = datetime.fromisoformat(row["expires_at"]) + timedelta(minutes=policy["leases"]["extension_minutes"])
+    expiry = datetime.fromisoformat(row["expires_at"]) + timedelta(minutes=units * policy["leases"]["extension_minutes"])
     if reservations and expiry + shutdown > datetime.fromisoformat(reservations[0]["scheduled_at"]):
         return "다음 시간 지정 예약 또는 GPU 반환 여유 시간과 겹쳐 연장할 수 없습니다."
     if not policy["leases"]["extend_while_others_wait"]:
@@ -504,19 +519,19 @@ class ExtensionRefused(ValueError):
     """A policy refusal safe to show to the requesting member."""
 
 
-def extend_ready_lease(db, row, policy, expected_extensions, now):
+def extend_ready_lease(db, row, policy, expected_extensions, now, units=1):
     if type(expected_extensions) is not int or expected_extensions < 0:
         raise ValueError("사용권의 현재 연장 횟수를 확인하세요.")
     if row["status"] != "ready":
         raise ValueError("사용 중인 사용권만 연장할 수 있습니다.")
     if row["extensions"] != expected_extensions:
         raise ValueError("이미 사용권이 연장되었습니다. 갱신된 사용권을 확인하세요.")
-    blocked = extension_blocker(db, row, policy, now)
+    blocked = extension_blocker(db, row, policy, now, units)
     if blocked:
         raise ExtensionRefused(blocked)
     expires = datetime.fromisoformat(row["expires_at"])
-    new_expiry = timestamp(expires + timedelta(minutes=policy["leases"]["extension_minutes"]))
-    db.execute("UPDATE leases SET expires_at=?, extensions=extensions+1 WHERE id=?", (new_expiry, row["id"]))
+    new_expiry = timestamp(expires + timedelta(minutes=units * policy["leases"]["extension_minutes"]))
+    db.execute("UPDATE leases SET expires_at=?, extensions=extensions+? WHERE id=?", (new_expiry, units, row["id"]))
     db.execute("""INSERT INTO discord_outbox(owner_uid, category, object_id, event)
         SELECT p.owner_uid, 'lease', ?, 'extended' FROM notification_preferences p
         JOIN discord_links d ON d.owner_uid=p.owner_uid
@@ -1231,13 +1246,13 @@ class Store:
             if row["scheduled_at"]:
                 reservation_notice(db, lease_id, "reservation_cancelled")
 
-    def extend(self, principal, lease_id, *, expected_extensions, now=None):
+    def extend(self, principal, lease_id, *, expected_extensions, now=None, units=1):
         actor_role = role(principal, self.policy)
         with self.transaction() as db:
             row = db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
             if not row or (row["owner_uid"] != principal.uid and actor_role != "admin"):
                 raise PermissionError("사용권을 관리할 권한이 없습니다.")
-            return extend_ready_lease(db, row, self.policy, expected_extensions, now or utcnow())
+            return extend_ready_lease(db, row, self.policy, expected_extensions, now or utcnow(), units)
 
     def release(self, principal, lease_id):
         """Request a graceful return; the scheduler must still verify drain and stop."""

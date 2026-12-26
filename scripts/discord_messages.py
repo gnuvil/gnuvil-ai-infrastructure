@@ -84,8 +84,12 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
             gap = lease["opening"]
             description = ("기존 예약은 그대로 유지됩니다. 포털에서 ‘선택한 빈 구간에서만 사용’으로 별도 신청하세요. "
                            "다른 신청이 먼저 들어오면 사용 가능 시간이 달라질 수 있습니다.")
-            fields.extend([("준비 후 시작 예상", moment(gap["start"])), ("반환 기한", moment(gap["end"])),
-                           ("지금 신청 시", "최대 " + duration(gap["minutes"]))])
+            if gap.get("advance"):
+                description = ("포털에서 ‘지금부터 이어서 사용’을 누르면 원래 종료 시각까지 계속 사용할 수 있습니다. "
+                               "앞당긴 시간은 추가 사용 한도에서 차감됩니다. 선택하지 않으면 원래 예약이 유지됩니다.")
+            else:
+                fields.extend([("준비 후 시작 예상", moment(gap["start"])), ("반환 기한", moment(gap["end"])),
+                               ("지금 신청 시", "최대 " + duration(gap["minutes"]))])
         if lease.get("scheduled_at"):
             for label, field in (("예약 시작", "scheduled_at"), ("예약 종료", "scheduled_end")):
                 stamp = int(datetime.fromisoformat(lease[field]).timestamp())
@@ -107,9 +111,10 @@ def notice_embed(event, *, threshold=None, number=None, lease=None, extend_butto
             fields.append(("배정 사용 시간", duration(lease["allocated_minutes"])))
         if event in {"ready", "extended", "expiring"} and lease.get("expires_at"):
             fields.append(("종료 예정", moment(lease["expires_at"])))
-            fields.append(("연장 횟수", f"{lease['extensions']}/{lease['max_extensions']}회 사용"))
+            fields.append(("추가 사용 한도", f"{lease['extensions'] * lease['extension_minutes']}분 / "
+                           f"{lease['max_extensions'] * lease['extension_minutes']}분 사용"))
         if event == "extended":
-            description = f"사용 시간이 {lease['extension_minutes']}분 늘었습니다."
+            description = "서비스 중단 없이 사용 시간이 연장되었습니다."
         if event == "expiring":
             color = RED if threshold == 1 else ORANGE
             if lease.get("extend_blocker"):

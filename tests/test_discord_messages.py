@@ -60,7 +60,7 @@ class MessageTests(unittest.TestCase):
         ready = {f["name"]: f["value"] for f in notice_embed("ready", lease=LEASE, number=3)["fields"]}
         self.assertIn("<t:1767229200:t>", ready["종료 예정"])
         self.assertIn("<t:1767229200:R>", ready["종료 예정"])
-        self.assertEqual(ready["연장 횟수"], "1/2회 사용")
+        self.assertEqual(ready["추가 사용 한도"], "30분 / 60분 사용")
 
     def test_button_replies_are_private_embeds(self):
         done = action_embed({"action": "extend", "expires_at": "2026-01-01T01:30:00+00:00"}, NOW)

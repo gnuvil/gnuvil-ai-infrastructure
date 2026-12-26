@@ -611,6 +611,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     @app.post("/platform/gpu-sharing", response_class=HTMLResponse)
     @app.post("/platform/gpu-request", response_class=HTMLResponse)
     @app.post("/platform/gpu-cancel", response_class=HTMLResponse)
+    @app.post("/platform/gpu-advance", response_class=HTMLResponse)
     @app.post("/platform/gpu-extend", response_class=HTMLResponse)
     @app.post("/platform/gpu-release", response_class=HTMLResponse)
     @app.post("/platform/gpu-recover", response_class=HTMLResponse)
@@ -669,8 +670,12 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")
                 data = {"lease_id": int(fields["lease_id"]), "force": "force" in fields}
-            elif action in {"gpu-cancel", "gpu-extend", "gpu-release", "gpu-recover", "gpu-restart"}:
+            elif action in {"gpu-cancel", "gpu-advance", "gpu-extend", "gpu-release", "gpu-recover", "gpu-restart"}:
                 required = {"lease_id", "expected_extensions"} if action == "gpu-extend" else {"lease_id"}
+                if action == "gpu-extend" and "units" in fields:
+                    if fields["units"] not in {"1", "2", "4"}:
+                        raise ValueError("연장 시간을 확인하세요.")
+                    required.add("units")
                 if set(fields) != required:
                     raise ValueError("요청을 확인하세요.")
                 value = fields["lease_id"]
@@ -682,6 +687,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                     if not re.fullmatch(r"[0-9]{1,3}", count):
                         raise ValueError("연장 횟수를 확인하세요.")
                     data["expected_extensions"] = int(count)
+                    data["units"] = int(fields.get("units", "1"))
             else:
                 raise ValueError("요청을 확인하세요.")
             result = await call(request, "platform-" + action, data)
@@ -696,7 +702,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return await page(request, section="queue", message=result.get("message", "사용권 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         messages = {"gpu-q4lp": "한국어 출력 보호 설정을 변경했습니다.",
                     "gpu-sharing": "공개 범위를 변경했습니다.", "gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
-                    "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
+                    "gpu-advance": "예약을 앞당겼습니다. 원래 종료 시각까지 이어서 사용합니다.",
+                    "gpu-extend": "서비스 중단 없이 사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
                     "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다.",
                     "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다.",
                     "gpu-restart": "llama.cpp 재시작을 요청했습니다. 현재 사용권에서 진행 상황과 결과를 확인할 수 있습니다.",

@@ -30,7 +30,8 @@ leases:
   durations_minutes: [15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, 195, 210, 225, 240, 480]
   default_minutes: 60
   extension_minutes: 30
-  max_extensions: 2
+  # Shared 30-minute units for early starts and uninterrupted extensions.
+  max_extensions: 4
   # false: retain the blanket block when another member is waiting.
   # true: permit extensions only when the existing queue forecast is unchanged or improves.
   extend_while_others_wait: false

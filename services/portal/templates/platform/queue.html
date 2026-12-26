@@ -40,7 +40,7 @@
           {% if lease.scheduled_at %}<div><dt>예약 시작</dt><dd><time data-local-time datetime="{{ lease.scheduled_at }}">{{ lease.scheduled_at }}</time></dd></div>{% endif %}
           <div><dt>종료 예정</dt><dd>{% if lease.expires_at %}<time data-local-time datetime="{{ lease.expires_at }}">{{ lease.expires_at }}</time>{% elif lease.scheduled_end %}<time data-local-time datetime="{{ lease.scheduled_end }}">{{ lease.scheduled_end }}</time>{% else %}아직 확인할 수 없음{% endif %}</dd></div>
           <div><dt>실제 작업 상태</dt><dd>{% if not gpu_queue.available or lease.status in ['blocked', 'recovery_required'] %}확인 불가{% elif lease.work_status %}{{ work_status(lease.work_status) }}{% if lease.work_checked_at %} · 확인 <time data-local-time="clock" datetime="{{ lease.work_checked_at }}">{{ lease.work_checked_at }}</time>{% endif %}{% if lease.exit_code is defined and lease.exit_code is not none %} · 종료 코드 {{ lease.exit_code }}{% endif %}{% else %}아직 확인할 수 없음{% endif %}</dd></div>
-          <div><dt>연장</dt><dd>{{ lease.extensions }} / {{ gpu_queue.max_extensions }}회 사용</dd></div>
+          <div><dt>추가 사용 한도</dt><dd>{{ (lease.extensions * gpu_queue.extension_minutes)|minutes }} / {{ (gpu_queue.max_extensions * gpu_queue.extension_minutes)|minutes }} 사용</dd></div>
           {% if lease.reason %}<div><dt>상태 사유</dt><dd>{{ reason_text(lease.reason) }}</dd></div>{% endif %}
         </dl>
       </div>
@@ -52,12 +52,23 @@
           <a class="btn btn-primary" href="https://member-{{ lease.service_id }}.{{ member_domain }}" rel="noopener noreferrer">{{ icon('external') }}GPU 웹 서비스 열기</a>
         {% endif %}
         {% if gpu_queue.available and lease.can_manage and lease.status == 'ready' %}
-          <form action="/platform/gpu-extend" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><input type="hidden" name="expected_extensions" value="{{ lease.extensions }}"><button class="btn btn-secondary" id="lease-extend" type="submit" {% if lease.extend_block %}disabled{% endif %}>{{ icon('clock') }}{{ gpu_queue.extension_minutes|minutes }} 연장</button></form>
+          {% for units in lease.extension_options or [1] %}
+          <form action="/platform/gpu-extend" method="post">
+            <input type="hidden" name="lease_id" value="{{ lease.id }}">
+            <input type="hidden" name="expected_extensions" value="{{ lease.extensions }}">
+            <input type="hidden" name="units" value="{{ units }}">
+            <button class="btn btn-secondary" id="lease-extend{% if units != 1 %}-{{ units }}{% endif %}" type="submit" {% if lease.extend_block %}disabled{% endif %}>{{ icon('clock') }}{{ (gpu_queue.extension_minutes * units)|minutes }} 연장</button>
+          </form>
+          {% endfor %}
           <form action="/platform/gpu-release" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-release" type="submit" data-confirm="사용권을 일찍 반환할까요? 진행 중인 작업을 마친 뒤 서비스를 종료하고 다음 차례로 넘깁니다.">{{ icon('check') }}조기 반환 요청</button></form>
         {% endif %}
         {% if gpu_queue.available and lease.can_manage and lease.has_workload %}<a class="btn btn-ghost" href="/platform/gpu-logs/{{ lease.id }}?from=queue">{{ icon('terminal') }}GPU 작업 로그 보기</a>{% endif %}
         {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' %}<form action="/platform/gpu-recover" method="post"><input type="hidden" name="lease_id" value="{{ lease.id }}"><button class="btn btn-secondary" id="lease-recover" type="submit">{{ icon('wrench') }}종료 상태 확인 및 복구</button></form>{% endif %}
       </div>
+      {% if gpu_queue.available and lease.can_manage and lease.status == 'ready' and not lease.extend_block %}
+      <p class="hint">서비스를 재시작하지 않고 종료 시각을 늦춥니다. 예약 앞당기기와 연장을 합쳐 최대 {{ (gpu_queue.max_extensions * gpu_queue.extension_minutes)|minutes }}까지 가능합니다.</p>
+      {% endif %}
+      {% if lease.extend_block and gpu_queue.available and lease.can_manage and lease.status == 'ready' %}<p class="hint">{{ lease.extend_block_reason or '현재 사용권을 연장할 수 없습니다.' }}</p>{% endif %}
       {% if lease.builtin_key == 'strata' and lease.can_manage and lease.status == 'ready' %}
         {% if lease.q4lp_enabled is boolean %}
         <form action="/platform/gpu-q4lp" method="post" class="setting">
@@ -80,7 +91,6 @@
         <div><button class="btn btn-secondary" type="submit">공개 범위 저장</button></div>
       </form>
       {% endif %}
-      {% if lease.extend_block and gpu_queue.available and lease.can_manage and lease.status == 'ready' %}<p class="hint">{{ lease.extend_block_reason or '현재 사용권을 연장할 수 없습니다.' }}</p>{% endif %}
       {% if role == 'admin' and gpu_queue.recovery_available and lease.status == 'recovery_required' and not lease.builtin %}
       <details class="disclosure" id="recover-absent" data-key="recover-absent"><summary>컨테이너가 없는 경우 복구</summary>
         <div class="disclosure-body stack-sm">

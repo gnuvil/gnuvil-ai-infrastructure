@@ -6,7 +6,7 @@ import re
 import sqlite3
 
 from platform_lease_access import can_access, sharing_values
-from platform_state import (GPU_ACTIVE, KST, ReservationRefused, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
+from platform_state import (GPU_ACTIVE, KST, ReservationRefused, early_opening, extension_blocker, forecast_allocations, gpu_drain_overdue, lease_request_time,
                             queue_windows, reservation_block, reservation_constraints, reservation_end, reservation_padding,
                             request_duration, role, timestamp, utcnow)
 
@@ -67,6 +67,10 @@ class GpuQueue:
                 ORDER BY r.opens,r.id LIMIT 10""", (timestamp(now + timedelta(hours=24)), timestamp(now))).fetchall()
             current = next((row for row in rows if row["status"] != "queued"), None)
             extend_block = extension_blocker(db, current, self.store.policy, now) if current else None
+            options = [1] if current and not extend_block else []
+            if options:
+                options.extend(n for n in (2, 4) if not extension_blocker(db, current, self.store.policy, now, n))
+            opening = early_opening(db, self.store.policy, now) if self.available and not current else None
             candidate = self._preview_request(db, principal, now, **preview) if preview is not None else None
         active, waiting, reservations = None, [], []
         for row in rows:
@@ -103,6 +107,9 @@ class GpuQueue:
             if row["status"] != "queued":
                 active = item
             elif row["scheduled_at"]:
+                if own and opening and opening["id"] == row["id"] and opening["advance"]:
+                    item["advance_minutes"] = opening["advance"]
+                    item["advance_cost"] = opening["units"] * self.store.policy["leases"]["extension_minutes"]
                 reservations.append(item)
             else:
                 waiting.append(item)
@@ -132,6 +139,7 @@ class GpuQueue:
                         (active["id"], operation)).fetchone()
                     active[operation] = dict(request) if request else None
         if active:
+            active["extension_options"] = options
             active["extend_block_reason"] = extend_block
             if not extend_block:
                 active["extend_block"] = None
@@ -388,12 +396,30 @@ class GpuQueue:
                 item.pop("owner_uid")
         return {"items": items, "page": page, "has_next": len(rows) > 20}
 
-    def extend(self, principal, lease_id, expected_extensions):
+    def advance(self, principal, lease_id):
+        role(principal, self.store.policy)
+        if not self.available:
+            raise GpuQueueUnavailable("GPU 사용권 실행기가 연결되지 않았습니다.")
+        if type(lease_id) is not int or lease_id < 1:
+            raise ValueError("사용권 번호를 확인하세요.")
+        with self.store.transaction() as db:
+            opening = early_opening(db, self.store.policy, utcnow())
+            if not opening or opening["id"] != lease_id or not opening["advance"]:
+                raise ReservationRefused("지금은 앞당길 수 없습니다. 기존 예약을 확인하세요.")
+            if opening["owner"] != principal.uid:
+                raise PermissionError("본인의 예약만 앞당길 수 있습니다.")
+            row = db.execute("SELECT scheduled_at FROM leases WHERE id=?", (lease_id,)).fetchone()
+            start = datetime.fromisoformat(row["scheduled_at"]) - timedelta(minutes=opening["advance"])
+            db.execute("""UPDATE leases SET scheduled_at=?, requested_minutes=requested_minutes+?,
+                          extensions=extensions+?, reservation_reminded=1 WHERE id=? AND status='queued'""",
+                       (timestamp(start), opening["advance"], opening["units"], lease_id))
+
+    def extend(self, principal, lease_id, expected_extensions, units=1):
         if type(lease_id) is not int or lease_id < 1:
             raise ValueError('사용권 번호를 확인하세요.')
         if not self.available:
             raise GpuQueueUnavailable('GPU 사용권 실행기가 연결되지 않았습니다.')
-        return self.store.extend(principal, lease_id, expected_extensions=expected_extensions)
+        return self.store.extend(principal, lease_id, expected_extensions=expected_extensions, units=units)
 
     def release(self, principal, lease_id):
         if type(lease_id) is not int or lease_id < 1:

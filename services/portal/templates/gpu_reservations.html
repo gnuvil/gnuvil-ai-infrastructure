@@ -1,7 +1,16 @@
 {% from 'ui/macros.html' import badge %}
 {% if reservations %}
-<section class="stack-sm" aria-label="확정된 GPU 예약">
+<section id="gpu-reservations" class="stack-sm" aria-label="확정된 GPU 예약">
   <h3>확정된 예약</h3>
+  {% if manage_reservations and reservations[0].advance_minutes %}
+  {% set next = reservations[0] %}
+  <form action="/platform/gpu-advance" method="post" class="stack-sm">
+    <input type="hidden" name="lease_id" value="{{ next.id }}">
+    <strong>{{ next.service_name }} 예약을 {{ next.advance_minutes|minutes }} 앞당길 수 있습니다.</strong>
+    <p class="hint">지금 신청하면 최대 1분 안에 준비를 요청합니다. 원래 종료 시각인 <time data-local-time="compact" datetime="{{ next.scheduled_end }}">{{ next.scheduled_end }}</time>까지 이어서 사용합니다. 추가 사용 한도에서 {{ next.advance_cost|minutes }}만큼 차감합니다. 미리 반환하면 이 예약도 종료됩니다.</p>
+    <div><button class="btn btn-primary" type="submit" data-confirm="기존 예약을 앞당겨 지금 시작할까요? 종료 시각은 그대로 유지됩니다.">지금부터 이어서 사용</button></div>
+  </form>
+  {% endif %}
   <div class="table-wrap"><table class="table table-stack">
     <thead><tr><th scope="col">시작</th><th scope="col">종료 예정</th><th scope="col">서비스</th><th scope="col">상태</th>{% if manage_reservations %}<th scope="col"><span class="sr-status">작업</span></th>{% endif %}</tr></thead>
     <tbody>

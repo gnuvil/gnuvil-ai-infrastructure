@@ -321,6 +321,53 @@ class ReservationTests(unittest.TestCase):
         self.assertEqual(self.lease(booked)["status"], "failed")
         self.assertEqual(self.runtime.calls, [])
 
+    def test_advance_keeps_one_running_lease_and_spends_extension_budget(self):
+        booking = self.reserve(minutes=120)
+        offered = self.queue.snapshot(MEMBER)["reservations"][0]
+        self.assertEqual(offered["advance_minutes"], 60)
+        self.assertNotIn("advance_minutes", self.queue.snapshot(OTHER)["reservations"][0])
+        with self.assertRaises(PermissionError):
+            self.queue.advance(OTHER, booking)
+        self.queue.advance(MEMBER, booking)
+        with self.assertRaises(ReservationRefused):
+            self.queue.advance(MEMBER, booking)
+        self.scheduler.tick(self.now)
+        self.runtime.ready = "ready"
+        self.scheduler.tick(self.now + timedelta(minutes=1))
+        self.assertEqual(self.lease(booking)["expires_at"], timestamp(self.start + timedelta(hours=2)))
+        self.assertEqual(self.queue.snapshot(MEMBER)["active"]["extension_options"], [1, 2])
+        self.store.extend(MEMBER, booking, expected_extensions=2, now=self.now, units=2)
+        self.scheduler.tick(self.start + timedelta(hours=2))
+        self.assertEqual(self.lease(booking)["status"], "ready")
+        self.assertEqual(self.lease(booking)["expires_at"], timestamp(self.start + timedelta(hours=3)))
+        self.assertFalse(any(call[0] in ("stop", "drain") for call in self.runtime.calls))
+        with self.assertRaisesRegex(ValueError, "한도"):
+            self.store.extend(MEMBER, booking, expected_extensions=4, now=self.now)
+
+    def test_advance_rechecks_competing_request_and_time_limit(self):
+        booking = self.reserve(instant=self.now + timedelta(minutes=135))
+        with self.assertRaises(ReservationRefused):
+            self.queue.advance(MEMBER, booking)
+        with patch("platform_gpu_queue.utcnow", return_value=self.now + timedelta(minutes=31, seconds=20)):
+            item = self.queue.snapshot(MEMBER)["reservations"][0]
+            self.assertEqual((item["advance_minutes"], item["advance_cost"]), (103, 120))
+            self.queue.request(OTHER, "builtin:studio", 30)
+            with self.assertRaises(ReservationRefused):
+                self.queue.advance(MEMBER, booking)
+            self.assertEqual(self.lease(booking)["scheduled_at"], timestamp(self.now + timedelta(minutes=135)))
+
+    def test_long_extension_checks_entire_interval_and_rejects_invalid_units(self):
+        job = self.queue.request(MEMBER, "builtin:studio", 120)
+        self.reserve(OTHER, instant=self.now + timedelta(minutes=195))
+        self.scheduler.tick(self.now)
+        self.runtime.ready = "ready"
+        self.scheduler.tick(self.now + timedelta(minutes=1))
+        self.assertEqual(self.queue.snapshot(MEMBER)["active"]["extension_options"], [1, 2])
+        for units in (0, True, -1, 3, 5, 4):
+            with self.assertRaises(ValueError):
+                self.store.extend(MEMBER, job, expected_extensions=0, now=self.now, units=units)
+        self.assertEqual(self.lease(job)["extensions"], 0)
+
     def test_active_extension_cannot_consume_reserved_turnaround(self):
         current = self.queue.request(MEMBER, "builtin:studio", 30)
         self.scheduler.tick(self.now)
@@ -390,8 +437,8 @@ class ReservationTests(unittest.TestCase):
         message = client.send_dm.call_args.kwargs
         embed = message["embeds"][0]
         self.assertIn("일찍 반환", embed["title"])
-        self.assertIn("최대 40분", [field["value"] for field in embed["fields"]])
-        self.assertIn("service=builtin%3Astudio#gpu-request", message["buttons"][0]["url"])
+        self.assertIn("지금부터 이어서 사용", embed["description"])
+        self.assertIn("#gpu-reservations", message["buttons"][0]["url"])
         self.assertEqual(self.lease(booked)["scheduled_at"], timestamp(self.start))
         self.assertEqual(self.lease(booked)["status"], "queued")
 

@@ -46,6 +46,8 @@ class Outbox:
         buttons = [self.portal] if self.portal and (event == "ready" or event == "reserved"
                                                      or event.startswith("reservation_")) else []
         if buttons and event == "reservation_early":
+            if view["opening"]["advance"]:
+                return [{"label": "앞당겨 사용하기", "url": self.portal["url"] + "platform/queue#gpu-reservations"}]
             query = urlencode({"service": view["service_id"]})
             buttons = [{"label": "빈 구간 확인하기", "url": self.portal["url"] + "platform/queue?" + query + "#gpu-request"}]
         if self.controls is not None and event in {"ready", "expiring", "extended"}:

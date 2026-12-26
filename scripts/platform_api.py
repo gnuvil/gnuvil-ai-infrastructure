@@ -201,8 +201,14 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
-    if action == "platform-gpu-extend" and set(data) == {"lease_id", "expected_extensions"}:
-        return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"], data["expected_extensions"])}
+    if action == "platform-gpu-advance" and set(data) == {"lease_id"}:
+        if not gpu_enabled or gpu_runtime is None or gpu_runtime.gpu_idle() is not True:
+            raise ReservationRefused("GPU가 비어 있는지 확인할 수 없습니다. 기존 예약은 유지됩니다.")
+        with updater.reservation_admission() if updater else nullcontext():
+            GpuQueue(store, available=gpu_enabled).advance(principal, data["lease_id"])
+        return {"ok": True}
+    if action == "platform-gpu-extend" and set(data) - {"units"} == {"lease_id", "expected_extensions"}:
+        return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"], data["expected_extensions"], data.get("units", 1))}
     if action == "platform-gpu-release" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).release(principal, data["lease_id"])
         return {"ok": True}
