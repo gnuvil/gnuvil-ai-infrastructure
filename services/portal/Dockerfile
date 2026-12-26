@@ -8,7 +8,7 @@ RUN uv sync --locked --no-dev --no-install-project
 ADD https://github.com/Niko1221/Strata.git#5b5df5c206da229f3b68069034b8f85d7eff482b:terminal/serve/web /app/strata-web/
 COPY services/portal/prepare_strata_ui.py ./
 RUN python prepare_strata_ui.py /app/strata-web
-COPY scripts/strata_ui.py scripts/service_config.py scripts/platform_state.py scripts/platform_auth.py scripts/platform_ui.py scripts/identity.py ./
+COPY scripts/strata_ui.py scripts/llm_api.py scripts/service_config.py scripts/platform_state.py scripts/platform_auth.py scripts/platform_ui.py scripts/identity.py ./
 COPY configs/platform-policy.yaml ./platform-policy.yaml
 COPY services/strata/availability.json /services/strata/availability.json
 COPY services/polystrata/availability.json /services/polystrata/availability.json

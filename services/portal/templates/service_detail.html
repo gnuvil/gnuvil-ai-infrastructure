@@ -8,4 +8,57 @@
 {% block content %}
 <div class="page-header"><div><h1>{{ selected.name }}</h1></div><a class="btn btn-secondary" href="/services">{{ icon('arrow-left') }}서비스 목록</a></div>
 {% set view = 'services' %}{% include 'dashboard.html' %}
+{% if selected.id in llm_apis %}
+{% set api = llm_apis[selected.id] %}
+<section class="card card-body section" id="api-access" aria-labelledby="api-access-title">
+  <div class="card-header">
+    <div>
+      <h2 id="api-access-title" class="card-title">{{ icon('key') }}API 연동 및 개인 API 키</h2>
+      <p class="card-desc">외부 개발 도구·SDK·터미널에서 발급받은 개인 API 키로 호출할 수 있습니다.</p>
+    </div>
+    {% if nav_state(request).role %}
+    <a class="btn btn-primary" href="/platform/settings#api-keys">{{ icon('key') }}API 키 발급·관리</a>
+    {% endif %}
+  </div>
+  <div class="stack">
+    <dl class="dl">
+      <div>
+        <dt>OpenAI 호환 주소</dt>
+        <dd>
+          <div class="copy-field">
+            <code>{{ api.openai_base_url }}</code>
+            <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ api.openai_base_url }}" data-copy-label="OpenAI 호환 API 주소를 복사했습니다.">{{ icon('copy', 'icon-sm') }}주소 복사</button>
+          </div>
+        </dd>
+      </div>
+      <div>
+        <dt>Anthropic 호환 주소</dt>
+        <dd>
+          <div class="copy-field">
+            <code>{{ api.anthropic_base_url }}</code>
+            <button type="button" class="btn btn-secondary btn-sm" data-copy="{{ api.anthropic_base_url }}" data-copy-label="Anthropic 호환 API 주소를 복사했습니다.">{{ icon('copy', 'icon-sm') }}주소 복사</button>
+          </div>
+        </dd>
+      </div>
+      <div>
+        <dt>지원 엔드포인트</dt>
+        <dd class="row">{% for endpoint in api.endpoints %}<code class="code-inline">{{ endpoint }}</code>{% endfor %}</dd>
+      </div>
+      <div>
+        <dt>인증 헤더</dt>
+        <dd><code class="code-inline">Authorization: Bearer gnv_…</code> <span class="muted small">또는</span> <code class="code-inline">x-api-key: gnv_…</code></dd>
+      </div>
+      <div>
+        <dt>접근 조건</dt>
+        <dd class="small">{{ selected.name }} GPU 사용권이 <strong>접속 가능</strong> 상태이고, 본인이 사용권 소유자이거나 공개 범위(동아리원 공개·특정 계정 공개)에 포함된 동안에만 요청이 허용됩니다. {{ api.note }}</dd>
+      </div>
+    </dl>
+    <div class="stack-sm">
+      <span class="label">호출 예시</span>
+      <pre class="code">curl -fsS {{ api.openai_base_url }}/models \
+  -H "Authorization: Bearer $GNUVIL_API_KEY"</pre>
+    </div>
+  </div>
+</section>
+{% endif %}
 {% endblock %}

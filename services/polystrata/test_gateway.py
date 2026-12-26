@@ -159,6 +159,16 @@ class ChatLogTests(IsolatedAsyncioTestCase):
         self.assertNotIn("test", json.dumps(record))
         self.assertEqual(self.g.active, 0)
 
+    async def test_api_stream_records_authenticated_uid_and_address(self):
+        self.req.headers.update({"X-Real-IP": "203.0.113.9", "X-Gnuvil-Via": "api", "X-Gnuvil-Uid": "member-1"})
+        self.upstream(self.SSE)
+        with patch.object(web, "StreamResponse") as stream:
+            stream.return_value = AsyncMock()
+            await self.g.relay(self.req)
+        [record] = self.records()
+        self.assertEqual((record["service"], record["via"], record["ip"]), ("polystrata", "api", "203.0.113.9"))
+        self.assertEqual(record["user"], {"uid": "member-1", "name": ""})
+
     async def test_portal_request_ignores_address_header_and_keeps_partial_reply(self):
         self.req.headers["X-Real-IP"] = "10.0.0.1"
         self.upstream(self.SSE)

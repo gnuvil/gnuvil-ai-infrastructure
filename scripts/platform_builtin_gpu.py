@@ -12,7 +12,7 @@ import time
 from platform_lease_access import can_access
 from platform_sandbox import RuntimeRefused, StartDeferred, WorkloadChanged
 from platform_gpu_runtime import GpuDockerRuntime
-from platform_state import role, timestamp, utcnow
+from platform_state import ApiKeyForbidden, LLM_API_SERVICES, Principal, role, timestamp, utcnow
 from service_config import strata_memory_block, START_BLOCKS, STRATA, POLYSTRATA, service_spec
 from service_runtime import (ControlRefused, TakedownRefused, drain_services, hold_drain_services,
                              http_ready, lifecycle_probes, probe)
@@ -124,6 +124,28 @@ class BuiltinRuntime(GpuDockerRuntime):
                 (binding["lease_id"], timestamp(utcnow()), binding["workload"])).fetchone()
         if not ready or not can_access(ready, principal, self.policy):
             raise PermissionError("현재 GPU 사용권이 필요합니다.")
+
+    def authorize_api_access(self, uid, target):
+        """Authorize a personal API key against live membership and a ready LLM lease."""
+        if target in START_BLOCKS or target not in LLM_API_SERVICES:
+            raise ApiKeyForbidden("현재 사용할 수 없는 언어 모델 서비스입니다.")
+        if self.is_current_member(uid) is not True:
+            raise ApiKeyForbidden("현재 동아리 회원 자격을 확인할 수 없습니다.")
+        principal = Principal(uid, frozenset({self.policy["roles"]["member_group"]}))
+        with closing(self.store.connect()) as db:
+            row = db.execute("""SELECT l.id, l.owner_uid, l.visibility, l.shared_uids
+                FROM builtin_gpu_leases b JOIN leases l ON l.id=b.lease_id
+                WHERE b.service=? AND l.status='ready' AND l.expires_at>?
+                AND b.workload IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM gpu_lease_events e WHERE e.lease_id=l.id AND e.event='release_requested')
+                AND NOT EXISTS (SELECT 1 FROM gpu_admin_takedowns r WHERE r.lease_id=l.id AND r.finished_at IS NULL)""",
+                (target, timestamp(utcnow()))).fetchone()
+        if row is None or not can_access(row, principal, self.policy):
+            raise ApiKeyForbidden("현재 해당 언어 모델 서비스의 GPU 사용권이 없거나 공개 범위에 포함되지 않습니다.")
+        try:
+            self.authorize_access(principal, target)
+        except PermissionError as error:
+            raise ApiKeyForbidden(str(error)) from error
 
     def _spec(self, key):
         if key not in self.builtins:

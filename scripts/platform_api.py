@@ -1,11 +1,14 @@
 """Controller protocol for GPU service registrations and leases."""
 
 from contextlib import closing, nullcontext
+import hmac
 import json
 import sqlite3
 
 from platform_auth import authenticate
-from platform_state import DeletionBlocked, ExtensionRefused, IdleGraceRefused, ReservationRefused, SERVICE_ID, role, timestamp, utcnow, validate_spec
+from platform_state import (ApiKeyForbidden, ApiKeyRefused, ApiKeyUnauthorized, DeletionBlocked,
+                            ExtensionRefused, IdleGraceRefused, MAX_API_KEYS_PER_MEMBER, ReservationRefused,
+                            SERVICE_ID, role, timestamp, utcnow, validate_spec)
 from platform_image import ImageMismatch, ImageUnavailable, assess_image, deployment_plan, inspect_local, inspect_registration_image, list_local_image_ids
 from platform_discord import DiscordLinks, DiscordUnavailable, delivery_status, notice_text
 from platform_gpu_queue import GpuQueue, GpuQueueUnavailable
@@ -13,6 +16,16 @@ from platform_update import Mailbox, UpdateRefused, gpu_impact, needs_idle_gpu
 
 
 GATEWAY_ACTIONS = {"platform-builtin-gpu-access", "platform-web-route"}
+
+
+def verify_portal_secret(identity, secret):
+    if not isinstance(identity, dict) or set(identity) != {"token"}:
+        raise PermissionError("인증 정보가 올바르지 않습니다.")
+    token = identity["token"]
+    if (not isinstance(secret, str) or len(secret) < 32 or not secret.isascii()
+            or not isinstance(token, str) or not token.isascii()
+            or not hmac.compare_digest(token, secret)):
+        raise PermissionError("인증 정보가 올바르지 않습니다.")
 
 
 class FeatureDisabled(Exception):
@@ -92,10 +105,29 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     action, data = request["action"], request["data"]
     if not isinstance(action, str) or not isinstance(data, dict):
         raise ValueError("Invalid request")
+    if action == "platform-api-key-access":
+        verify_portal_secret(request["identity"], secret)
+        if set(data) != {"service", "api_key"} or not isinstance(data["service"], str) or not isinstance(data["api_key"], str):
+            raise ValueError("Invalid API key access check")
+        record = store.authenticate_api_key(data["api_key"])
+        authorize_api = getattr(gpu_runtime, "authorize_api_access", None)
+        if not gpu_enabled or not callable(authorize_api):
+            raise ApiKeyForbidden("GPU 사용권 실행기가 비활성화되어 있습니다.")
+        authorize_api(record["owner_uid"], data["service"])
+        store.touch_api_key(record["id"], record["last_used_at"])
+        return {"ok": True, "uid": record["owner_uid"]}
     gateway = action in GATEWAY_ACTIONS
     principal = authenticate(request["identity"], secret, store.policy, gateway=gateway)
     if gateway and set(data) != {"id"}:
         raise ValueError("Invalid gateway request")
+    if action == "platform-api-key-list" and data == {}:
+        return {"ok": True, "keys": store.list_api_keys(principal), "max_keys": MAX_API_KEYS_PER_MEMBER}
+    if action == "platform-api-key-create" and set(data) in ({"name"}, {"name", "expires_days"}):
+        return {"ok": True, "api_key": store.create_api_key(
+            principal, data["name"], expires_days=data.get("expires_days", 90))}
+    if action == "platform-api-key-revoke" and set(data) == {"id"}:
+        store.revoke_api_key(principal, data["id"])
+        return {"ok": True}
     if action == "platform-update-status" and data == {}:
         if role(principal, store.policy) != "admin":
             raise PermissionError("운영진 권한이 필요합니다.")
@@ -605,11 +637,18 @@ class Dispatcher:
             action = request["action"]
             if not isinstance(action, str):
                 raise ValueError("Invalid request")
-            authenticate(request["identity"], self.secret, self.policy, gateway=action in GATEWAY_ACTIONS)
+            if action == "platform-api-key-access":
+                verify_portal_secret(request["identity"], self.secret)
+            else:
+                authenticate(request["identity"], self.secret, self.policy, gateway=action in GATEWAY_ACTIONS)
             store = self._get_store()
             return handle(store, request, self.secret, inspector=self.inspector, image_lister=self.image_lister,
                           discord_oauth=self.discord_oauth, gpu_enabled=self.gpu_enabled, gpu_runtime=self.gpu_runtime,
                           image_worker=self.image_worker, legacy_stopped=self.legacy_stopped, updater=self.updater)
+        except ApiKeyUnauthorized as error:
+            return {"ok": False, "code": "unauthorized", "message": str(error)}
+        except ApiKeyForbidden as error:
+            return {"ok": False, "code": "forbidden", "message": str(error)}
         except PermissionError:
             return {"ok": False, "code": "forbidden", "message": "회원 인증 또는 권한을 확인해 주세요."}
         except FeatureDisabled as error:
@@ -632,6 +671,8 @@ class Dispatcher:
             return {"ok": False, "code": "idle_grace_blocked", "message": str(error)}
         except ReservationRefused as error:
             return {"ok": False, "code": "reservation_conflict", "message": str(error)}
+        except ApiKeyRefused as error:
+            return {"ok": False, "code": "api_key_limit", "message": str(error)}
         except (ValueError, TypeError):
             return {"ok": False, "code": "invalid", "message": "입력값 또는 요청을 확인해 주세요."}
         except (OSError, sqlite3.Error, RuntimeRefused):
