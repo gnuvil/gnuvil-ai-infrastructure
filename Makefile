@@ -2,10 +2,13 @@
 SHELL := /bin/bash
 
 PYTHON ?= python3
+TEST_ENV ?= tests/.venv
+TEST_PYTHON_VERSION ?= 3.12
+TEST_PYTHON = $(if $(filter command-line environment,$(origin PYTHON)),$(PYTHON),$(if $(wildcard $(TEST_ENV)/bin/python),$(TEST_ENV)/bin/python,$(PYTHON)))
 ANSIBLE_PLAYBOOK ?= $(or $(wildcard /opt/gnuvil-ansible/bin/ansible-playbook),ansible-playbook)
 export SERVICE CONFIRM
 
-.PHONY: portal-access-pull portal-access-up portal-access-down help bootstrap configure plan validate test build switch gpu-off status portal-build portal-up portal-down portal-logs
+.PHONY: portal-access-pull portal-access-up portal-access-down help bootstrap configure plan validate test-env test build switch gpu-off status portal-build portal-up portal-down portal-logs
 
 help:
 	@printf '%s\n' \
@@ -17,7 +20,8 @@ help:
 		'sudo make switch SERVICE=gpu-smoke Run the CUDA test under the GPU lock' \
 		'sudo make gpu-off                  Check that the GPU is idle' \
 		'sudo make status                   Inspect container and GPU status' \
-		'make test                         Run portal/controller tests without Docker or GPU' \
+		'make test-env                      Sync locked test environment into tests/.venv' \
+		'make test                          Run repository unit tests without Docker or GPU' \
 		'sudo make portal-build             Build the CPU-only portal image' \
 		'sudo make portal-up                Start the portal (authenticated proxy required)' \
 		'sudo make portal-down              Stop only the portal' \
@@ -37,7 +41,7 @@ plan:
 
 validate:
 	bash -n bootstrap.sh
-	PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" scripts/validate.py
+	PYTHONDONTWRITEBYTECODE=1 "$(TEST_PYTHON)" scripts/validate.py
 	@if command -v "$(ANSIBLE_PLAYBOOK)" >/dev/null; then \
 		(cd ansible && "$(ANSIBLE_PLAYBOOK)" playbook.yaml --syntax-check) || exit $$?; \
 	else printf '%s\n' 'SKIP: ansible-playbook is unavailable'; fi
@@ -59,8 +63,8 @@ gpu-off:
 status:
 	"$(PYTHON)" scripts/gpu-switch.py status
 
-# On a development machine: uv sync --project services/portal --locked, then
-# make validate test PYTHON=services/portal/.venv/bin/python
+# On a development machine: make test-env, then make validate test
+# (override with PYTHON=... if you want a specific interpreter).
 # On the VM use the root-only proxy environment; never put the token in Git.
 PORTAL_ENV ?= /etc/gnuvil-ai/portal.env
 PORTAL_UP_OPTIONS ?=
@@ -77,8 +81,11 @@ portal-down:
 portal-logs:
 	docker compose --env-file "$(PORTAL_ENV)" logs --tail 100 portal
 
+test-env:
+	uv sync --project tests --locked --python "$(TEST_PYTHON_VERSION)"
+
 test:
-	PYTHONDONTWRITEBYTECODE=1 "$(PYTHON)" -m unittest discover -s tests -v
+	PYTHONDONTWRITEBYTECODE=1 "$(TEST_PYTHON)" -m unittest discover -s tests -v
 
 portal-access-pull:
 	docker compose --env-file "$(PORTAL_ENV)" --profile portal-access pull --policy always portal-proxy

@@ -1,6 +1,20 @@
 # 설치 및 실제 VM 검증
 
-이 문서의 설치·빌드·실행 명령은 운영자가 **AI VM 안에서** 실행한다.
+이 문서의 설치·빌드·실행 명령은 별도로 표시한 로컬 검증 절을 제외하고 운영자가 **AI VM 안에서** 실행한다.
+
+## 개발 머신에서의 정적 검증과 테스트
+
+저장소 변경의 정적 검증과 단위 테스트는 **개발 머신**에서 일반 사용자 권한으로 실행하며, VM·Docker·GPU가 필요 없다. 최초 테스트 환경 구성(`make test-env`)에는 `uv`와 PyPI 접근이 필요하다.
+
+```sh
+make test-env
+make validate
+make test
+```
+
+- `make test-env`는 `tests/pyproject.toml`과 `tests/uv.lock`에 잠근 9개 테스트 의존성(`pyyaml`, `cryptography`, `fastapi`, `httpx`, `jinja2`, `uvicorn`, `aiohttp`, `pillow`, `python-multipart`)을 `tests/.venv`(기본 CPython 3.12)에 설치한다.
+- `make validate`와 `make test`는 `tests/.venv/bin/python`이 있으면 자동으로 사용하고, `PYTHON=...`을 명시하면 해당 인터프리터가 우선한다.
+- 로컬 환경에 Docker CLI나 `ffmpeg`가 없으면 해당 검사만 `SKIP` 처리된다. 실행 요약에서 예상 밖의 스킵이나 오류가 없는지 확인한다.
 
 ## 사전 조건
 

@@ -74,3 +74,12 @@ MTP experts.bin 452,984,832 B 및 dense.bin 67,713,024 B를 확인했다.
 Control의 family 식별값이다. exe는 통합 /opt/Strata/terminal/engine-cuda12/strata다.
 준비 중 VM 전체 swap 사용량 2.3 GiB가 관측됐다. 추론 시 필요한 RAM은 아직 측정하지 않았다.
 메모리 증설 전이므로 Strata 실행, SIGILL, GPU 적재, API, 종료, 성능, 품질은 검증하지 않았다.
+
+## 로컬 테스트 환경 기준선 (2026-12-26)
+
+단위 테스트 의존성은 `tests/pyproject.toml`과 `tests/uv.lock`으로 잠금 관리한다(`make test-env`).
+포털 런타임 5개(`fastapi==0.165.0`, `uvicorn==0.54.0`, `jinja2==3.1.6`, `pyyaml==6.0.4`, `httpx==0.28.1`)는 `services/portal/pyproject.toml`과 일치시키고,
+스튜디오 런타임 3개(`aiohttp==3.14.5`, `pillow==13.0.0`, `python-multipart==0.0.34`)는 `services/studio/uv.lock` 버전과 일치시켰다.
+`cryptography==51.0.1`은 호스트 스크립트(`scripts/discord_interactions.py`) 검증용이며, AI VM에서는 Ansible `base` Role이 Ubuntu 패키지 `python3-cryptography`로 설치한다.
+로컬 기본 실행 인터프리터는 포털 컨테이너(`python:3.12-slim-bookworm`)와 같은 CPython 3.12 계열(`make test-env` 기본 `TEST_PYTHON_VERSION=3.12`, `requires-python = ">=3.12,<3.15"`)이다.
+테스트는 대역 서버만 사용하며 GPU·Docker·운영 VM에 접근하지 않는다.

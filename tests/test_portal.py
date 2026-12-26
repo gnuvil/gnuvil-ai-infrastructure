@@ -798,7 +798,9 @@ class ControllerTests(unittest.TestCase):
 
 class UnixTransportTests(unittest.TestCase):
     def test_web_client_and_host_server_round_trip_without_docker(self):
-        with tempfile.TemporaryDirectory(prefix="gnuvil-", dir="/private/tmp") as directory:
+        # AF_UNIX sun_path is limited to 104 bytes on macOS (108 on Linux); prefer /tmp when present.
+        tmp_dir = "/tmp" if Path("/tmp").is_dir() else None
+        with tempfile.TemporaryDirectory(prefix="gnuvil-", dir=tmp_dir) as directory:
             path = str(Path(directory) / "controller.sock")
             controller = Mock()
             controller.platform.gpu_worker_failure = controller.platform.image_worker_failure = None
