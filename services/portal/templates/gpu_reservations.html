@@ -11,7 +11,7 @@
     <div><button class="btn btn-primary" type="submit" data-confirm="기존 예약을 앞당겨 지금 시작할까요? 종료 시각은 그대로 유지됩니다.">지금부터 이어서 사용</button></div>
   </form>
   {% endif %}
-  <div class="table-wrap"><table class="table table-stack">
+  <div class="table-wrap"><table class="table table-stack queue-table">
     <thead><tr><th scope="col">시작</th><th scope="col">종료 예정</th><th scope="col">서비스</th><th scope="col">상태</th>{% if manage_reservations %}<th scope="col"><span class="sr-status">작업</span></th>{% endif %}</tr></thead>
     <tbody>
     {% for item in (reservations if manage_reservations else reservations[:5]) %}
