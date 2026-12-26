@@ -725,6 +725,19 @@ class LeaseTimelineTests(unittest.TestCase):
         shown = platform_ui.lease_view(short, self.NOW)["slots"]
         self.assertEqual([(slot["kind"], slot["percent"]) for slot in shown], [("active", 50), ("free", 50)])
 
+    def test_axis_tracks_the_displayed_horizon_across_midnight(self):
+        now = self.NOW.replace(hour=23, minute=42)
+        short = {**self.RESULT, "waiting": [], "active": {**self.RESULT["active"], "status": "starting"}}
+        view = platform_ui.lease_view(short, now)
+        self.assertEqual([(offset, instant.strftime("%d %H:%M")) for offset, instant in view["ticks"]],
+                         [(0, "06 23:42"), (60, "07 00:42"), (120, "07 01:42")])
+        preview = {"service_name": "Test", "estimated_minutes": 45,
+                   "estimated_start_at": "2026-12-07T02:00:00+00:00",
+                   "estimated_end_at": "2026-12-07T02:45:00+00:00"}
+        view = platform_ui.lease_view({"ok": True, "preview": preview}, now)
+        self.assertEqual([offset for offset, _ in view["ticks"]], [0, 91, 183])
+        self.assertEqual(view["ticks"][-1][1].isoformat(), preview["estimated_end_at"])
+
     def test_every_segment_stays_visible_even_when_tiny(self):
         result = {**self.RESULT, "waiting": [{**self.RESULT["waiting"][0], "requested_minutes": 1}] * 1
                   + [{**self.RESULT["waiting"][1], "requested_minutes": 600}]}
@@ -739,6 +752,10 @@ class LeaseTimelineTests(unittest.TestCase):
         self.assertIn("완두콩", text)
         self.assertIn('data-local-time="clock"', text)
         self.assertIn("시작 예상", text)
+        self.assertEqual(text.count('data-local-time="axis"'), 3)
+        self.assertIn('datetime="2026-12-06T08:45:00+00:00"', text)
+        self.assertIn("1시간 45분 뒤", text)
+        self.assertIn("3시간 30분 뒤", text)
 
 
 if __name__ == "__main__":

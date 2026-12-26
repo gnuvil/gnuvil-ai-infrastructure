@@ -447,7 +447,10 @@
   .slot-wait { background: var(--info-border); }
   .slot-wait.alt { background: var(--info-soft); }
   .slot-mine { background: var(--warning-border); }
-  .timeline-axis { display: flex; justify-content: space-between; gap: .5rem; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+  .timeline-axis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+  .timeline-axis > :nth-child(2) { text-align: center; }
+  .timeline-axis > :last-child { text-align: right; }
+  .timeline-axis time { display: block; color: var(--text); font-size: .875rem; font-weight: 650; }
   .legend { display: flex; flex-wrap: wrap; gap: .35rem .9rem; font-size: .75rem; color: var(--muted); }
   .legend span::before { content: ""; display: inline-block; width: .65rem; height: .65rem; margin-right: .35rem; border-radius: 3px; background: var(--surface-muted); vertical-align: -1px; }
   .legend .key-active::before { background: var(--primary); }

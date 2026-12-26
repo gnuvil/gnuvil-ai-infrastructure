@@ -100,6 +100,11 @@ def _who(item):
     return "나" if item.get("own") else (item.get("holder_name") or "다른 회원")
 
 
+def _timeline_ticks(now, horizon):
+    return [(offset, now.astimezone(timezone.utc) + timedelta(minutes=offset))
+            for offset in (0, horizon // 2, horizon)]
+
+
 def lease_view(result, now=None):
     """Presentation-only numbers for the lease card, its timeline and the header pill."""
     view = {"minutes_remaining": None, "progress": None, "slots": [], "horizon": 0, "mine": [], "next": None}
@@ -156,6 +161,7 @@ def lease_view(result, now=None):
             view["has_preview"] = True
         cutoff, cursor = now + timedelta(minutes=horizon), now
         view["horizon"] = horizon
+        view["ticks"] = _timeline_ticks(now, horizon)
         view["has_reservations"] = bool(result.get("reservations"))
 
         def append_slot(start, end, block):
@@ -179,6 +185,7 @@ def lease_view(result, now=None):
     # Show at least two hours so a short reservation does not look like a full day.
     booked = sum(block["length"] for block in blocks)
     view["horizon"] = horizon = max(120, booked)
+    view["ticks"] = _timeline_ticks(now, horizon)
     if booked < horizon:
         blocks.append({"kind": "free", "length": horizon - booked, "title": "예약 없음"})
     for block in blocks:

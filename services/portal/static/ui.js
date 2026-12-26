@@ -44,6 +44,11 @@
       const date = new Date(time.dateTime);
       if (Number.isNaN(date.getTime())) continue;
       time.title = date.toLocaleString('ko-KR');
+      if (time.dataset.localTime === 'axis') {
+        const prefix = date.toDateString() === new Date().toDateString() ? '' : `${date.getMonth() + 1}/${date.getDate()} `;
+        time.textContent = prefix + clock.format(date);
+        continue;
+      }
       if (time.dataset.localTime === 'compact') {
         time.textContent = compact.format(date);
         continue;
