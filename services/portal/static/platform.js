@@ -156,6 +156,17 @@ function setupReservationForm(page) {
   const preview = find('[data-gpu-preview]');
   const fast = find('[data-fast]');
   const flex = find('[data-flex]');
+  const strip = find('.finder-strip');
+  const lengths = Array.from(form.querySelectorAll('[name=minutes]'), input => Number(input.value));
+  const more = find('[data-more]');
+  const extra = find('#more-durations');
+  function expand(open) {
+    if (!more) return;
+    extra.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+    more.textContent = open ? '접기' : extra.querySelector(':checked') ? length(Number(minutes.value)) + ' ▾' : '더보기';
+  }
+  if (more) more.onclick = () => expand(extra.hidden);
   const timeline = () => page.querySelector('[data-gpu-timeline]');
   let original = timeline()?.innerHTML || '';
   let selected = 'queue', pending, timer, lastRefresh = 0, overlay = '';
@@ -178,15 +189,16 @@ function setupReservationForm(page) {
 
   // A KST day starts at a fixed UTC offset. Show the rest of today or the selected day.
   function draw(data, item) {
-    const strip = find('.finder-strip');
-    const axis = find('.finder-axis');
     strip.replaceChildren();
-    axis.replaceChildren();
+    const summary = find('[data-long-bookings]');
+    summary.replaceChildren();
     const hour = 3600000;
     const midnight = Date.parse(date.value + 'T00:00:00+09:00');
     const limit = midnight + 24 * hour;
     const origin = Math.max(midnight, Math.min(limit - 4 * hour, Math.floor(Date.parse(data.now) / hour) * hour));
     const span = limit - origin;
+    axisState = { origin, limit, span, step: data.step * 60000 };
+    drawAxis();
     function block(kind, from, to, label) {
       const left = Math.max(origin, Date.parse(from));
       const right = Math.min(limit, Date.parse(to));
@@ -198,6 +210,23 @@ function setupReservationForm(page) {
       el.title = label + ' ' + format(from) + ' – ' + format(to);
       const text = document.createElement('b');
       text.textContent = label;
+      if (['reserved', 'active', 'waiting', 'mine'].includes(kind)) {
+        const duration = length(Math.round((Date.parse(to) - Date.parse(from)) / 60000));
+        const detail = document.createElement('small');
+        const prefix = day.format(new Date(from)) < date.value ? '전날 ' : '';
+        const suffix = day.format(new Date(to)) > date.value ? '다음 날 ' : '';
+        detail.textContent = prefix + clock.format(new Date(from)) + ' – ' + suffix + clock.format(new Date(to));
+        if (prefix || suffix) el.classList.add('cross-day');
+        if (kind === 'reserved' && Date.parse(to) - Date.parse(from) >= 2 * hour) {
+          const line = document.createElement('div');
+          line.textContent = '예약 · ' + detail.textContent + ' (' + duration + ')';
+          summary.append(line);
+        }
+        const amount = document.createElement('span');
+        amount.textContent = ' · ' + duration;
+        text.append(amount, detail);
+        el.title += ' · ' + duration;
+      }
       el.append(text);
       strip.append(el);
     }
@@ -213,7 +242,19 @@ function setupReservationForm(page) {
     if (item?.estimated_start_at) {
       block('mine', item.estimated_start_at, item.estimated_end_at, '내 선택');
     }
-    const step = Math.ceil(span / hour / (form.clientWidth < 550 ? 4 : 9));
+    find('[data-day-view]').hidden = false;
+  }
+
+  function drawAxis() {
+    if (!axisState) return;
+    const {origin, limit, span} = axisState;
+    const hour = 3600000;
+    const axis = find('.finder-axis');
+    axis.replaceChildren();
+    const width = strip.clientWidth || form.clientWidth;
+    const step = Math.ceil(span / hour / Math.max(2, Math.min(9, Math.floor(width / 76))));
+    const grid = span / (hour / 2) * 8 > width ? hour : hour / 2;
+    strip.style.setProperty('--tick', (grid / span * 100) + '%');
     for (let t = origin; t <= limit; t += hour) {
       if (t !== limit && (t - origin) % (step * hour)) continue;
       if (t !== origin && t !== limit && limit - t < step * hour * 0.7) continue;
@@ -222,8 +263,70 @@ function setupReservationForm(page) {
       tick.textContent = t === limit ? '24:00' : clock.format(t);
       axis.append(tick);
     }
-    find('[data-day-view]').hidden = false;
   }
+  const resize = new ResizeObserver(drawAxis);
+  resize.observe(strip);
+
+  // Both click and drag are previews. The controller checks the whole interval
+  // again before enabling submission, including buffers and overnight rules.
+  let axisState, drag;
+  const snap = x => {
+    const {origin, limit, span, step} = axisState;
+    const rect = strip.getBoundingClientRect();
+    const raw = origin + (x - rect.left) * span / rect.width;
+    return Math.max(origin, Math.min(limit, Math.round(raw / step) * step));
+  };
+  function interval(x) {
+    const cursor = snap(x);
+    const moved = Math.abs(x - drag.x) >= 4 && cursor !== drag.anchor;
+    const from = moved ? Math.min(drag.anchor, cursor) : drag.anchor;
+    const size = moved ? Math.abs(cursor - drag.anchor) / 60000 : Number(minutes.value || Math.min(...lengths));
+    return {from, size, to: from + size * 60000};
+  }
+  function paintDrag(x) {
+    const {origin, limit, span} = axisState;
+    const {from, to, size} = interval(x);
+    drag.band.style.left = (from - origin) * 100 / span + '%';
+    drag.band.style.width = (Math.min(to, limit) - from) * 100 / span + '%';
+    drag.band.classList.toggle('invalid', !lengths.includes(size) || from === limit);
+    status.textContent = format(from) + ' – ' + format(to) + ' · ' + length(size);
+  }
+  strip.onpointerdown = event => {
+    if (!axisState || !event.isPrimary || event.button !== 0 || drag) return;
+    strip.setPointerCapture(event.pointerId);
+    const band = document.createElement('span');
+    band.className = 'selection-band';
+    strip.append(band);
+    drag = {id: event.pointerId, x: event.clientX, anchor: snap(event.clientX), band, message: status.textContent};
+    paintDrag(event.clientX);
+  };
+  strip.onpointermove = event => {
+    if (drag?.id === event.pointerId) paintDrag(event.clientX);
+  };
+  strip.onpointercancel = strip.onlostpointercapture = event => {
+    if (drag?.id !== event.pointerId) return;
+    drag.band.remove();
+    status.textContent = drag.message;
+    drag = null;
+  };
+  strip.onpointerup = event => {
+    if (drag?.id !== event.pointerId) return;
+    const {from, size} = interval(event.clientX);
+    drag.band.remove();
+    drag = null;
+    if (!lengths.includes(size) || from === axisState.limit) {
+      clearTimeout(timer);
+      pending?.abort();
+      status.textContent = '선택할 수 없는 구간입니다. 사용 시간 버튼에서 길이를 선택하세요.';
+      submit.disabled = true;
+      submit.textContent = '다시 선택하세요';
+      return;
+    }
+    minutes.value = String(size);
+    if (more) expand(Boolean(extra.querySelector(':checked')));
+    start.value = date.value + 'T' + clock.format(from);
+    select('reservation');
+  };
 
   function choice(parent, text, type, value) {
     const button = document.createElement('button');
@@ -232,18 +335,36 @@ function setupReservationForm(page) {
     button.setAttribute('aria-pressed', selected === type && (type === 'gap' ? gap.value === value : start.value === value));
     button.onclick = () => {
       if (type === 'gap') gap.value = value;
-      else start.value = value;
+      else {
+        date.value = value.slice(0, 10);
+        start.value = value;
+      }
       select(type);
     };
     parent.append(button);
+    return button;
   }
 
   function showOptions(data) {
     const times = find('[data-times]');
     times.replaceChildren();
-    for (const slot of data.slots) choice(times, slot.start.slice(11), 'reservation', slot.start);
-    find('[data-booking-note]').textContent = data.slots.length
-      ? '준비 시간 포함 · 종료 시각 고정' : data.reasons.join(' ') || '예약 가능한 시각이 없습니다.';
+    for (const slot of data.slots) {
+      const button = choice(times, slot.start.slice(11), 'reservation', slot.start);
+      if (slot.start === data.recommended) {
+        button.classList.add('recommended');
+        button.textContent += ' 추천';
+        button.title = '예약 사이에 짧은 공백을 적게 남기는 시각';
+      }
+      if (slot.start === start.value) times.scrollTop = button.offsetTop;
+    }
+    if (data.next_start) {
+      const next = data.next_start;
+      choice(times, '다음 가능 시각 · ' + next.slice(5, 10).replace('-', '/') + ' ' + next.slice(11), 'reservation', next);
+    }
+    find('[data-booking-note]').textContent = data.next_start
+      ? '선택한 날짜에는 ' + length(Number(minutes.value)) + ' 연속 예약이 어렵습니다. 누르면 해당 날짜로 이동해 미리 봅니다.'
+      : data.slots.length
+      ? '추천은 짧은 공백을 줄이는 시각입니다. 준비 시간 포함 · 종료 시각 고정' : data.reasons.join(' ') || '예약 가능한 시각이 없습니다.';
     const openings = find('[data-gaps]');
     openings.replaceChildren();
     for (const g of data.gaps) {
@@ -288,10 +409,10 @@ function setupReservationForm(page) {
     overlay = '';
     updateTimeline();
     lastRefresh = Date.now();
-    if (!minutes.value || !date.value) {
+    if (!date.value || !date.validity.valid) {
       submit.textContent = '사용 시간 선택';
       find('[data-results]').hidden = find('[data-day-view]').hidden = true;
-      status.textContent = '서비스와 필요한 시간을 선택하세요.';
+      status.textContent = '예약 가능한 날짜를 선택하세요.';
       return;
     }
     submit.textContent = '일정 확인 중';
@@ -300,9 +421,16 @@ function setupReservationForm(page) {
     const signal = pending.signal;
     timer = setTimeout(async () => {
       try {
-        const params = new URLSearchParams({day: date.value, minutes: minutes.value});
+        const params = new URLSearchParams({day: date.value, minutes: minutes.value || Math.min(...lengths)});
         const data = await load('/platform/gpu-availability?' + params, signal);
         if (signal.aborted) return;
+        if (!minutes.value) {
+          draw(data);
+          find('[data-results]').hidden = true;
+          status.textContent = '필요한 시간을 선택하거나 시간표에서 원하는 구간을 드래그하세요.';
+          submit.textContent = '사용 시간 선택';
+          return;
+        }
         if (selected === 'gap') {
           const [from, to] = gap.value.split('|');
           const current = data.gaps.find(g => g.end === to && Math.abs(Date.parse(g.start) - Date.parse(from)) < 120000);
@@ -310,7 +438,9 @@ function setupReservationForm(page) {
         }
         showOptions(data);
         draw(data);
-        status.textContent = '일반 대기는 현재부터 계산하며, 날짜는 예약과 빈 구간 조회에 적용됩니다.';
+        status.textContent = minutes.value === '480'
+          ? '8시간 예약은 한국 시각 00:00부터 05:00 전까지 시작할 수 있습니다.'
+          : '일반 대기는 현재부터 계산하며, 날짜는 예약과 빈 구간 조회에 적용됩니다.';
         find('[data-first]').textContent = '서비스 선택 필요';
         find('[data-wait]').textContent = '';
         if (!service.value) {
@@ -341,6 +471,9 @@ function setupReservationForm(page) {
           if (selected === 'queue') throw error;
         }
         if (selected === 'reservation') {
+          if (!data.slots.some(slot => slot.start === start.value)) {
+            throw new Error(start.value.slice(11) + '부터 ' + length(Number(minutes.value)) + ' 예약은 불가능합니다. 가능한 시각을 다시 선택하세요.');
+          }
           query.set('scheduled_at', start.value);
           result = await request();
         } else if (selected === 'gap') {
@@ -359,7 +492,8 @@ function setupReservationForm(page) {
         preview.textContent = item.estimated_start_at
           ? (booked ? '예약 구간　' : '예상 사용　') + range(item) + ' KST　·　' + amount
           : '일반 대기열에 등록됩니다. 시작 시각은 아직 정해지지 않았습니다.';
-        submit.textContent = booked ? start.value.slice(11) + ' 예약하기'
+        const dateLabel = date.value === day.format(new Date(data.now)) ? '' : date.value.slice(5).replace('-', '/') + ' ';
+        submit.textContent = booked ? dateLabel + start.value.slice(11) + ' 예약하기'
           : selected === 'gap' ? '이 구간에만 신청' : length(Number(minutes.value)) + (flex.checked ? ' 이내 대기 신청' : ' 대기 신청');
         submit.disabled = false;
       } catch (error) {
@@ -375,14 +509,15 @@ function setupReservationForm(page) {
   minimum.oninput = refresh;
   for (const field of form.querySelectorAll('[name=minutes], [name=id], [name=date]')) {
     field.addEventListener('change', () => {
-      find('[data-results]').hidden = find('[data-day-view]').hidden = true;
-      select('queue');
+      if (field === date) find('[data-results]').hidden = find('[data-day-view]').hidden = true;
+      if (more) expand(!extra.hidden);
+      select(field === date ? 'queue' : selected === 'reservation' ? 'reservation' : 'queue');
     });
   }
   function afterSwap(event) {
     if (event.target.id !== 'queue-live') return;
     original = timeline()?.innerHTML || '';
-    if (Date.now() - lastRefresh >= 60000) refresh();
+    if (!drag && Date.now() - lastRefresh >= 60000) refresh();
     else if (overlay) updateTimeline();
   }
   document.body.addEventListener('htmx:afterSwap', afterSwap);
@@ -390,6 +525,7 @@ function setupReservationForm(page) {
   return () => {
     clearTimeout(timer);
     pending?.abort();
+    resize.disconnect();
     document.body.removeEventListener('htmx:afterSwap', afterSwap);
   };
 }

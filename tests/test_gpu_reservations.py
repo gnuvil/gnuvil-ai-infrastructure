@@ -53,6 +53,40 @@ class ReservationTests(unittest.TestCase):
         option = self.queue.availability(OTHER, day, minutes)["gaps"][index]
         return option["start"] + "|" + option["end"]
 
+    def test_recommendation_preserves_earlier_choices(self):
+        self.reserve()
+        day = "2026-12-06"
+        data = self.queue.availability(OTHER, day, 15)
+        self.assertEqual(data["step"], 15)
+        self.assertEqual([s["start"][-5:] for s in data["slots"][:3]],
+                         ["09:15", "09:30", "11:15"])
+        self.assertEqual(data["recommended"], day + "T11:15")
+        self.assertIsNone(self.queue.availability(OTHER, day, 480)["recommended"])
+
+    def test_long_bookings_offer_next_day_after_return(self):
+        start = self.now + timedelta(hours=7, minutes=15)
+        self.reserve(instant=start, minutes=240)
+        self.reserve(instant=self.now + timedelta(hours=12), minutes=240)
+        with patch("platform_gpu_queue.utcnow", return_value=start - timedelta(minutes=15)):
+            today = self.queue.availability(OTHER, "2026-12-06", 120)
+            self.assertFalse(today["slots"])
+            self.assertEqual(today["next_start"], "2026-12-07T01:15")
+            tomorrow = self.queue.availability(OTHER, "2026-12-07", 120)
+            self.assertEqual(tomorrow["slots"][0]["start"], today["next_start"])
+            self.assertIsNone(tomorrow["next_start"])
+            self.assertIsNone(self.queue.availability(OTHER, "2026-12-06", 15)["next_start"])
+
+    def test_quarter_hour_durations_and_start_alignment(self):
+        day = "2026-12-06"
+        for minutes in range(15, 241, 15):
+            with self.subTest(minutes=minutes):
+                slots = self.queue.availability(OTHER, day, minutes)["slots"]
+                self.assertEqual(slots[0]["start"], day + "T09:15")
+        with self.assertRaises(ReservationRefused):
+            self.reserve(instant=self.now + timedelta(minutes=10), minutes=45)
+        lease_id = self.reserve(instant=self.now + timedelta(minutes=15), minutes=90)
+        self.assertEqual(self.lease(lease_id)["requested_minutes"], 90)
+
     def test_multi_booking_windows_include_turnaround_and_do_not_merge_gaps(self):
         for hour in (1, 3, 6):
             self.reserve(instant=self.now + timedelta(hours=hour))
@@ -60,7 +94,7 @@ class ReservationTests(unittest.TestCase):
         view = self.queue.availability(OTHER, day, 60)
         self.assertEqual([g["minutes"] for g in view["gaps"]], [45, 35, 95, None])
         self.assertEqual([g["fits"] for g in view["gaps"]], [False, False, True, True])
-        self.assertEqual([s["start"] for s in view["slots"]][:2], [day + "T13:30", day + "T16:30"])
+        self.assertEqual([s["start"] for s in view["slots"]][:2], [day + "T13:15", day + "T13:30"])
         self.assertEqual(sum(s["kind"] == "reserved" for s in view["segments"]), 3)
         self.assertIn("buffer", {s["kind"] for s in view["segments"]})
         job = dict(service_id="builtin:studio", minutes=60)
@@ -191,7 +225,7 @@ class ReservationTests(unittest.TestCase):
         day = "2026-12-07"
         slots = self.queue.availability(MEMBER, day, 480)["slots"]
         self.assertEqual([slot["start"] for slot in slots],
-                         [f"{day}T{hour:02d}:{minute:02d}" for hour in range(5) for minute in (0, 30)])
+                         [f"{day}T{hour:02d}:{minute:02d}" for hour in range(5) for minute in (0, 15, 30, 45)])
         candidate = {"service_id": "builtin:studio", "minutes": 480}
         for time in ("05:00", "23:30"):
             with self.subTest(time=time):
@@ -200,10 +234,10 @@ class ReservationTests(unittest.TestCase):
                     self.queue.snapshot(MEMBER, preview={**candidate, "scheduled_at": scheduled_at})
                 with self.assertRaisesRegex(ReservationRefused, "8시간 예약"):
                     self.queue.request(MEMBER, "builtin:studio", 480, scheduled_at=scheduled_at)
-        scheduled_at = f"{day}T04:30"
+        scheduled_at = f"{day}T04:45"
         preview = self.queue.snapshot(MEMBER, preview={**candidate, "scheduled_at": scheduled_at})["preview"]
         lease_id = self.queue.request(MEMBER, "builtin:studio", 480, scheduled_at=scheduled_at)
-        self.assertEqual(preview["estimated_end_at"], timestamp(datetime(2026, 12, 7, 12, 30, tzinfo=KST)))
+        self.assertEqual(preview["estimated_end_at"], timestamp(datetime(2026, 12, 7, 12, 45, tzinfo=KST)))
         self.assertEqual(self.lease(lease_id)["scheduled_at"], preview["estimated_start_at"])
 
     def test_fifteen_minute_reservation_is_available_after_five(self):
