@@ -41,13 +41,15 @@ def _trust_local_pipeline_code():
     """Scope diffusers trust_remote_code=True only to loading the local Hunyuan3D-Paint checkpoint."""
     orig = diffusers.DiffusionPipeline.from_pretrained
     orig_func = orig.__func__
+    # Keep the raw classmethod descriptor so subclasses still bind to their own cls after restore.
+    orig_desc = diffusers.DiffusionPipeline.__dict__.get("from_pretrained")
     diffusers.DiffusionPipeline.from_pretrained = classmethod(
         lambda cls, *x, **k: orig_func(cls, *x, **{**k, "trust_remote_code": True})
     )
     try:
         yield
     finally:
-        diffusers.DiffusionPipeline.from_pretrained = orig
+        diffusers.DiffusionPipeline.from_pretrained = orig_desc if orig_desc is not None else classmethod(orig_func)
 
 # ---------------- upscaler (Real-ESRGAN anime 6B via spandrel)
 ESR = "/bitda/models/realesrgan/RealESRGAN_x4plus_anime_6B.pth"

@@ -702,6 +702,21 @@ class ReferenceClipTests(unittest.TestCase):
             info = asyncio.run(video_extend.probe_video(Path("clip.mp4")))
         self.assertEqual(info, {"width": 640, "height": 480, "fps": 24.0, "duration": 3.5})
 
+    def test_probe_video_falls_back_when_ffprobe_reports_zero_frame_rate(self):
+        class Proc:
+            returncode = 0
+
+            async def communicate(self):
+                return b'{"streams": [{"width": 640, "height": 480, "r_frame_rate": "0/0", "duration": "3.5"}]}', b""
+
+        with mock.patch.object(video_extend.shutil, "which", return_value="/usr/bin/ffprobe"), \
+                mock.patch.object(video_extend.asyncio, "create_subprocess_exec", new=mock.AsyncMock(return_value=Proc())), \
+                mock.patch.object(video_extend, "read_video_info", new=mock.AsyncMock(return_value={
+                    "width": 640, "height": 480, "fps": 30.0, "duration": 3.5, "codec": "h264",
+                })):
+            info = asyncio.run(video_extend.probe_video(Path("clip.mp4")))
+        self.assertEqual(info, {"width": 640, "height": 480, "fps": 30.0, "duration": 3.5})
+
 
 if __name__ == "__main__":
     unittest.main()

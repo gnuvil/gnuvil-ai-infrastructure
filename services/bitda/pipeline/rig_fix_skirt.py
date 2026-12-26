@@ -43,7 +43,10 @@ else:
         raise RuntimeError(f"no root bone found in armature of {a.mesh}")
 if a.legs:
     legs = []
-    for n in a.legs.split(","):
+    for raw in a.legs.split(","):
+        n = raw.strip()
+        if not n:
+            continue
         if n not in bones:
             raise RuntimeError(f"leg bone {n!r} not found in armature")
         legs.append(bones[n])

@@ -50,8 +50,10 @@ def sha256_of(path: str) -> str:
 def verify_file(path: str, size: int, expected_sha256: str | None) -> tuple[bool, str | None]:
     if not os.path.isfile(path) or os.path.getsize(path) != size:
         return False, None
+    if expected_sha256 is None:
+        return True, None  # no pinned hash: the exact size is the check, skip hashing a large cached file
     got_sha = sha256_of(path)
-    if expected_sha256 is not None and got_sha != expected_sha256:
+    if got_sha != expected_sha256:
         return False, got_sha
     return True, got_sha
 

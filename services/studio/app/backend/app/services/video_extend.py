@@ -225,6 +225,16 @@ async def join_segments(segments: list[Path], name: str) -> Path:
     return out
 
 
+def _parse_frame_rate(value: object) -> Optional[float]:
+    """ffprobe's r_frame_rate ("24/1", "0/0" for broken streams) as a positive fps, else None."""
+    try:
+        num, _, den = str(value).partition("/")
+        fps = float(num) / float(den or 1)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return fps if fps > 0 else None
+
+
 async def probe_video(path: Path) -> dict:
     """Width, height, fps and duration of a clip (uses ffprobe when available, else falls back to ffmpeg -i)."""
     ffprobe = shutil.which("ffprobe")
@@ -242,8 +252,10 @@ async def probe_video(path: Path) -> dict:
         if not streams:
             raise RuntimeError(f"영상 스트림을 찾을 수 없습니다: {path.name}")
         st = streams[0]
-        num, den = st["r_frame_rate"].split("/")
-        return {"width": int(st["width"]), "height": int(st["height"]), "fps": float(num) / float(den), "duration": float(st.get("duration") or 0)}
+        fps = _parse_frame_rate(st.get("r_frame_rate"))
+        if fps is not None:
+            return {"width": int(st["width"]), "height": int(st["height"]), "fps": fps, "duration": float(st.get("duration") or 0)}
+        # ffprobe reported no usable frame rate (e.g. "0/0"): fall through to ffmpeg's own stream summary.
 
     info = await read_video_info(path)
     if not info or not info.get("fps"):
