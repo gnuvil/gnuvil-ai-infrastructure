@@ -57,13 +57,21 @@ class Scheduler:
             return result.rowcount == 1
 
     def tick(self, now=None):
-        """Make at most one state transition while holding the shared GPU lock."""
+        """Expire queued windows and advance one workload under the shared GPU lock."""
         realtime = now is None
         now = now or utcnow()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("scheduler time must be timezone-aware")
         with self.runtime.exclusive():
             with closing(self.store.connect()) as db:
+                # A gap is a deadline, even while another service owns the GPU.
+                startup, _ = reservation_padding(self.store.policy)
+                deadlines = db.execute("""SELECT id, gap_end, minimum_minutes FROM leases
+                    WHERE status='queued' AND gap_end IS NOT NULL""").fetchall()
+                for job in deadlines:
+                    if now + startup + timedelta(minutes=job["minimum_minutes"]) > datetime.fromisoformat(job["gap_end"]):
+                        db.execute("""UPDATE leases SET status='cancelled', reason='선택한 빈 구간의 사용 가능 시간이 지났습니다.',
+                                      ended_at=? WHERE id=? AND status='queued'""", (timestamp(now), job["id"]))
                 operation = db.execute("SELECT * FROM gpu_admin_takedowns WHERE finished_at IS NULL ORDER BY id LIMIT 1").fetchone()
             if operation:
                 # Administrator operations run under the same GPU lock as lease transitions.
@@ -470,7 +478,16 @@ class Scheduler:
                 return
         if state == "starting":
             readiness = self.runtime.readiness(row["service_id"], lease_id)
+            if (readiness == "starting" and row["gap_end"]
+                    and now + timedelta(minutes=row["minimum_minutes"]) > datetime.fromisoformat(row["gap_end"])):
+                if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
+                    self._update(lease_id, state, "recovery_required", WORKLOAD_MISMATCH)
+                else:
+                    self._update(lease_id, state, "draining", "allocation window no longer fits", expires_at=timestamp(now))
+                return
             if readiness == "ready":
+                if row["gap_start"] and now < datetime.fromisoformat(row["gap_start"]):
+                    return
                 if self.runtime.lease_workload_matches(row["service_id"], lease_id) is not True:
                     self._update(lease_id, state, "recovery_required", WORKLOAD_MISMATCH)
                 else:

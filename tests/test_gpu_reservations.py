@@ -48,6 +48,95 @@ class ReservationTests(unittest.TestCase):
         with closing(self.store.connect()) as db:
             return db.execute("SELECT * FROM leases WHERE id=?", (lease_id,)).fetchone()
 
+    def opening(self, index=0, minutes=60):
+        day = self.at(self.now)[:10]
+        option = self.queue.availability(OTHER, day, minutes)["gaps"][index]
+        return option["start"] + "|" + option["end"]
+
+    def test_multi_booking_windows_include_turnaround_and_do_not_merge_gaps(self):
+        for hour in (1, 3, 6):
+            self.reserve(instant=self.now + timedelta(hours=hour))
+        day = self.at(self.now)[:10]
+        view = self.queue.availability(OTHER, day, 60)
+        self.assertEqual([g["minutes"] for g in view["gaps"]], [45, 35, 95, None])
+        self.assertEqual([g["fits"] for g in view["gaps"]], [False, False, True, True])
+        self.assertEqual([s["start"] for s in view["slots"]][:2], [day + "T13:30", day + "T16:30"])
+        self.assertEqual(sum(s["kind"] == "reserved" for s in view["segments"]), 3)
+        self.assertIn("buffer", {s["kind"] for s in view["segments"]})
+        job = dict(service_id="builtin:studio", minutes=60)
+        first = self.queue.snapshot(OTHER, preview=job)["preview"]
+        self.assertEqual(first["estimated_start_at"], timestamp(self.now + timedelta(minutes=255)))
+        gap = self.opening(1)
+        preview = self.queue.snapshot(OTHER, preview=dict(job, duration_mode="gap", gap=gap))["preview"]
+        self.assertEqual(preview["estimated_minutes"], 35)
+        self.assertEqual(preview["estimated_start_at"], gap.split("|")[0])
+
+    def test_gap_respects_both_boundaries_even_after_cancellations(self):
+        earlier = self.reserve()
+        later = self.reserve(instant=self.now + timedelta(hours=3))
+        slot = self.opening(1)
+        job = self.queue.request(OTHER, "builtin:studio", 60, duration_mode="gap", gap=slot)
+        self.queue.cancel(MEMBER, earlier)
+        self.queue.cancel(MEMBER, later)
+        self.scheduler.tick(self.now)
+        self.assertEqual(self.lease(job)["status"], "queued")
+        self.scheduler.tick(self.now + timedelta(minutes=130))
+        self.assertEqual(self.lease(job)["status"], "starting")
+        self.runtime.ready = "ready"
+        self.scheduler.tick(self.now + timedelta(minutes=131))
+        self.assertEqual(self.lease(job)["status"], "starting")
+        self.scheduler.tick(self.now + timedelta(minutes=136))
+        self.assertEqual(self.lease(job)["allocated_minutes"], 34)
+        self.assertEqual(self.lease(job)["expires_at"], slot.split("|")[1])
+        with self.assertRaisesRegex(ValueError, "빈 구간"):
+            self.store.extend(OTHER, job, expected_extensions=0, now=self.now + timedelta(minutes=137))
+
+    def test_gap_cannot_roll_over_if_gpu_never_frees(self):
+        self.reserve()
+        job = self.queue.request(OTHER, "builtin:studio", 60, duration_mode="gap", gap=self.opening())
+        self.runtime.idle = False
+        self.scheduler.tick(self.now + timedelta(minutes=31))
+        self.assertEqual(self.lease(job)["status"], "cancelled")
+        self.runtime.idle = True
+        self.scheduler.tick(self.now + timedelta(hours=3))
+        self.assertEqual(self.lease(job)["status"], "cancelled")
+
+    def test_gap_is_rechecked_after_slow_startup(self):
+        self.reserve()
+        job = self.queue.request(OTHER, "builtin:studio", 60, duration_mode="gap", gap=self.opening())
+        self.scheduler.tick(self.now)
+        self.runtime.ready = "ready"
+        self.scheduler.tick(self.now + timedelta(minutes=36))
+        self.assertEqual(self.lease(job)["status"], "draining")
+        self.assertIsNone(self.lease(job)["started_at"])
+
+    def test_exact_minimum_and_unfinished_startup(self):
+        self.reserve()
+        job = self.queue.request(OTHER, "builtin:studio", 60, duration_mode="gap", gap=self.opening())
+        self.scheduler.tick(self.now + timedelta(minutes=30))
+        self.assertEqual(self.lease(job)["status"], "starting")
+        self.scheduler.tick(self.now + timedelta(minutes=36))
+        self.assertEqual(self.lease(job)["status"], "draining")
+        self.assertIsNone(self.lease(job)["started_at"])
+
+    def test_until_cannot_fall_through_to_later_opening(self):
+        self.reserve()
+        self.reserve(instant=self.now + timedelta(hours=3))
+        with patch("platform_gpu_queue.utcnow", return_value=self.now + timedelta(minutes=42)):
+            with self.assertRaises(ReservationRefused):
+                self.queue.request(OTHER, "builtin:studio", 60, duration_mode="until")
+
+    def test_stale_gap_rejected_after_queue_change(self):
+        self.reserve()
+        old = self.opening()
+        self.queue.request(MEMBER, "builtin:studio", 15)
+        with self.assertRaises(ReservationRefused):
+            self.queue.request(OTHER, "builtin:studio", 60, duration_mode="gap", gap=old)
+        fresh = self.opening()
+        self.assertNotEqual(old, fresh)
+        job = self.queue.request(OTHER, "builtin:studio", 60, duration_mode="gap", gap=fresh)
+        self.assertEqual(self.lease(job)["gap_end"], fresh.split("|")[1])
+
     def test_polystrata_reservation_waits_for_ram_without_losing_its_slot(self):
         self.runtime.builtins = {"polystrata": "PolyStrata", "studio": "Studio"}
         self.runtime.start_delay = Mock(return_value="low RAM")
@@ -207,6 +296,16 @@ class ReservationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "시간 지정 예약"):
             self.store.extend(MEMBER, current, expected_extensions=0, now=self.now + timedelta(minutes=10))
         self.assertIn("예약", self.queue.snapshot(MEMBER)["active"]["extend_block_reason"])
+
+    def test_member_service_gap_uses_the_same_deadline(self):
+        self.store.register(MEMBER, {**SPEC, "mode": "job", "port": None})
+        self.store.decide(ADMIN, SPEC["id"], True)
+        attest_gpu(self.store, SPEC["id"])
+        self.reserve(OTHER)
+        value = self.opening()
+        with patch("platform_state.utcnow", return_value=self.now):
+            job = self.queue.request(MEMBER, SPEC["id"], 60, duration_mode="gap", gap=value)
+        self.assertEqual(self.lease(job)["gap_end"], value.split("|")[1])
 
     def test_member_service_reservations_share_policy_and_revision_binding(self):
         self.store.register(MEMBER, {**SPEC, "mode": "job", "port": None})
