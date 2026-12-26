@@ -34,6 +34,14 @@ class DiscordBotClientTests(unittest.TestCase):
         self.assertEqual(payload['allowed_mentions'], {'parse': []})
         self.assertEqual(payload['components'][0]['components'][0]['custom_id'], 'signed')
 
+    def test_reservation_links_pass_button_validation(self):
+        opener = Opener()
+        bot = DiscordBotClient('x' * 30, opener=opener)
+        for suffix in ('#gpu-reservations', '?service=builtin%3Astudio#gpu-request'):
+            url = 'https://ai.gnuvil.org/platform/queue' + suffix
+            bot.send_dm('123456789012345678', '예약', buttons=[{'label': '보기', 'url': url}])
+            self.assertEqual(json.loads(opener.calls[-1][0].data)['components'][0]['components'][0]['url'], url)
+
     def test_dm_enforces_nonce_on_message_creation(self):
         opener = Opener()
         bot = DiscordBotClient('x' * 30, opener=opener)
@@ -92,6 +100,7 @@ class DiscordBotClientTests(unittest.TestCase):
             {}, {'embeds': []}, {'embeds': [good] * 4}, {'embeds': [{'title': 'x' * 257}]},
             {'embeds': [{'title': 't', 'description': 'x' * 4097}]}, {'embeds': [{'title': 't', 'image': {'url': 'https://x.test/a.png'}}]},
             {'embeds': [{'title': 't', 'description': 'x' * 4000}, {'title': 't', 'description': 'x' * 2100}]},
+            {'embeds': [good], 'buttons': [{'label': 'go', 'url': 'https://ai.gnuvil.org/platform/queue#other'}]},
             {'embeds': [good], 'buttons': [{'label': 'go', 'url': 'http://ai.gnuvil.org/'}]},
             {'embeds': [good], 'buttons': [{'label': 'go', 'url': 'https://u:p@ai.gnuvil.org/'}]},
             {'embeds': [good], 'buttons': [{'label': 'go', 'url': 'https://ai.gnuvil.org/', 'custom_id': 'x'}]},

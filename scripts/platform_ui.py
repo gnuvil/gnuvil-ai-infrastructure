@@ -129,6 +129,8 @@ def _timeline(view, result, now):
         end = _instant(active.get("expires_at")) if view["minutes_remaining"] else None
         if not end and active.get("status") == "starting":
             end = now + timedelta(minutes=active.get("allocated_minutes") or active["requested_minutes"])
+            if deadline := _instant(active.get("gap_end")):
+                end = min(end, deadline)
         if end:
             ranges.append((now, end, "active", active))
         else:
@@ -570,10 +572,12 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     @app.get("/platform/gpu-preview")
     async def platform_gpu_preview(request: Request, service: str, minutes: int,
                                    scheduled_at: str | None = None, duration_mode: str = "fixed",
-                                   minimum_minutes: int | None = None):
+                                   minimum_minutes: int | None = None, gap: str | None = None):
         data = {"id": service, "minutes": minutes, "duration_mode": duration_mode}
         if scheduled_at is not None:
             data["scheduled_at"] = scheduled_at
+        if gap is not None:
+            data["gap"] = gap
         if minimum_minutes is not None:
             data["minimum_minutes"] = minimum_minutes
         try:
@@ -607,6 +611,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
     @app.post("/platform/gpu-sharing", response_class=HTMLResponse)
     @app.post("/platform/gpu-request", response_class=HTMLResponse)
     @app.post("/platform/gpu-cancel", response_class=HTMLResponse)
+    @app.post("/platform/gpu-advance", response_class=HTMLResponse)
     @app.post("/platform/gpu-extend", response_class=HTMLResponse)
     @app.post("/platform/gpu-release", response_class=HTMLResponse)
     @app.post("/platform/gpu-recover", response_class=HTMLResponse)
@@ -622,6 +627,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             sharing_fields = {"visibility", "accounts"}
             if action == "gpu-request" and set(fields) - sharing_fields in ({"id", "minutes"}, reservation_fields,
                                                             reservation_fields | {"duration_mode"},
+                                                            reservation_fields | {"duration_mode", "gap"},
                                                             reservation_fields | {"duration_mode", "minimum_minutes"}):
                 value = fields["minutes"]
                 if not value.isascii() or not value.isdigit() or len(value) > 4:
@@ -638,6 +644,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                 if mode == "queue":
                     duration_mode = fields.get("duration_mode", "fixed")
                     data["duration_mode"] = duration_mode
+                    if duration_mode == "gap":
+                        data["gap"] = fields.get("gap")
                     if duration_mode == "flexible":
                         minimum = fields.get("minimum_minutes", "")
                         if not re.fullmatch(r"[0-9]{1,4}", minimum):
@@ -662,8 +670,12 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                 if not re.fullmatch(r"[1-9][0-9]{0,17}", fields["lease_id"]):
                     raise ValueError("사용권 번호를 확인하세요.")
                 data = {"lease_id": int(fields["lease_id"]), "force": "force" in fields}
-            elif action in {"gpu-cancel", "gpu-extend", "gpu-release", "gpu-recover", "gpu-restart"}:
+            elif action in {"gpu-cancel", "gpu-advance", "gpu-extend", "gpu-release", "gpu-recover", "gpu-restart"}:
                 required = {"lease_id", "expected_extensions"} if action == "gpu-extend" else {"lease_id"}
+                if action == "gpu-extend" and "units" in fields:
+                    if fields["units"] not in {"1", "2", "4"}:
+                        raise ValueError("연장 시간을 확인하세요.")
+                    required.add("units")
                 if set(fields) != required:
                     raise ValueError("요청을 확인하세요.")
                 value = fields["lease_id"]
@@ -675,6 +687,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
                     if not re.fullmatch(r"[0-9]{1,3}", count):
                         raise ValueError("연장 횟수를 확인하세요.")
                     data["expected_extensions"] = int(count)
+                    data["units"] = int(fields.get("units", "1"))
             else:
                 raise ValueError("요청을 확인하세요.")
             result = await call(request, "platform-" + action, data)
@@ -689,7 +702,8 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
             return await page(request, section="queue", message=result.get("message", "사용권 요청을 처리할 수 없습니다."), status=403 if result.get("code") == "forbidden" else 400)
         messages = {"gpu-q4lp": "한국어 출력 보호 설정을 변경했습니다.",
                     "gpu-sharing": "공개 범위를 변경했습니다.", "gpu-request": "GPU 사용권을 대기열에 등록했습니다.", "gpu-cancel": "대기 요청을 취소했습니다.",
-                    "gpu-extend": "사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
+                    "gpu-advance": "예약을 앞당겼습니다. 원래 종료 시각까지 이어서 사용합니다.",
+                    "gpu-extend": "서비스 중단 없이 사용권을 연장했습니다.", "gpu-release": "반환을 요청했습니다. 현재 작업이 안전하게 마칠 때까지 기다립니다.",
                     "gpu-recover": "작업 종료와 GPU 반환을 확인하고 복구했습니다.",
                     "gpu-recover-absent": "관련 컨테이너가 없고 GPU가 유휴 상태임을 확인해 대기열을 재개했습니다.",
                     "gpu-restart": "llama.cpp 재시작을 요청했습니다. 현재 사용권에서 진행 상황과 결과를 확인할 수 있습니다.",

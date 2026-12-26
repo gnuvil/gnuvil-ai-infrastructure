@@ -46,7 +46,7 @@ class MessageTests(unittest.TestCase):
     def test_expiring_wording_follows_what_can_be_done(self):
         free = notice_embed("expiring", threshold=10, lease=LEASE, extend_button=True)
         self.assertIn("아래 연장 버튼", free["description"])
-        self.assertIn("30분 더", free["description"])
+        self.assertIn("추가할 시간을 선택", free["description"])
         portal_only = notice_embed("expiring", threshold=10, lease=LEASE)
         self.assertIn("포털에서", portal_only["description"])
         refused = notice_embed("expiring", threshold=1, lease={**LEASE, "extend_blocker": "다른 사용자가 대기 중이어서 연장할 수 없습니다."})
@@ -60,7 +60,7 @@ class MessageTests(unittest.TestCase):
         ready = {f["name"]: f["value"] for f in notice_embed("ready", lease=LEASE, number=3)["fields"]}
         self.assertIn("<t:1767229200:t>", ready["종료 예정"])
         self.assertIn("<t:1767229200:R>", ready["종료 예정"])
-        self.assertEqual(ready["연장 횟수"], "1/2회 사용")
+        self.assertEqual(ready["추가 사용 한도"], "30분 / 60분 사용")
 
     def test_button_replies_are_private_embeds(self):
         done = action_embed({"action": "extend", "expires_at": "2026-01-01T01:30:00+00:00"}, NOW)

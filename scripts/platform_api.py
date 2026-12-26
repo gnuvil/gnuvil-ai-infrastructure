@@ -183,11 +183,11 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-availability" and set(data) == {"day", "minutes"}:
         return {"ok": True, **GpuQueue(store, available=gpu_enabled).availability(principal, data["day"], data["minutes"])}
     if (action in {"platform-gpu-request", "platform-gpu-preview"} and {"id", "minutes"} <= set(data)
-            <= {"id", "minutes", "name", "scheduled_at", "duration_mode", "minimum_minutes", "visibility", "accounts"}
+            <= {"id", "minutes", "name", "scheduled_at", "duration_mode", "minimum_minutes", "gap", "visibility", "accounts"}
             and ("scheduled_at" not in data or isinstance(data["scheduled_at"], str))):
         queue = GpuQueue(store, available=gpu_enabled, builtins=getattr(gpu_runtime, "builtins", None), web_services=getattr(gpu_runtime, "web_services", ()))
         options = {"scheduled_at": data.get("scheduled_at"), "duration_mode": data.get("duration_mode", "fixed"),
-                   "minimum_minutes": data.get("minimum_minutes")}
+                   "minimum_minutes": data.get("minimum_minutes"), "gap": data.get("gap")}
         if action == "platform-gpu-preview":
             return {"ok": True, **queue.snapshot(principal, preview={"service_id": data["id"], "minutes": data["minutes"], **options})}
         with updater.reservation_admission() if updater and "scheduled_at" in data else nullcontext():
@@ -201,8 +201,14 @@ def handle(store, request, secret, *, inspector=inspect_local, image_lister=list
     if action == "platform-gpu-cancel" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).cancel(principal, data["lease_id"])
         return {"ok": True}
-    if action == "platform-gpu-extend" and set(data) == {"lease_id", "expected_extensions"}:
-        return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"], data["expected_extensions"])}
+    if action == "platform-gpu-advance" and set(data) == {"lease_id"}:
+        if not gpu_enabled or gpu_runtime is None or gpu_runtime.gpu_idle() is not True:
+            raise ReservationRefused("GPU가 비어 있는지 확인할 수 없습니다. 기존 예약은 유지됩니다.")
+        with updater.reservation_admission() if updater else nullcontext():
+            GpuQueue(store, available=gpu_enabled).advance(principal, data["lease_id"])
+        return {"ok": True}
+    if action == "platform-gpu-extend" and set(data) - {"units"} == {"lease_id", "expected_extensions"}:
+        return {"ok": True, "expires_at": GpuQueue(store, available=gpu_enabled).extend(principal, data["lease_id"], data["expected_extensions"], data.get("units", 1))}
     if action == "platform-gpu-release" and set(data) == {"lease_id"}:
         GpuQueue(store, available=gpu_enabled).release(principal, data["lease_id"])
         return {"ok": True}

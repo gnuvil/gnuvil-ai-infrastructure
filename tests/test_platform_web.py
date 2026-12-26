@@ -170,6 +170,84 @@ class PlatformWebTests(unittest.TestCase):
         with self.dispatcher._get_store().transaction() as db:
             self.assertEqual(tuple(db.execute("SELECT duration_mode,minimum_minutes FROM leases").fetchone()), ("flexible", 35))
 
+    def test_gap_finder_preview_and_post_keep_the_selected_window(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from platform_gpu_queue import GpuQueue
+        from test_platform_state import MEMBER
+
+        self.dispatcher.gpu_enabled = True
+        self.dispatcher.gpu_runtime = SimpleNamespace(builtins={"studio": "Studio"})
+        store = self.dispatcher._get_store()
+        queue = GpuQueue(store, available=True, builtins=self.dispatcher.gpu_runtime.builtins)
+        moment = datetime(2026, 12, 6, 7, tzinfo=timezone.utc)
+        with patch("platform_gpu_queue.utcnow", return_value=moment):
+            for hour in (17, 19, 22):
+                queue.request(MEMBER, "builtin:studio", 60, scheduled_at=f"2026-12-06T{hour}:00")
+            page = self.client.get("/platform/queue?service=builtin:studio", headers=self.headers)
+            self.assertIn("선택한 빈 구간에서만 사용", page.text)
+            available = self.client.get("/platform/gpu-availability?day=2026-12-06&minutes=60", headers=self.headers).json()
+            self.assertEqual([s["start"][-5:] for s in available["slots"]], ["20:15", "20:30", "20:45", "23:15", "23:30", "23:45"])
+            self.assertEqual(available["recommended"], "2026-12-06T20:15")
+            gap = available["gaps"][1]
+            value = gap["start"] + "|" + gap["end"]
+            params = {"service": "builtin:studio", "duration_mode": "gap", "minutes": 60, "gap": value}
+            preview = self.client.get("/platform/gpu-preview", params=params, headers=self.headers).json()
+            self.assertEqual(preview["preview"]["estimated_minutes"], 35)
+            headers = {**self.headers, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+            fields = dict(id="builtin:studio", minutes=60, mode="queue", date="2026-12-06", scheduled_at="",
+                          visibility="private", accounts="", duration_mode="gap", gap=value)
+            bad = self.client.post("/platform/gpu-request", headers=headers, data=dict(fields, gap="wrong"))
+            self.assertEqual(bad.status_code, 400)
+            result = self.client.post("/platform/gpu-request", headers=headers, data=fields)
+            self.assertEqual(result.status_code, 200)
+            self.assertIn("빈 구간만", result.text)
+            with store.transaction() as db:
+                row = db.execute("SELECT gap_start, gap_end FROM leases WHERE duration_mode='gap'").fetchone()
+                self.assertEqual(tuple(row), (gap["start"], gap["end"]))
+
+    def test_strata_continuous_extension_and_advance(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+        from platform_gpu_queue import GpuQueue
+        from platform_state import timestamp
+        from test_platform_state import MEMBER
+
+        self.dispatcher.gpu_enabled = True
+        self.dispatcher.gpu_runtime = SimpleNamespace(builtins={"strata": "Strata"}, gpu_idle=lambda: True)
+        store = self.dispatcher._get_store()
+        queue = GpuQueue(store, available=True, builtins={"strata": "Strata"})
+        moment = datetime(2026, 12, 6, tzinfo=timezone.utc)
+        owner = {**self.headers, "X-Authentik-Uid": MEMBER.uid}
+        with patch("platform_gpu_queue.utcnow", return_value=moment), patch("platform_state.utcnow", return_value=moment):
+            job = queue.request(MEMBER, "builtin:strata", 120)
+            with store.transaction() as db:
+                db.execute("UPDATE leases SET status='ready', started_at=?, expires_at=? WHERE id=?",
+                           (timestamp(moment), timestamp(moment + timedelta(hours=2)), job))
+            page = self.client.get("/platform/queue", headers=owner)
+            self.assertIn("2시간 연장", page.text)
+            headers = {**owner, "Origin": web.SETTINGS["public_origin"], "X-CSRF-Token": self.client.cookies.get(web.COOKIE)}
+            data = {"lease_id": str(job), "expected_extensions": "0", "units": "4"}
+            response = self.client.post("/platform/gpu-extend", headers=headers, data=data)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("2시간 연장", response.text)
+            self.assertEqual(self.client.post("/platform/gpu-extend", headers=headers, data=data).status_code, 400)
+            with store.transaction() as db:
+                row = db.execute("SELECT * FROM leases WHERE id=?", (job,)).fetchone()
+                self.assertEqual(row["expires_at"], timestamp(moment + timedelta(hours=4)))
+                self.assertEqual(row["status"], "ready")
+                db.execute("UPDATE leases SET status='completed' WHERE id=?", (job,))
+            booking = queue.request(MEMBER, "builtin:strata", 120, scheduled_at="2026-12-06T10:00")
+            self.assertIn("지금부터 이어서 사용", self.client.get("/platform/queue", headers=owner).text)
+            self.dispatcher.gpu_runtime.gpu_idle = lambda: False
+            denied = self.client.post("/platform/gpu-advance", headers=headers, data={"lease_id": str(booking)})
+            self.assertEqual(denied.status_code, 400)
+            self.assertEqual(queue.snapshot(MEMBER)["reservations"][0]["scheduled_at"], timestamp(moment + timedelta(hours=1)))
+            self.dispatcher.gpu_runtime.gpu_idle = lambda: True
+            result = self.client.post("/platform/gpu-advance", headers=headers, data={"lease_id": str(booking)})
+            self.assertEqual(result.status_code, 200)
+            self.assertIn("예약을 앞당겼습니다", result.text)
+
     def test_reservation_request_and_conflict_use_same_portal_flow(self):
         from datetime import datetime, timezone
         from types import SimpleNamespace
