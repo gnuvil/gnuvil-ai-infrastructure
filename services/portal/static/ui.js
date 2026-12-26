@@ -39,14 +39,51 @@
   const compact = new Intl.DateTimeFormat('ko-KR', {month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
   const clock = new Intl.DateTimeFormat('ko-KR', {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
 
+  // Keep the marker on its exact boundary, even when the label must move.
+  function layoutTimeline(track) {
+    const width = track.clientWidth;
+    if (!width) return;
+    let nowRight = 0;
+    let startRight = 0;
+    track.classList.remove('two-rows');
+    for (const marker of track.querySelectorAll('.boundary')) {
+      marker.hidden = false;
+      const label = marker.firstElementChild;
+      const anchor = width * Number(marker.dataset.left) / 100;
+      const size = label.offsetWidth;
+      const left = Math.max(0, Math.min(anchor - size / 2, width - size));
+      label.style.left = (left - anchor) + 'px';
+      if (marker.classList.contains('boundary-now')) {
+        nowRight = left + size + 10;
+      } else if (left < startRight) {
+        marker.hidden = true;
+      } else {
+        if (left < nowRight) track.classList.add('two-rows');
+        startRight = left + size + 10;
+      }
+    }
+  }
+
+  const timelineObserver = new ResizeObserver(entries => {
+    for (const entry of entries) layoutTimeline(entry.target);
+  });
+
+  // Safari does not focus buttons on tap, so expose the same details as keyboard focus.
+  document.addEventListener('click', event => {
+    event.target.closest('.timeline .slot')?.focus({ preventScroll: true });
+  });
+
   function formatTimes(root = document) {
     for (const time of root.querySelectorAll('time[data-local-time]')) {
       const date = new Date(time.dateTime);
       if (Number.isNaN(date.getTime())) continue;
       time.title = date.toLocaleString('ko-KR');
       if (time.dataset.localTime === 'axis') {
-        const prefix = date.toDateString() === new Date().toDateString() ? '' : `${date.getMonth() + 1}/${date.getDate()} `;
-        time.textContent = prefix + clock.format(date);
+        time.textContent = clock.format(date);
+        if (time.closest('.timeline-axis') && date.getHours() === 0 && date.getMinutes() === 0) {
+          time.dataset.day = (date.getMonth() + 1) + '/' + date.getDate();
+        }
+        time.classList.toggle('hour', date.getMinutes() === 0);
         continue;
       }
       if (time.dataset.localTime === 'compact') {
@@ -54,6 +91,14 @@
         continue;
       }
       time.textContent = (time.dataset.localTime === 'clock' && date.toDateString() === new Date().toDateString() ? clock : moment).format(date);
+    }
+    for (const track of root.querySelectorAll('[data-timeline]')) {
+      for (const item of track.querySelectorAll('[data-left]')) {
+        item.style.left = item.dataset.left + '%';
+        if (item.dataset.width) item.style.width = item.dataset.width + '%';
+      }
+      layoutTimeline(track);
+      timelineObserver.observe(track);
     }
     tick(root);
   }

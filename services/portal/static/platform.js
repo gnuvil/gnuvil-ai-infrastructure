@@ -159,6 +159,7 @@ function setupReservationForm(page) {
   const timelineNode = () => page.querySelector('[data-gpu-timeline]');
   let serverTimeline = timelineNode()?.innerHTML ?? '';
   let previewTimeline = null;
+  let previewMinute;
   const submit = form.querySelector('button[type="submit"]');
   const formatter = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric',
     day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -166,7 +167,12 @@ function setupReservationForm(page) {
 
   const format = value => formatter.format(new Date(value));
   const allowedToSubmit = () => mode.value !== 'reservation' || Boolean(start.value);
-  const restoreTimeline = () => { const node = timelineNode(); if (node) node.innerHTML = serverTimeline; };
+  const restoreTimeline = () => {
+    const node = timelineNode();
+    if (!node) return;
+    node.innerHTML = serverTimeline;
+    window.GnuvilUI.formatTimes(node);
+  };
   const applyPreviewTimeline = html => {
     previewTimeline = html;
     const node = timelineNode();
@@ -179,7 +185,10 @@ function setupReservationForm(page) {
     if (event.target.id !== 'queue-live') return;
     const node = timelineNode();
     if (node) serverTimeline = node.innerHTML;
-    if (previewTimeline) applyPreviewTimeline(previewTimeline);
+    if (!previewTimeline) return;
+    // A cached preview includes the current-time marker and relative labels.
+    if (previewMinute !== Math.floor(Date.now() / 60000)) refreshPreview();
+    else applyPreviewTimeline(previewTimeline);
   };
   document.body.addEventListener('htmx:afterSwap', afterLiveSwap);
 
@@ -243,6 +252,7 @@ function setupReservationForm(page) {
           aside.textContent = note;
           forecast.append(aside);
         }
+        previewMinute = Math.floor(Date.now() / 60000);
         applyPreviewTimeline(result.timeline);
       } catch (error) {
         if (!current.signal.aborted) forecast.textContent = '예상 배정을 확인할 수 없습니다.';

@@ -713,49 +713,68 @@ class LeaseTimelineTests(unittest.TestCase):
                           {"id": 3, "service_name": "Whisper", "own": False, "holder_name": None, "requested_minutes": 30,
                            "estimated_start_at": None}]}
 
-    def test_segments_carry_service_requester_and_times(self):
-        slots = platform_ui.lease_view(self.RESULT, self.NOW)["slots"]
-        active, mine, other = slots
-        self.assertEqual((active["kind"], active["name"], active["who"], active["ends_at"]),
+    def test_segments_use_estimates_and_leave_unknown_waits_unplaced(self):
+        view = platform_ui.lease_view(self.RESULT, self.NOW)
+        active, mine = view["slots"]
+        self.assertEqual((active["kind"], active["name"], active["who"], active["end"].isoformat()),
                          ("active", "ComfyUI", "완두콩", "2026-12-06T09:00:00+00:00"))
-        self.assertEqual((mine["kind"], mine["who"], mine["starts_at"], mine["minutes"]),
+        self.assertEqual((mine["kind"], mine["who"], mine["start"].isoformat(), mine["minutes"]),
                          ("mine", "나", "2026-12-06T09:00:00+00:00", 60))
-        self.assertEqual((other["who"], other["starts_at"]), ("다른 회원", None))
-        short = {**self.RESULT, "waiting": [], "active": {**self.RESULT["active"], "expires_at": "2026-12-06T08:00:00+00:00"}}
-        shown = platform_ui.lease_view(short, self.NOW)["slots"]
-        self.assertEqual([(slot["kind"], slot["percent"]) for slot in shown], [("active", 50), ("free", 50)])
+        self.assertEqual(view["unknown"], 1)
+        self.assertEqual((active["width"], mine["left"], mine["width"]), (50, 50, 25))
 
-    def test_axis_tracks_the_displayed_horizon_across_midnight(self):
+    def test_half_hour_axis_preserves_immediate_handoff_and_gaps(self):
+        now = self.NOW.replace(hour=16, minute=42)
+        result = {**self.RESULT, "active": {**self.RESULT["active"], "expires_at": "2026-12-06T17:12:00+00:00"},
+                  "waiting": [{**self.RESULT["waiting"][0], "estimated_start_at": "2026-12-06T17:12:00+00:00"}],
+                  "reservations": [{"service_name": "Studio", "scheduled_at": "2026-12-06T18:30:00+00:00",
+                                    "scheduled_end": "2026-12-06T20:00:00+00:00"}]}
+        view = platform_ui.lease_view(result, now)
+        self.assertEqual(view["now_position"], 5)
+        self.assertEqual([(s["left"], s["width"]) for s in view["slots"]], [(5, 12.5), (17.5, 25), (50, 37.5)])
+        self.assertEqual(view["markers"], [(17.5, "mine", "약 30분 뒤 시작"), (42.5, "end", "약 1시간 30분 뒤 종료")])
+        self.assertEqual([t.strftime("%H:%M") for t in view["ticks"]],
+                         ["16:30", "17:00", "17:30", "18:00", "18:30", "19:00", "19:30", "20:00", "20:30"])
+
+    def test_preview_outside_window_and_long_job_across_midnight(self):
         now = self.NOW.replace(hour=23, minute=42)
-        short = {**self.RESULT, "waiting": [], "active": {**self.RESULT["active"], "status": "starting"}}
-        view = platform_ui.lease_view(short, now)
-        self.assertEqual([(offset, instant.strftime("%d %H:%M")) for offset, instant in view["ticks"]],
-                         [(0, "06 23:42"), (60, "07 00:42"), (120, "07 01:42")])
-        preview = {"service_name": "Test", "estimated_minutes": 45,
-                   "estimated_start_at": "2026-12-07T02:00:00+00:00",
-                   "estimated_end_at": "2026-12-07T02:45:00+00:00"}
+        preview = {"service_name": "Test", "estimated_minutes": 480,
+                   "estimated_start_at": "2026-12-07T05:12:00+00:00",
+                   "estimated_end_at": "2026-12-07T13:12:00+00:00"}
+        result = {"ok": True, "waiting": [preview]}
+        view = platform_ui.lease_view(result, now)
+        self.assertEqual(view["later"], 1)
+        self.assertEqual(view["ticks"][1].strftime("%d %H:%M"), "07 00:00")
         view = platform_ui.lease_view({"ok": True, "preview": preview}, now)
-        self.assertEqual([offset for offset, _ in view["ticks"]], [0, 91, 183])
-        self.assertEqual(view["ticks"][-1][1].isoformat(), preview["estimated_end_at"])
+        self.assertIsNone(view["now_position"])
+        self.assertEqual(view["ticks"][0].strftime("%d %H:%M"), "07 05:00")
+        self.assertTrue(view["slots"][0]["continues"])
+        self.assertEqual(view["slots"][0]["width"], 95)
+        self.assertEqual(len(view["markers"]), 1)
 
-    def test_every_segment_stays_visible_even_when_tiny(self):
-        result = {**self.RESULT, "waiting": [{**self.RESULT["waiting"][0], "requested_minutes": 1}] * 1
-                  + [{**self.RESULT["waiting"][1], "requested_minutes": 600}]}
-        self.assertTrue(all(1 <= slot["percent"] <= 100 for slot in platform_ui.lease_view(result, self.NOW)["slots"]))
+    def test_own_remaining_time_and_half_hour_rollover(self):
+        result = {**self.RESULT, "active": {**self.RESULT["active"], "own": True}, "waiting": []}
+        before = platform_ui.lease_view(result, self.NOW.replace(minute=29, second=59))
+        after = platform_ui.lease_view(result, self.NOW.replace(minute=30))
+        self.assertEqual(before["ticks"][1], after["ticks"][0])
+        self.assertEqual(after["markers"], [(37.5, "end", "1시간 30분 남음")])
 
-    def test_template_uses_width_classes_not_inline_styles(self):
+    def test_short_jobs_retain_minute_precision(self):
+        result = {"ok": True, "waiting": [{**self.RESULT["waiting"][0], "requested_minutes": 1}]}
+        slot, = platform_ui.lease_view(result, self.NOW)["slots"]
+        self.assertAlmostEqual(slot["width"], 100 / 240, places=4)
+
+    def test_template_keeps_relative_labels_off_axis_and_no_inline_styles(self):
         html = platform_ui.Jinja2Templates(directory=Path(platform_ui.__file__).resolve().parents[1] / "services/portal/templates")
         html.env.filters["minutes"] = platform_ui.humanize_minutes
         text = html.env.get_template("gpu_timeline.html").render(lease_view=platform_ui.lease_view(self.RESULT, self.NOW))
-        self.assertIn("slot-w-", text)
         self.assertNotIn("style=", text)
         self.assertIn("완두콩", text)
         self.assertIn('data-local-time="clock"', text)
-        self.assertIn("시작 예상", text)
-        self.assertEqual(text.count('data-local-time="axis"'), 3)
-        self.assertIn('datetime="2026-12-06T08:45:00+00:00"', text)
-        self.assertIn("1시간 45분 뒤", text)
-        self.assertIn("3시간 30분 뒤", text)
+        self.assertIn("약 2시간 뒤 시작", text)
+        axis = text.split('class="timeline-axis">')[1].split("</div>")[0]
+        self.assertEqual(axis.count('data-local-time="axis"'), 9)
+        self.assertNotIn("뒤", axis)
 
 
 if __name__ == "__main__":

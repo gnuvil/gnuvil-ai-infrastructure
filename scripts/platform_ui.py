@@ -100,21 +100,110 @@ def _who(item):
     return "나" if item.get("own") else (item.get("holder_name") or "다른 회원")
 
 
-def _timeline_ticks(now, horizon):
-    return [(offset, now.astimezone(timezone.utc) + timedelta(minutes=offset))
-            for offset in (0, horizon // 2, horizon)]
+def _timeline(view, result, now):
+    """Show four hours on a half-hour grid without rounding allocation boundaries."""
+    now = now.astimezone(timezone.utc)
+    preview = result.get("preview") or {}
+    focus = _instant(preview.get("estimated_start_at"))
+    window = timedelta(hours=4)
+    origin = now.replace(minute=now.minute // 30 * 30, second=0, microsecond=0)
+    if focus and focus >= origin + window:
+        focus = focus.astimezone(timezone.utc)
+        origin = focus.replace(minute=focus.minute // 30 * 30, second=0, microsecond=0)
+    cutoff = origin + window
+
+    def position(instant):
+        return round((instant - origin) / window * 100, 5)
+
+    def relative(instant):
+        minutes = ceil((instant - now).total_seconds() / 60)
+        return humanize_minutes(minutes) + " 뒤" if minutes > 0 else "지금"
+
+    view.update(ticks=[origin + timedelta(minutes=30 * i) for i in range(9)],
+                now=now, now_position=position(now) if now >= origin else None,
+                later=0, unknown=0, markers=[], has_preview=bool(focus),
+                has_reservations=bool(result.get("reservations")))
+    active = result.get("active")
+    ranges = []
+    if active:
+        end = _instant(active.get("expires_at")) if view["minutes_remaining"] else None
+        if not end and active.get("status") == "starting":
+            end = now + timedelta(minutes=active.get("allocated_minutes") or active["requested_minutes"])
+        if end:
+            ranges.append((now, end, "active", active))
+        else:
+            view["unknown"] += 1
+    for item in result.get("waiting") or []:
+        start = _instant(item.get("estimated_start_at"))
+        end = _instant(item.get("estimated_end_at"))
+        if start:
+            end = end or start + timedelta(minutes=item.get("estimated_minutes") or item["requested_minutes"])
+            ranges.append((start, end, "wait", item))
+        else:
+            view["unknown"] += 1
+    for item in result.get("reservations", []):
+        start, end = _instant(item.get("scheduled_at")), _instant(item.get("scheduled_end"))
+        if start and end:
+            ranges.append((start, end, "reserved", item))
+    if focus and (end := _instant(preview.get("estimated_end_at"))):
+        ranges.append((focus, end, "preview", preview))
+
+    # An unconfirmed startup estimate must not cover a protected reservation.
+    cursor = max(origin, now)
+    for start, end, role, item in sorted(ranges, key=lambda r: r[0]):
+        if start >= cutoff:
+            view["later"] += 1
+            continue
+        if role == "active" and not view["minutes_remaining"]:
+            end = min([end, *(s for s, _, other, _ in ranges if other != "active" and s >= now)])
+        left, right = max(cursor, start), min(end, cutoff)
+        if right <= left:
+            continue
+        cursor = right
+        own = item.get("own", False)
+        kind = "shared" if item.get("organization") else "mine" if own else role
+        estimated = role == "wait" or (role == "preview" and not item.get("scheduled_at")) or (
+            role == "active" and not view["minutes_remaining"])
+        minutes = item.get("estimated_minutes") or item.get("allocated_minutes") or item.get("requested_minutes")
+        view["slots"].append(dict(
+            kind=kind, role=role, own=own, name=item["service_name"], who="신청 미리보기" if role == "preview" else _who(item),
+            minutes=minutes or ceil((end - start).total_seconds() / 60), estimated=estimated,
+            short_minutes=ceil((end - left).total_seconds() / 60),
+            start=start, end=end, left=position(left), width=round(position(right) - position(left), 5),
+            until_start=relative(start), until_end=relative(end), continues=end > cutoff,
+        ))
+
+    slots = view["slots"]
+    target = next((s for s in slots if s["role"] == "preview"), None)
+    target = target or next((s for s in slots if s["own"] and s["role"] != "active"), None)
+    target = target or next((s for s in slots if s["own"]), None)
+    markers = view["markers"]
+    if target:
+        prefix = "약 " if target["estimated"] else ""
+        if target["role"] != "active":
+            markers.append((target["left"], "mine", prefix + target["until_start"] + " 시작"))
+        if not target["continues"]:
+            label = prefix + target["until_end"] + " 종료"
+            if target["role"] == "active":
+                label = prefix + humanize_minutes(ceil((target["end"] - now).total_seconds() / 60)) + " 남음"
+            markers.append((position(target["end"]), "end", label))
+    elif slots and not view["unknown"]:
+        first = slots[0]
+        if first["role"] == "active" and not first["continues"]:
+            markers.append((position(first["end"]), "end", "약 " + first["until_end"] + " 종료"))
+        elif first["role"] == "reserved" and first["start"] > now:
+            markers.append((first["left"], "end", first["until_start"] + " 예약 시작"))
 
 
 def lease_view(result, now=None):
     """Presentation-only numbers for the lease card, its timeline and the header pill."""
-    view = {"minutes_remaining": None, "progress": None, "slots": [], "horizon": 0, "mine": [], "next": None}
+    view = {"minutes_remaining": None, "progress": None, "slots": [], "mine": [], "next": None}
     if not result or not result.get("ok"):
         return view
     now = now or datetime.now(timezone.utc)
     active, waiting = result.get("active"), result.get("waiting") or []
     view["next"] = waiting[0] if waiting else None
     view["mine"] = [(position, lease) for position, lease in enumerate(waiting, 1) if lease.get("own")]
-    blocks = []
     view["shared_windows"] = result.get("shared_windows", [])
     view["has_shared"] = any(item.get("organization") for item in [active or {}, *result.get("reservations", [])])
     if active:
@@ -123,74 +212,7 @@ def lease_view(result, now=None):
             view["minutes_remaining"] = max(0, ceil((expires - now).total_seconds() / 60))
             if started and expires > started:
                 view["progress"] = min(100, max(0, round((now - started) / (expires - started) * 100)))
-        length = view["minutes_remaining"] if view["minutes_remaining"] is not None else active.get("requested_minutes", 0)
-        blocks.append({"kind": "shared" if active.get("organization") else "mine" if active.get("own") else "active", "length": max(1, length),
-                       "title": f"{active.get('service_name')} · {_who(active)} · 사용 중", "name": active.get("service_name"),
-                       "who": _who(active), "note": "사용 중", "minutes": None,
-                       "ends_at": active.get("expires_at") if view["minutes_remaining"] is not None else None})
-    for position, lease in enumerate(waiting, 1):
-        kind = "mine" if lease.get("own") else ("wait" if position % 2 else "wait alt")
-        asked = humanize_minutes(lease.get("requested_minutes"))
-        blocks.append({"kind": kind, "length": max(1, lease.get("requested_minutes", 0)),
-                       "title": f"{position}번째 · {lease.get('service_name')} · {_who(lease)} · {asked}",
-                       "name": lease.get("service_name"), "who": _who(lease), "note": f"{position}번째 대기",
-                       "minutes": lease.get("requested_minutes"), "starts_at": lease.get("estimated_start_at")})
-    preview = result.get("preview")
-    if result.get("reservations") or preview:
-        # Plot real clock positions when reservations introduce gaps in the FIFO forecast.
-        ranges = []
-        if active and view["minutes_remaining"] and expires:
-            ranges.append((now, expires, blocks[0]))
-        for lease, block in zip(waiting, blocks[1:] if active else blocks):
-            start, end = _instant(lease.get("estimated_start_at")), _instant(lease.get("estimated_end_at"))
-            if start and end:
-                ranges.append((start, end, {**block, "minutes": lease["estimated_minutes"]}))
-        for lease in result.get("reservations", []):
-            start, end = _instant(lease.get("scheduled_at")), _instant(lease.get("scheduled_end"))
-            if start and end:
-                ranges.append((start, end, {"kind": "shared" if lease.get("organization") else "reserved", "name": lease["service_name"], "who": _who(lease),
-                                           "starts_at": lease["scheduled_at"], "ends_at": lease["scheduled_end"],
-                                           "title": f"{lease['service_name']} · {_who(lease)} · 시간 지정 예약"}))
-        horizon = min(720, max([120, *(ceil((end - now).total_seconds() / 60) for _, end, _ in ranges)]))
-        if preview and preview.get("estimated_start_at"):
-            start, end = _instant(preview["estimated_start_at"]), _instant(preview["estimated_end_at"])
-            ranges.append((start, end, {"kind": "preview", "name": preview["service_name"], "who": "신청 미리보기",
-                                       "starts_at": preview["estimated_start_at"], "ends_at": preview["estimated_end_at"],
-                                       "minutes": preview["estimated_minutes"], "title": "신청 미리보기 · 확정 전"}))
-            horizon = max(horizon, ceil((end - now).total_seconds() / 60))
-            view["has_preview"] = True
-        cutoff, cursor = now + timedelta(minutes=horizon), now
-        view["horizon"] = horizon
-        view["ticks"] = _timeline_ticks(now, horizon)
-        view["has_reservations"] = bool(result.get("reservations"))
-
-        def append_slot(start, end, block):
-            percent = round((end - start).total_seconds() * 100 / (horizon * 60))
-            view["slots"].append({**block, "percent": max(1, percent)})
-
-        free = {"kind": "free", "title": "표시할 사용권 없음"}
-        for start, end, block in sorted(ranges, key=lambda item: item[0]):
-            if start >= cutoff:
-                break
-            end, start = min(end, cutoff), max(start, cursor)
-            if end <= start:
-                continue
-            if cursor < start:
-                append_slot(cursor, start, free)
-            append_slot(start, end, block)
-            cursor = end
-        if cursor < cutoff:
-            append_slot(cursor, cutoff, free)
-        return view
-    # Show at least two hours so a short reservation does not look like a full day.
-    booked = sum(block["length"] for block in blocks)
-    view["horizon"] = horizon = max(120, booked)
-    view["ticks"] = _timeline_ticks(now, horizon)
-    if booked < horizon:
-        blocks.append({"kind": "free", "length": horizon - booked, "title": "예약 없음"})
-    for block in blocks:
-        # Whole percents are enough: segments grow in proportion, so rounding never leaves a gap.
-        view["slots"].append({**block, "percent": max(1, round(block["length"] * 100 / horizon))})
+    _timeline(view, result, now)
     return view
 
 

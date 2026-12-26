@@ -1,25 +1,41 @@
-{# The reservation board: who holds the GPU now and which requests follow.
-   Strict CSP forbids inline styles, so each segment's width is a slot-w-<percent> class. #}
-{% if lease_view.slots|rejectattr('kind', 'equalto', 'free')|list %}
-<figure class="stack-sm" aria-label="GPU 예약 타임라인">
-  <ol class="timeline" aria-label="지금부터 {{ lease_view.horizon|minutes }} 동안의 GPU 일정">
-    {% for slot in lease_view.slots %}
-    <li class="slot slot-{{ slot.kind }} slot-w-{{ slot.percent }}" title="{{ slot.title }}">
-      {% if slot.kind != 'free' %}
-      <span class="slot-name">{{ slot.name }}</span>
-      <span class="slot-meta">{{ slot.who }}{% if slot.minutes %} · {{ slot.minutes|minutes }}{% endif %}{% if slot.kind == 'preview' %} · <time data-local-time="clock" datetime="{{ slot.starts_at }}">{{ slot.starts_at }}</time>–<time data-local-time="clock" datetime="{{ slot.ends_at }}">{{ slot.ends_at }}</time>{% elif slot.kind == 'reserved' %} · 시간 지정{% elif slot.ends_at %} · <time data-local-time="clock" datetime="{{ slot.ends_at }}">{{ slot.ends_at }}</time>까지{% elif slot.starts_at %} · <time data-local-time="clock" datetime="{{ slot.starts_at }}">{{ slot.starts_at }}</time> 시작 예상{% endif %}</span>
-      {% else %}<span class="sr-only">표시할 사용권 없음</span>{% endif %}
-    </li>
+{% macro clock(instant, mode='clock') -%}
+<time data-local-time="{{ mode }}" datetime="{{ instant.isoformat() }}">{{ instant.strftime("%H:%M") }} UTC</time>
+{%- endmacro %}
+{% if lease_view.slots or lease_view.later or lease_view.unknown %}
+<figure class="stack-sm gpu-board" aria-label="GPU 예약 타임라인">
+  <div class="board-heading"><strong>GPU 예약 일정</strong><span class="muted small">{% if lease_view.now_position is none %}{{ clock(lease_view.ticks[0], 'compact') }}부터 · {% endif %}4시간 보기</span></div>
+  <div class="timeline" data-timeline>
+    {% if lease_view.now_position is not none %}
+    <span class="boundary boundary-now" data-left="{{ lease_view.now_position }}"><b>지금 {{ clock(lease_view.now, 'axis') }}</b></span>
+    {% endif %}
+    {% for left, tone, label in lease_view.markers %}
+    <span class="boundary boundary-{{ tone }}" data-left="{{ left }}"><b>{{ label }}</b></span>
     {% endfor %}
-  </ol>
-  <div class="timeline-axis">
-    {% for offset, instant in lease_view.ticks %}
-    <span>
-      <time data-local-time="axis" datetime="{{ instant.isoformat() }}">{{ instant.strftime("%H:%M") }} UTC</time>
-      {% if offset %}{{ offset|minutes }} 뒤{% else %}지금{% endif %}
-    </span>
-    {% endfor %}
+    <ol aria-label="GPU 작업 시간">
+      {% for slot in lease_view.slots %}
+      <li>
+        <button type="button" class="slot slot-{{ slot.kind }}" data-left="{{ slot.left }}" data-width="{{ slot.width }}"
+                aria-label="{{ slot.name }} · {{ slot.who }} · {{ slot.minutes|minutes }} 상세 정보">
+          <span class="slot-name">{% if slot.own %}<span class="slot-owner">내 작업 · </span>{% endif %}{{ slot.name }}<span class="slot-length"> · {{ slot.minutes|minutes }}</span></span>
+          <span class="slot-short">{{ slot.short_minutes|minutes }}</span>
+          <span class="slot-meta">{% if slot.role == 'active' %}{{ slot.who }} · {{ clock(slot.end, 'axis') }}까지{% else %}{{ clock(slot.start, 'axis') }} – {{ clock(slot.end, 'axis') }}{% endif %}{% if slot.estimated %} 예상{% endif %}</span>
+          {% if slot.continues %}<span class="slot-more" aria-label="이후에도 계속">→</span>{% endif %}
+        </button>
+        <div class="slot-detail">
+          <strong>{{ slot.name }} · {{ slot.who }} · {{ slot.minutes|minutes }}</strong>
+          <div>{% if slot.role == 'active' %}사용 중{% else %}{{ clock(slot.start) }} –{% endif %} {{ clock(slot.end) }}{% if slot.estimated %} 예상{% endif %}</div>
+          {% if slot.role != 'active' %}{{ slot.until_start }} 시작 · {% endif %}{{ slot.until_end }} 종료
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
   </div>
+  <div class="timeline-axis">
+    {% for instant in lease_view.ticks %}<span>{{ clock(instant, 'axis') }}</span>{% endfor %}
+  </div>
+  {% if lease_view.later or lease_view.unknown %}
+  <div class="muted small">{% if lease_view.later %}이후 일정 {{ lease_view.later }}건{% endif %}{% if lease_view.later and lease_view.unknown %} · {% endif %}{% if lease_view.unknown %}시각 미정 {{ lease_view.unknown }}건{% endif %}</div>
+  {% endif %}
   <figcaption class="legend"><span class="key-active">사용 중</span><span class="key-wait">일반 대기 예상</span>{% if lease_view.has_reservations %}<span class="key-reserved">시간 지정 예약</span>{% endif %}{% if lease_view.has_preview %}<span class="key-preview">신청 미리보기</span>{% endif %}{% if lease_view.has_shared %}<span class="key-shared">동아리 공용</span>{% endif %}<span class="key-mine">내 사용권·요청</span><span>표시할 일정 없음</span></figcaption>
 </figure>
 {% endif %}
