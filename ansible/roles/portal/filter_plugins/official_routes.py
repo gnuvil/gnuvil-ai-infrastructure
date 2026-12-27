@@ -10,7 +10,7 @@ def official_routes(project_root, domain):
     services = yaml.safe_load((root / "configs/portal.yaml").read_text())["services"]
     routes = {}
     ports = set()
-    # Only these existing integrations can opt in without changing portal URLs.
+    # Compatibility for sites with host-keyed token files and pre-transition catalogs.
     legacy = {
         "comfyui": "comfyui.gnuvil.org", "studio": "ai-studio.gnuvil.org",
         "bitda": "bitda.gnuvil.org", "llamacpp": "llamacpp.gnuvil.org",
@@ -18,7 +18,9 @@ def official_routes(project_root, domain):
     }
     for name, service in services.items():
         host = f"{name}.{domain}"
-        if name not in legacy and service.get("url") != f"https://{host}":
+        if not (service.get("url") == f"https://{host}"
+                or (name in legacy and service.get("url") == f"https://{legacy[name]}")
+                or (name == "comfyui" and service.get("url") is None)):
             continue
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", name) or name in {
             "auth", "default", "include", "hostnames", "volatile",

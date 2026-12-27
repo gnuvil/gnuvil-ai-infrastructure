@@ -1,7 +1,7 @@
 # 빚다 (bitda) — 그림 한 장을 3D 캐릭터로
 
 캐릭터 일러스트 한 장을 올리면 배경 분리 → 3D 형태 → 텍스처 → 자동 리깅 → 미리보기 렌더까지 한 번에 만든다.
-GPU 사용권(lease)으로 켜지는 웹 서비스이며 `https://bitda.gnuvil.org`에서 사용권을 가진 회원만 접속한다.
+GPU 사용권(lease)으로 켜지는 웹 서비스이며 `https://bitda.ai.gnuvil.org`에서 사용권을 가진 회원만 접속한다.
 한 번에 한 작업만 V100에서 실행하고, 회원당 진행 중 작업은 3개까지 대기열에 올릴 수 있다.
 
 | 단계 | 모델 / 도구 | env | V100 실측 (고품질) |
@@ -61,8 +61,8 @@ sudo make build SERVICE=bitda
 신원 토큰과 게이트웨이:
 
 1. `/etc/gnuvil-ai/bitda-identity-token`에 무작위 토큰(32자 이상)을 넣는다. 소유 root, 그룹 1000, 0440 (Ansible은 빈 파일만 만든다).
-2. `/etc/gnuvil-ai/builtin-gpu-identity-map.conf`에 `bitda.gnuvil.org "<같은 토큰>";` 줄을 추가하고 게이트웨이를 다시 읽힌다.
-3. DNS `bitda.gnuvil.org`와 NPM 프록시 호스트(→ `192.168.50.14:8092`, Authentik forward auth)를 다른 GPU 호스트와 같게 만든다.
+2. `/etc/gnuvil-ai/builtin-gpu-identity-map.conf`에 `bitda "<같은 토큰>";` 줄을 추가하고 게이트웨이를 다시 읽힌다.
+3. [공식 서비스 게이트웨이](../../docs/official-gateway.md)에서 공통 인증과 GPU 사용권 검사를 확인한다. 전환 기간에는 기존 `bitda.gnuvil.org`도 유지한다.
 4. 사용권이 없는 시간에 controller와 portal을 재시작해 새 GPU 정책과 포털 카드를 읽힌다.
 
 ## 확인

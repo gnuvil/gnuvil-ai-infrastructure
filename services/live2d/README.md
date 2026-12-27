@@ -15,8 +15,8 @@
 ## 접속 경로
 
 ```
-브라우저 → Cloudflare → NPM(192.168.50.8, Authentik forward auth) → 게이트웨이 192.168.50.14:8092
-  (server_name live2d.gnuvil.org, GPU 사용권 검사 없음) → 127.0.0.1:8196
+브라우저 → NPM(192.168.50.8, Authentik forward auth) → 게이트웨이 192.168.50.14:8092
+  (server_name live2d.ai.gnuvil.org, GPU 사용권 검사 없음) → 127.0.0.1:8196
 ```
 
 게이트웨이는 `X-Authentik-Uid` 헤더가 없는 요청과 GET·HEAD 이외의 요청을 거절합니다.
@@ -33,13 +33,7 @@ sudo docker compose --profile live2d up -d live2d
 curl -fsS http://127.0.0.1:8196/healthz
 ```
 
-`restart: "no"`이므로 VM을 재부팅한 뒤에는 `up -d`를 다시 실행합니다. 게이트웨이 설정은 portal role의
-`member-gateway-builtin.conf.j2`에 들어 있으므로 Playbook 적용(또는 같은 내용 반영 후 `nginx -t`와 reload)이 필요합니다.
-
-NPM과 DNS:
-
-- 프록시 호스트 `live2d.gnuvil.org` → `http://192.168.50.14:8092`, SSL, ai-studio와 같은 Authentik forward auth
-- DNS `live2d.gnuvil.org` 레코드
+`restart: "no"`이므로 VM을 재부팅한 뒤에는 `up -d`를 다시 실행합니다. 신규 주소는 [공식 서비스 게이트웨이](../../docs/official-gateway.md)의 DNS 전용 와일드카드와 NPM 공통 인증을 사용합니다. 기존 `live2d.gnuvil.org`도 전환 기간에 유지합니다.
 
 ## 업데이트
 

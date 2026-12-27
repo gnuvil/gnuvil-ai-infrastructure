@@ -31,6 +31,8 @@ class OfficialGatewayTests(unittest.TestCase):
     def test_alias_policy(self):
         config = render(ROOT).split("# Official services only.")[1]
         self.assertIn('if ($official_service = "") { return 404; }', config)
+        self.assertIn("map $official_service $official_identity_token", config)
+        self.assertIn("default $official_legacy_token;", config)
         self.assertIn("studio ai-studio.gnuvil.org;", config)
         self.assertIn("studio 127.0.0.1:8190;", config)
         self.assertIn("auth_request /_builtin_lease_auth;", config)

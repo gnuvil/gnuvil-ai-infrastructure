@@ -3,7 +3,7 @@
 채팅형 이미지·영상 생성 UI(React)와 FastAPI 백엔드를 한 컨테이너로 묶은 CPU 전용 서비스다. 생성은 같은 Compose 프로젝트의 `comfyui` 서비스(GPU)에 HTTP/WebSocket으로 맡긴다. GPU·Docker 소켓은 연결하지 않는다.
 
 - 소스: `app/`은 Local Image AI Studio 커밋 `96301e2`의 스냅숏이다(LLM 에이전트·스토리보드·자동 마스크 제외). 이미지 태그도 이 커밋으로 고정한다.
-- Studio의 호스트 포트는 `192.168.50.14:8190`에 바인딩되며 Portal 링크는 `https://ai-studio.gnuvil.org`를 가리킨다. Studio 자체는 인증을 제공하지 않는다. **배포 전에** PVE 방화벽에서 AI VM TCP 8190에 대한 NPM(`192.168.50.8`)의 접근만 허용하고 다른 출발지는 차단한다. NPM에서 해당 도메인을 `192.168.50.14:8190`으로 연결하고 Authentik Forward Auth, 회원 그룹 접근 제어와 WebSocket을 구성한다. NPM 경유 접근 및 비신뢰 호스트의 직접 접근 차단을 모두 확인한다. 이 저장소 변경만으로 방화벽이나 Authentik 연동이 완료되는 것은 아니다.
+- 포털은 `https://studio.ai.gnuvil.org`를 사용한다. 기존 `ai-studio.gnuvil.org`도 전환 기간에 유지한다. NPM에서 회원 인증 후 AI Lab 게이트웨이(`192.168.50.14:8092`)가 ComfyUI 사용권을 확인하고 `127.0.0.1:8190`으로 전달한다. 직접 노출을 차단하고 WebSocket 연결을 확인한다.
 - GPU 정책에서 `comfyui` 그룹의 동반 서비스(`companions: [studio]`)라 ComfyUI와 함께 켜지고 꺼진다. 포털의 두 카드가 같은 그룹을 제어한다. Controller는 호스트 전용 Unix Socket으로 Studio의 대기·실행·후처리 및 변경 요청을 먼저 확인하고 신규 변경 요청을 차단한 다음 ComfyUI를 drain한다. 어느 쪽이 바쁘거나 확인되지 않으면 종료하지 않고 이미 drain한 서비스를 resume한다.
 
 ## 갤러리
