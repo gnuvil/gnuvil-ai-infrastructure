@@ -1,4 +1,5 @@
 import re
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,10 +7,12 @@ from pathlib import Path
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from ansible.roles.portal.filter_plugins.official_routes import official_routes
-
 
 ROOT = Path(__file__).resolve().parents[1]
+# The installed ansible package can shadow the repository's ansible/ directory.
+official_routes = runpy.run_path(
+    str(ROOT / "ansible/roles/portal/filter_plugins/official_routes.py")
+)["official_routes"]
 DOMAIN = "ai.gnuvil.org"
 
 
