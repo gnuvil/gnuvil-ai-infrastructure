@@ -46,6 +46,7 @@ platform_discord_bot_enabled: null
 platform_update_enabled: false
 member_gateway_enabled: false
 member_gateway_builtin_gpu: false
+member_gateway_official: true
 member_gateway_bind: 127.0.0.1
 member_gateway_npm_ip: 127.0.0.1
 member_gateway_domain: ""

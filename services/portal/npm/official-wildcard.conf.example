@@ -1,0 +1,67 @@
+# NPM Advanced, *.ai.gnuvil.org only. Force SSL and preserve original Host.
+if ($host !~ "^[a-z][a-z0-9-]{0,47}\.ai\.gnuvil\.org$") { return 404; }
+client_max_body_size 32m;
+proxy_buffers 8 16k;
+proxy_buffer_size 32k;
+port_in_redirect off;
+
+location ^~ /outpost.goauthentik.io/ {
+    if ($host != auth.ai.gnuvil.org) { return 404; }
+    proxy_pass http://192.168.50.5:9000;
+    proxy_set_header Host auth.ai.gnuvil.org;
+    proxy_set_header X-Forwarded-Host auth.ai.gnuvil.org;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Original-URL https://auth.ai.gnuvil.org$request_uri;
+    proxy_set_header X-Original-URI "";
+    proxy_set_header Authorization "";
+}
+
+location = /_official_auth {
+    internal;
+    proxy_pass http://192.168.50.5:9000/outpost.goauthentik.io/auth/nginx;
+    proxy_pass_request_body off;
+    proxy_pass_request_headers off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Cookie $http_cookie;
+    proxy_set_header Host auth.ai.gnuvil.org;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Original-URL https://$host$request_uri;
+}
+
+location @official_login {
+    internal;
+    add_header Set-Cookie $official_cookie;
+    return 302 https://auth.ai.gnuvil.org/outpost.goauthentik.io/start?rd=https://$host$request_uri;
+}
+
+location / {
+    if ($host = auth.ai.gnuvil.org) { return 404; }
+    auth_request /_official_auth;
+    error_page 401 = @official_login;
+    auth_request_set $official_cookie $upstream_http_set_cookie;
+    add_header Set-Cookie $official_cookie;
+    auth_request_set $official_uid $upstream_http_x_authentik_uid;
+    auth_request_set $official_groups $upstream_http_x_authentik_groups;
+    auth_request_set $official_user $upstream_http_x_authentik_username;
+    auth_request_set $official_name $upstream_http_x_authentik_name;
+    proxy_set_header X-Authentik-Uid $official_uid;
+    proxy_set_header X-Authentik-Groups $official_groups;
+    proxy_set_header X-Authentik-Username $official_user;
+    proxy_set_header X-Authentik-Name $official_name;
+    include /data/nginx/custom/ai-gnuvil-platform-identity.conf;
+    proxy_set_header Cookie "";
+    proxy_hide_header Set-Cookie;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    proxy_pass http://192.168.50.14:8092;
+}
