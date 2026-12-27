@@ -89,14 +89,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(service_spec("comfyui", self.policy["services"]["comfyui"])["companion_probe_sockets"],
                          ["/run/gnuvil-studio/lifecycle.sock"])
 
-    def test_primary_service_links_and_legacy_llamacpp_cors(self):
-        for key in ("studio", "llamacpp", "bitda", "live2d"):
+    def test_language_models_have_no_web_gateway(self):
+        for key in ("studio", "bitda", "live2d"):
             self.assertEqual(self.portal["services"][key]["url"], f"https://{key}.ai.gnuvil.org")
-        self.assertIsNone(self.portal["services"]["comfyui"]["url"])
+        from service_config import load_portal
+        services = load_portal(ROOT / "configs/portal.yaml")["services"]
+        for key in ("comfyui", "llamacpp", "strata", "polystrata"):
+            self.assertIsNone(services[key]["url"])
         command = load_yaml(ROOT / "services/llamacpp/compose.yaml")["services"]["llamacpp"]["command"]
-        origins = command[command.index("--cors-origins") + 1].rstrip("}").split(",")
-        self.assertIn("https://llamacpp.ai.gnuvil.org", origins)
-        self.assertIn("https://llamacpp.gnuvil.org", origins)
+        self.assertIn("--no-ui", command)
+        self.assertNotIn("--cors-origins", command)
 
     def test_two_cards_can_control_one_registered_gpu_group(self):
         self.portal["services"]["second-card"] = dict(self.portal["services"]["comfyui"])
@@ -899,35 +901,18 @@ class WebTests(unittest.TestCase):
         return {**headers, "X-Platform-Identity-Token": token, "X-Authentik-Uid": "member",
                 "X-Authentik-Groups": "gnuvil-members"}
 
-    def test_polystrata_uses_active_model_vision_capability(self):
-        import httpx
-        import strata_ui
-        headers = self.model_headers(csrf=True)
-        self.request.side_effect = None
-        self.request.return_value = {"ok": True, "active": {"builtin_key": "polystrata", "status": "ready", "own": True}}
-        for enabled in (False, True):
-            row = {"id": "gemma", "status": "loaded", "context": 131072, "backend": "gemma4", "multimodal": enabled}
-            doc = {"current": "gemma", "models": [row], "switching": None, "active": False}
-            client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=doc)))
-            with patch.object(strata_ui, "POLY_KEY") as key, patch.object(httpx, "AsyncClient", return_value=client):
-                key.read_text.return_value = "server-only"
-                result = self.client.get("/polystrata/health", headers=headers)
-            self.assertEqual(result.status_code, 200)
-            self.assertIs(result.json()["images"], enabled)
-
     def test_polystrata_model_switch_lease_csrf_and_secret(self):
         import httpx
-        import strata_ui
         headers = self.model_headers(csrf=True)
         self.request.side_effect = None
         lease = {"builtin_key": "polystrata", "status": "starting"}
         self.request.return_value = {"ok": True, "active": lease}
-        url = "/polystrata/api/models/load"
-        self.assertEqual(self.client.get("/polystrata/api/models", headers=headers).status_code, 403)
+        url = "/llm-test/polystrata/load"
+        self.assertEqual(self.client.get("/llm-test/polystrata/models", headers=headers).status_code, 403)
         self.assertEqual(self.client.post(url, headers=headers, json={}).status_code, 403)
         lease["status"] = "ready"
         self.assertEqual(self.client.post(url, headers=self.headers, json={}).status_code, 403)
-        self.assertEqual(self.client.post("/polystrata/api/models/unload", headers=headers, json={}).status_code, 404)
+        self.assertEqual(self.client.post("/llm-test/polystrata/models/unload", headers=headers, json={}).status_code, 404)
         self.assertEqual(self.client.post(url, headers=headers, json={"model": "a"*1025}).status_code, 413)
 
         def relay(request):
@@ -938,47 +923,64 @@ class WebTests(unittest.TestCase):
             return httpx.Response(202, json={"switching": "test"})
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(relay))
-        with patch.object(strata_ui, "POLY_KEY") as key, patch.object(httpx, "AsyncClient", return_value=client):
-            key.read_text.return_value = "server-only"
+        with patch.object(Path, "read_text", return_value="server-only"), patch.object(httpx, "AsyncClient", return_value=client):
             response = self.client.post(url, headers=headers, json={"model": "test"})
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json(), {"switching": "test"})
 
-    def test_strata_routes_require_lease_and_block_server_controls(self):
-        headers = self.model_headers(csrf=True)
-        self.request.side_effect = None
-        self.request.return_value = {"ok": False}
-        for path in ("", "health", "web/app.js"):
-            self.assertEqual(self.client.get("/strata/" + path, headers=headers).status_code, 403)
-        self.assertEqual(self.client.post("/strata/v1/chat/completions", headers=headers, json={}).status_code, 403)
-        self.assertEqual(self.request.call_args.args[0]["data"], {"id": "strata"})
-        self.assertEqual(self.request.call_args.args[0]["action"], "platform-builtin-gpu-access")
-        self.request.return_value = {"ok": True, "active": {"builtin_key": "strata", "status": "starting"}}
-        self.assertEqual(self.client.get("/strata/", headers=headers).status_code, 403)
-        self.request.return_value["active"]["status"] = "ready"
-        for path in ("unload", "config", "settings", "resume", "drain"):
-            self.assertEqual(self.client.post("/strata/" + path, headers=headers, json={}).status_code, 404)
-        self.assertEqual(self.client.get("/strata/web/index.html", headers=headers).status_code, 404)
-
-    def test_strata_chat_stream_does_not_forward_browser_credentials(self):
+    def test_llm_model_list_and_test_boundaries(self):
         import httpx
-        import strata_ui
         headers = self.model_headers(csrf=True)
         self.request.side_effect = None
-        self.request.return_value = {"ok": True, "active": {"builtin_key": "strata", "status": "ready", "own": True}}
-        def relay(request):
-            self.assertEqual(str(request.url), "http://strata:8092/v1/chat/completions")
-            self.assertEqual(request.headers["authorization"], "Bearer server-only")
-            for key in ("cookie", "x-portal-token", "x-authentik-uid", "x-csrf-token"):
-                self.assertNotIn(key, request.headers)
-            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=b"data: [DONE]\n\n")
-        client = httpx.AsyncClient(transport=httpx.MockTransport(relay))
-        with patch.object(strata_ui, "KEY") as key, patch.object(httpx, "AsyncClient", return_value=client):
-            key.read_text.return_value = "server-only"
-            response = self.client.post("/strata/v1/chat/completions", headers=headers, json={"stream": True})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.text, "data: [DONE]\n\n")
-        self.assertTrue(client.is_closed)
+        self.assertEqual(self.client.get("/llm-test/studio/models", headers=headers).status_code, 404)
+        for service in ("llamacpp", "strata", "polystrata"):
+            self.request.return_value = {"ok": True, "active": {"builtin_key": service, "status": "ready"}}
+            url = f"/llm-test/{service}"
+            def models(request):
+                self.assertEqual(request.url.path, "/api/models" if service == "polystrata" else "/v1/models")
+                self.assertNotIn("cookie", request.headers)
+                return httpx.Response(200, json={"models" if service == "polystrata" else "data": [{"id": "m"}]})
+            client = httpx.AsyncClient(transport=httpx.MockTransport(models))
+            with patch.object(Path, "read_text", return_value="internal"), patch.object(httpx, "AsyncClient", return_value=client):
+                response = self.client.get(url + "/models", headers=headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(client.is_closed)
+            self.assertEqual(self.client.post(url + "/run", headers=self.headers, json={}).status_code, 403)
+            self.assertEqual(self.client.post(url + "/run", headers=headers, json={"model": "m", "prompt": "x"*4001}).status_code, 400)
+            self.assertEqual(self.client.post(url + "/run", headers=headers, json={"model": "m", "prompt": "x"*33000}).status_code, 413)
+            self.assertEqual(self.client.get(url + "/admin", headers=headers).status_code, 404)
+
+    def test_api_test_uses_session_and_limits_requests(self):
+        import httpx
+        headers = self.model_headers(csrf=True)
+        self.request.side_effect = None
+        for service, port in (("strata", 8092), ("polystrata", 8093), ("llamacpp", 8080)):
+            url = f"/llm-test/{service}"
+            self.assertEqual(self.client.get(f"/{service}/", headers=headers).status_code, 404)
+            self.request.return_value = {"ok": False}
+            self.assertEqual(self.client.get(url + "/models", headers=headers).status_code, 403)
+            lease = {"builtin_key": "other", "status": "ready"}
+            self.request.return_value = {"ok": True, "active": lease}
+            self.assertEqual(self.client.post(url + "/run", headers=headers, json={}).status_code, 403)
+            lease["builtin_key"] = service
+            self.assertIn('id="api-test"', self.client.get(f"/services/{service}", headers=headers).text)
+            self.assertEqual(self.client.post(url + "/run", headers=headers, json={"model": "m"}).status_code, 400)
+            def relay(request):
+                self.assertEqual(str(request.url), f"http://{service}:{port}/v1/chat/completions")
+                self.assertEqual(request.headers.get("authorization"), None if service == "llamacpp" else "Bearer internal")
+                self.assertNotIn("cookie", request.headers)
+                self.assertNotIn("x-portal-token", request.headers)
+                doc = json.loads(request.content)
+                self.assertTrue(doc["stream"])
+                self.assertEqual(doc["max_tokens"], 512)
+                self.assertEqual(doc["messages"], [{"role": "user", "content": "안녕"}])
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="data: [DONE]\n\n")
+            client = httpx.AsyncClient(transport=httpx.MockTransport(relay))
+            with patch.object(Path, "read_text", return_value="internal"), patch.object(httpx, "AsyncClient", return_value=client):
+                response = self.client.post(url + "/run", headers=headers,
+                                            json={"model": "m", "prompt": "안녕", "max_tokens": 999999})
+            self.assertEqual(response.text, "data: [DONE]\n\n")
+            self.assertTrue(client.is_closed)
 
     def test_strata_request_available_after_memory_upgrade(self):
         self.data["services"]["strata"] = {"state": "stopped"}

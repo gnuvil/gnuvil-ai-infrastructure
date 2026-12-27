@@ -2,22 +2,11 @@ FROM nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:e542739fcaa4f45da5add8c4cf57697
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates cmake curl git build-essential python3 \
+    ca-certificates cmake git build-essential python3 \
     && rm -rf /var/lib/apt/lists/*
 RUN git init /opt/llama.cpp && git -C /opt/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git \
     && git -C /opt/llama.cpp fetch --depth 1 origin 7b9a6d7ec0d29416186e768d3e8c3800f7f06821 \
     && git -C /opt/llama.cpp checkout --detach FETCH_HEAD
-# The official UI from the same commit avoids running Vite/Rolldown on Ivy Bridge.
-COPY ui-b13098.sha256 /tmp/ui-b13098.sha256
-RUN curl --fail --silent --show-error --location --retry 3 \
-      https://github.com/ggml-org/llama.cpp/releases/download/b13098/llama-b13098-ui.tar.gz \
-      --output /tmp/llama-b13098-ui.tar.gz \
-    && cd /tmp && sha256sum --check ui-b13098.sha256 \
-    && mkdir -p /opt/llama.cpp/ui/apps/chat/dist \
-    && tar -xzf llama-b13098-ui.tar.gz --strip-components=1 \
-       -C /opt/llama.cpp/ui/apps/chat/dist \
-    && test -s /opt/llama.cpp/ui/apps/chat/dist/index.html \
-    && rm /tmp/llama-b13098-ui.tar.gz /tmp/ui-b13098.sha256
 ARG LLAMACPP_BUILD_JOBS=4
 RUN mkdir -p /tmp/cuda-link \
     && test -f /usr/local/cuda/lib64/stubs/libcuda.so \
@@ -30,7 +19,6 @@ RUN mkdir -p /tmp/cuda-link \
     -DGGML_CPU_ALL_VARIANTS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
     && cmake --build /opt/llama.cpp/build --config Release --target llama-server -j "$LLAMACPP_BUILD_JOBS" \
     && test -x /opt/llama.cpp/build/bin/llama-server \
-    && test -s /opt/llama.cpp/build/ui/apps/chat/ui.cpp \
     && rm -rf /tmp/cuda-link
 RUN apt-get update && apt-get install -y --no-install-recommends python3-aiohttp \
     && rm -rf /var/lib/apt/lists/*

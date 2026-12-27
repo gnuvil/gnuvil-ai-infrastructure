@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 import httpx
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from platform_state import API_KEY_PATTERN
@@ -118,7 +118,7 @@ def extract_api_key(headers):
     return candidate
 
 
-def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None, secret_paths=None):
+def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None, secret_paths=None, portal_call=None):
     def read_backend_key(service):
         path = (secret_paths or DEFAULT_SECRETS).get(service)
         if path is None:
@@ -180,6 +180,9 @@ def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None,
                 buf.extend(chunk)
             body = bytes(buf)
 
+        return await relay(request, service, f"/v1/{endpoint}", body, auth_result)
+
+    async def relay(request, service, path, body, auth_result):
         upstream_headers = {}
         if service in ("strata", "polystrata"):
             backend_key = read_backend_key(service)
@@ -203,7 +206,7 @@ def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None,
 
         client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(1800, connect=5))
         upstream_base = (upstreams or DEFAULT_UPSTREAMS)[service].rstrip("/")
-        target_url = f"{upstream_base}/v1/{endpoint}"
+        target_url = upstream_base + path
         upstream_req = client.build_request(request.method, target_url, content=body, headers=upstream_headers)
         try:
             result = await client.send(upstream_req, stream=True)
@@ -216,7 +219,8 @@ def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None,
         if result.headers.get("x-gnuvil-chat-logging") == "on":
             reply_headers["X-Gnuvil-Chat-Logging"] = "on"
 
-        if result.status_code == 200 and kind in {"text/event-stream", "application/json"}:
+        accepted = result.status_code == 200 or (path == "/api/models/load" and result.status_code == 202)
+        if accepted and kind in {"text/event-stream", "application/json"}:
             async def chunks():
                 try:
                     async for data in result.aiter_bytes():
@@ -225,7 +229,7 @@ def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None,
                     await result.aclose()
                     await client.aclose()
 
-            return StreamingResponse(chunks(), status_code=200, media_type=kind, headers=reply_headers)
+            return StreamingResponse(chunks(), status_code=result.status_code, media_type=kind, headers=reply_headers)
 
         try:
             if result.status_code in PASSTHROUGH_ERROR_CODES and kind == "application/json":
@@ -253,3 +257,62 @@ def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None,
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"], include_in_schema=False)
     async def unknown_api_route():
         return api_error(404, "지원하지 않는 API 경로입니다.", "not_found_error")
+
+    if portal_call is None:
+        return
+
+    # Browser tests use the portal session and CSRF middleware, never a stored personal key.
+    async def require_lease(request, service):
+        if service not in SERVICE_ENDPOINTS:
+            raise HTTPException(404)
+        try:
+            access = await portal_call(request, "platform-builtin-gpu-access", {"id": service}, gateway=True)
+            if access.get("ok") is True:
+                queue = await portal_call(request, "platform-gpu-queue", {})
+                lease = queue.get("active") or {}
+                if (queue.get("ok") is True and lease.get("builtin_key") == service
+                        and lease.get("status") == "ready"):
+                    return {"uid": request.headers.get("x-authentik-uid")}
+        except (PermissionError, OSError, TimeoutError, ValueError):
+            pass
+        raise HTTPException(403, "해당 서비스의 GPU 사용권과 준비 상태를 확인해 주세요.")
+
+    async def read_input(request, limit):
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            raise HTTPException(415)
+        buf = bytearray()
+        async for chunk in request.stream():
+            if len(buf) + len(chunk) > limit:
+                raise HTTPException(413)
+            buf.extend(chunk)
+        try:
+            data = json.loads(buf)
+            if isinstance(data, dict) and isinstance(data.get("model"), str) and data["model"].strip():
+                return data
+        except (ValueError, RecursionError):
+            pass
+        raise HTTPException(400, "모델을 선택해 주세요.")
+
+    @app.get("/llm-test/{service}/models")
+    async def test_models(request: Request, service: str):
+        user = await require_lease(request, service)
+        path = "/api/models" if service == "polystrata" else "/v1/models"
+        return await relay(request, service, path, None, user)
+
+    @app.post("/llm-test/polystrata/load")
+    async def load_model(request: Request):
+        user = await require_lease(request, "polystrata")
+        data = await read_input(request, 1024)
+        body = json.dumps({"model": data["model"]}).encode()
+        return await relay(request, "polystrata", "/api/models/load", body, user)
+
+    @app.post("/llm-test/{service}/run")
+    async def test_completion(request: Request, service: str):
+        user = await require_lease(request, service)
+        data = await read_input(request, 32768)
+        prompt = data.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 4000:
+            raise HTTPException(400, "프롬프트를 1~4,000자로 입력해 주세요.")
+        payload = {"model": data["model"], "messages": [{"role": "user", "content": prompt}],
+                   "stream": True, "max_tokens": 512, "stream_options": {"include_usage": True}}
+        return await relay(request, service, "/v1/chat/completions", json.dumps(payload).encode(), user)

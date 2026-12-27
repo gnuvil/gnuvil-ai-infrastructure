@@ -2,7 +2,7 @@
 services:
   llamacpp:
     platform: linux/amd64
-    image: gnuvil-ai/llamacpp:b13098-cu129-upstream1
+    image: gnuvil-ai/llamacpp:b13098-cu129-api1
     build:
       context: .
       args:
@@ -16,10 +16,9 @@ services:
       # Prompts and replies are saved here; tell users about it. Set GNUVIL_LLM_CHAT_LOG_DIR to an empty string to disable.
       LLM_CHAT_LOG_DIR: "${GNUVIL_LLM_CHAT_LOG_DIR-/var/log/gnuvil-llm}"
       LLM_CHAT_LOG_DAYS: ${LLM_CHAT_LOG_DAYS:-30}
-    command: ["--models-dir", "/models", "--models-preset", "/etc/llamacpp/models.ini", "--models-max", "1", "--models-memory-margin", "0", "--cors-origins", "${LLAMACPP_CORS_ORIGINS:-http://127.0.0.1:8081,http://localhost:8081,http://192.168.50.14:8081,https://llamacpp.gnuvil.org,https://llamacpp.ai.gnuvil.org}", "--ui"]
+    command: ["--models-dir", "/models", "--models-preset", "/etc/llamacpp/models.ini", "--models-max", "1", "--models-memory-margin", "0", "--no-ui"]
     ports:
       - "127.0.0.1:8081:8080"
-      - "${GNUVIL_GPU_PROXY_BIND:-127.0.0.2}:8081:8080"
     volumes:
       - ../../scripts/identity.py:/opt/gnuvil-shared/identity.py:ro
       - ./lifecycle.py:/opt/gnuvil-llamacpp/lifecycle.py:ro

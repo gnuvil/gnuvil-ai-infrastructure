@@ -83,3 +83,9 @@ Control의 family 식별값이다. exe는 통합 /opt/Strata/terminal/engine-cud
 `cryptography==51.0.1`은 호스트 스크립트(`scripts/discord_interactions.py`) 검증용이며, AI VM에서는 Ansible `base` Role이 Ubuntu 패키지 `python3-cryptography`로 설치한다.
 로컬 기본 실행 인터프리터는 포털 컨테이너(`python:3.12-slim-bookworm`)와 같은 CPython 3.12 계열(`make test-env` 기본 `TEST_PYTHON_VERSION=3.12`, `requires-python = ">=3.12,<3.15"`)이다.
 테스트는 대역 서버만 사용하며 GPU·Docker·운영 VM에 접근하지 않는다.
+
+### llama.cpp API 전용 이미지
+
+`gnuvil-ai/llamacpp:b13098-cu129-api1`은 위 b13098과 같은 소스와 CPU·CUDA 설정을 사용한다.
+공식 UI 아카이브 다운로드와 임베딩을 제거하고 `--no-ui`로 실행한다. 배포 전 VM에서 이미지를
+빌드하고 기존 프리셋의 목록 조회, 모델 전환, SSE, 유휴 상태와 정상 반환을 검증한다.

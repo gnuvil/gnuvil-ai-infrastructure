@@ -21,6 +21,6 @@
 !services/strata/
 !services/strata/availability.json
 
-!scripts/strata_ui.py
 !services/polystrata/
 !services/polystrata/availability.json
+!scripts/llm_api.py

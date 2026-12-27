@@ -22,7 +22,6 @@ from platform_auth import authenticate
 from platform_state import (API_KEY_EXPIRY_DAYS, KST, MAX_API_KEYS_PER_MEMBER, SERVICE_ID,
                             role as principal_role, validate_policy, validate_spec)
 from service_config import load_yaml
-from strata_ui import configure_strata
 
 POLICY_PATH = Path(__file__).parent / "platform-policy.yaml"
 if not POLICY_PATH.exists():
@@ -272,9 +271,7 @@ def configure(app, controller_request, base, origin, embed_origins=(), display_n
         assertion = identity(request, gateway=gateway)
         return await controller_request({"action": action, "identity": assertion, "data": data})
 
-    configure_strata(app, call, COOKIE)
-    configure_strata(app, call, COOKIE, service="polystrata")
-    configure_llm_api(app, controller_request, lambda: SECRET)
+    configure_llm_api(app, controller_request, lambda: SECRET, portal_call=call)
 
     async def page(request, *, message="", review=None, values=None, inspection=None, status=200, section=None, created_api_key=None):
         try:

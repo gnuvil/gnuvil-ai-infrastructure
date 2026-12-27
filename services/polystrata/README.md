@@ -57,7 +57,7 @@ sudo python3 -B scripts/polystrata.py
 
 ## 접근 제어와 전환
 
-검증용 포털에서 기존 portal.env 값을 유지하고 POLYSTRATA_PORTAL_KEY=/etc/gnuvil-ai/polystrata/api-key를 설정한다. 키 본문은 전달하지 않는다. portal, portal-proxy 및 controller는 같은 리비전으로 맞춘다. 외부 HTTPS 프록시에서는 /polystrata/v1/chat/completions의 4 MiB 본문과 SSE를 허용한다. 포털 /polystrata/는 ready 상태 사용권의 공개 범위에 따라 접근한다. api/models 조회와 api/models/load 전환만 추가하며 변경 요청에는 CSRF와 동일 출처가 필요하다. 제어 소켓, 파일 경로, 설정 수정 API는 공개하지 않는다.
+검증용 포털에서 기존 portal.env 값을 유지하고 POLYSTRATA_PORTAL_KEY=/etc/gnuvil-ai/polystrata/api-key를 설정한다. 키 본문은 전달하지 않는다. portal, portal-proxy 및 controller는 같은 리비전으로 맞춘다. 포털의 `/services/polystrata#api-test`에서 활성 사용권의 공개 범위에 따라 모델을 조회하고 전환한다. `/llm-test/polystrata/run`의 SSE를 허용한다. 변경 요청에는 동일 출처와 CSRF 검사가 적용된다. 제어 소켓, 파일 경로, 설정 수정 API는 공개하지 않는다.
 
 호스트 127.0.0.1:8093의 별도 키로 /v1/models, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens를 사용한다. 기존 8092 클라이언트는 주소와 키를 변경해야 한다. qwen4-35b-a3b(무검열판), qwen4-standard, qwen4-cyber, gemma4-26b-a4b 별칭을 지원한다. API는 switch_on_request로 지정한 모델을 선택한다. 공식 gate가 작업 종료를 기다린다. 웹에서 명시적 전환은 스트림이나 대기 요청, 다른 전환이 있으면 409, drain 중에는 503이다. 202 뒤에는 상태를 폴링한다. 브라우저가 끊겨도 로드를 계속하고 실패 시 upstream이 이전 엔진을 다시 시작한다. 이전 ID와 loaded가 확인되어야 restored로 표시한다. unverified인 경우 운영 전환을 중단하고 로그와 사용권을 확인한다.
 
@@ -72,7 +72,7 @@ sudo python3 -B scripts/polystrata.py
 
 ## 대화 기록
 
-게이트웨이는 llama.cpp와 같은 `services/llamacpp/chatlog.py`로 `/v1/chat/completions`, `/v1/responses`, `/v1/messages` 요청과 답변을 `/srv/ai-data/logs/polystrata/날짜.jsonl`에 저장한다. 포털 채팅과 개인 API 키 호출을 모두 기록한다. `/v1/models`와 `count_tokens`는 기록하지 않는다. 웹 화면에는 안내가 없으므로 운영자가 사용자에게 알린다. 기록된 응답에는 `X-Gnuvil-Chat-Logging: on` 헤더가 붙는다.
+게이트웨이는 llama.cpp와 같은 `services/llamacpp/chatlog.py`로 `/v1/chat/completions`, `/v1/responses`, `/v1/messages` 요청과 답변을 `/srv/ai-data/logs/polystrata/날짜.jsonl`에 저장한다. 포털 테스트과 개인 API 키 호출을 모두 기록한다. `/v1/models`와 `count_tokens`는 기록하지 않는다. 웹 화면에는 안내가 없으므로 운영자가 사용자에게 알린다. 기록된 응답에는 `X-Gnuvil-Chat-Logging: on` 헤더가 붙는다.
 
 - 각 기록의 `via`는 `portal` 또는 `api`다. API 호출 기록에는 인증된 API 키 소유자의 `user.uid`와 프록시가 전달한 클라이언트 `ip`가 함께 남는다.
 - 첨부 이미지의 base64는 저장하지 않는다. API 키와 요청 헤더도 저장하지 않는다. 30일이 지난 파일은 게이트웨이가 지운다(`LLM_CHAT_LOG_DAYS`).

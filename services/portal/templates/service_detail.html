@@ -60,5 +60,36 @@
     </div>
   </div>
 </section>
+<llm-test id="api-test" class="card card-body section stack" data-service="{{ selected.id }}" data-csrf="{{ csrf }}">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">API 테스트</h2>
+      <p class="card-desc">현재 GPU 사용권으로 한 번만 요청합니다. 개인 API 키는 필요하지 않습니다.</p>
+    </div>
+    <button class="btn btn-secondary btn-sm" data-refresh>모델 조회</button>
+  </div>
+  <div class="stack-sm">
+    <label class="label" for="test-model">모델</label>
+    <select id="test-model" data-no-slimselect disabled><option value="">모델을 조회해 주세요</option></select>
+    {% if selected.id == 'polystrata' %}
+      <button class="btn btn-secondary" data-load disabled>모델 전환</button>
+    {% else %}
+      <small class="muted">다른 모델을 선택해 실행하면 모델 로딩에 시간이 걸릴 수 있습니다.</small>
+    {% endif %}
+    <small class="muted" data-state role="status"></small>
+  </div>
+  <label class="stack-sm"><span class="label">프롬프트</span>
+    <textarea rows="3" maxlength="4000" placeholder="테스트할 내용을 입력하세요"></textarea>
+  </label>
+  <div class="card-actions">
+    <button class="btn btn-primary" data-run disabled>테스트 실행</button>
+    <button class="btn btn-secondary" data-stop hidden>중지</button>
+  </div>
+  <div class="stack-sm">
+    <span class="label">응답</span>
+    <pre class="code" data-answer>실행하면 응답이 여기에 표시됩니다.</pre>
+    <small class="muted" data-stats></small>
+  </div>
+</llm-test>
 {% endif %}
 {% endblock %}

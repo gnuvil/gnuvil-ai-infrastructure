@@ -28,6 +28,13 @@ def render(root):
 
 
 class OfficialGatewayTests(unittest.TestCase):
+    def test_llm_services_are_portal_only(self):
+        config = render(ROOT)
+        for service in ("llamacpp", "strata", "polystrata"):
+            self.assertNotIn(f"{service}.{DOMAIN}", config)
+        self.assertNotIn("llamacpp.gnuvil.org", config)
+        self.assertNotIn("127.0.0.1:8081", config)
+
     def test_alias_policy(self):
         config = render(ROOT).split("# Official services only.")[1]
         self.assertIn('if ($official_service = "") { return 404; }', config)

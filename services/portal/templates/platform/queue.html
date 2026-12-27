@@ -93,8 +93,8 @@
         </dl>
       </div>
       <div class="lease-actions">
-        {% if (lease.own or (lease.organization and lease.can_access)) and lease.builtin_key in ('strata', 'polystrata') and lease.status == 'ready' %}
-          <a class="btn btn-primary" href="/{{ lease.builtin_key }}/" target="_blank" rel="noopener noreferrer">{{ icon('external') }}{{ 'PolyStrata' if lease.builtin_key == 'polystrata' else 'Strata' }} 채팅 열기</a>
+        {% if lease.builtin_key in llm_apis and (lease.can_access|default(lease.own)) and lease.status == 'ready' %}
+          <a class="btn btn-primary" href="/services/{{ lease.builtin_key }}#api-test">API 테스트</a>
         {% endif %}
         {% if lease.can_access and lease.status in ['ready', 'recovery_required'] and member_domain and lease.service_id in (gpu_queue.web_services or []) %}
           <a class="btn btn-primary" href="https://member-{{ lease.service_id }}.{{ member_domain }}" rel="noopener noreferrer">{{ icon('external') }}GPU 웹 서비스 열기</a>
