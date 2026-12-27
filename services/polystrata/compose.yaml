@@ -22,8 +22,8 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       HOME: /data
       PYTHONPATH: /opt/gnuvil-shared
-      # Prompts and replies are saved here; tell users about it. Remove to turn recording off.
-      LLM_CHAT_LOG_DIR: /var/log/gnuvil-llm
+      # Prompts and replies are saved here; tell users about it. Set GNUVIL_LLM_CHAT_LOG_DIR to an empty string to disable.
+      LLM_CHAT_LOG_DIR: "${GNUVIL_LLM_CHAT_LOG_DIR-/var/log/gnuvil-llm}"
       LLM_CHAT_LOG_DAYS: ${LLM_CHAT_LOG_DAYS:-30}
     ports: ["127.0.0.1:8093:8093"]
     volumes:

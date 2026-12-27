@@ -2,31 +2,44 @@
 name: gnuvil-strata-prepare
 services:
   prepare:
-    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lite-vision1
+    image: gnuvil-ai/strata:0.2.32-cu129-sm70-q4lp4
     platform: linux/amd64
     pull_policy: never
     restart: "no"
     network_mode: none
     user: "65534:65534"
     cap_drop: [ALL]
+    cpus: 4
+    mem_limit: 10g
     security_opt: ["no-new-privileges:true"]
     environment:
       HOME: /data
       NVIDIA_VISIBLE_DEVICES: void
       STRATA_CONTROL_INSTALL: "1"
       STRATA_INSTALL_DIR: /data
-      OPENBLAS_NUM_THREADS: "18"
-    mem_limit: 10g
-    entrypoint: [python, -u, prepare.py]
+    entrypoint: [python, prepare.py]
     volumes:
       - type: bind
-        source: /srv/ai-data/models/llamacpp/mmproj-Qwen4-35B-A3B-BF16.gguf
-        target: /input/qwen-vision.gguf
+        source: /srv/ai-data/state/strata-q4lp
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/strata-q4lp/prepared/6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033
+        target: /data/prepared/6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/models/strata-q4lp/prepared/8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3
+        target: /data/prepared/8c10000e08a4c97def0fdddf0aeda3bb9c801c832eb256d56aee03c0b5e4b4f3
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STRATA_MODEL_FILE:-/srv/ai-data/state/strata-qwen4-originals/qwen4-standard/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf}
+        target: /input/body.gguf
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: /srv/ai-data/state/strata
-        target: /data
+        source: /srv/ai-data/models/llamacpp/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
+        target: /input/ple.gguf
+        read_only: true
         bind: {create_host_path: false}
       - type: bind
         source: ./prepare.py
@@ -36,20 +49,5 @@ services:
       - type: bind
         source: ./preset.json
         target: /opt/Strata/terminal/preset.json
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: /srv/ai-data/models/llamacpp/loras/qwen4-35b-a3b-multilingual-fix.gguf
-        target: /input/adapter.gguf
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: /srv/ai-data/models/llamacpp/private/qwen4-abliterated/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf
-        target: /input/body.gguf
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: /srv/ai-data/models/llamacpp/engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file
-        target: /input/ple.gguf
         read_only: true
         bind: {create_host_path: false}

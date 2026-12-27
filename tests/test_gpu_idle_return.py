@@ -46,7 +46,8 @@ def load_module(name, relative_path):
     return module
 
 
-STRATA_GATEWAY = load_module("strata_gateway_test", "services/strata/gateway.py")
+with patch.dict(sys.modules, {"serve.server_parts.base": SimpleNamespace(CTX_SLACK=512)}):
+    STRATA_GATEWAY = load_module("strata_gateway_test", "services/strata/gateway.py")
 POLYSTRATA_GATEWAY = load_module("polystrata_gateway_test", "services/polystrata/gateway.py")
 COMFY_LIFECYCLE = load_module("comfy_idle_lifecycle_test", "services/comfyui/gnuvil_lifecycle/lifecycle.py")
 STUDIO_LIFECYCLE = load_module("studio_idle_lifecycle_test", "services/studio/app/backend/app/services/lifecycle.py")
@@ -161,10 +162,11 @@ class ServiceActivitySignalTests(unittest.IsolatedAsyncioTestCase):
         session = ClientSession()
         self.addAsyncCleanup(session.close)
         with patch.object(STRATA_GATEWAY, "BACKEND", str(upstream.make_url("/")).rstrip("/")):
-            gateway = STRATA_GATEWAY.Gateway(session, "secret-key")
+            auth = {"Authorization": "Bearer secret-key"}
+            gateway = STRATA_GATEWAY.Gateway(session, "secret-key", {"qwen4": (Path("standard.json"), 4096)})
             public = aio_web.Application()
             public.router.add_get("/health", gateway.health)
-            public.router.add_get("/v1/models", gateway.relay)
+            public.router.add_get("/v1/models", gateway.models_response)
             public.router.add_post("/v1/chat/completions", gateway.relay)
             control = aio_web.Application()
             control.router.add_get("/state", gateway.control)
@@ -185,7 +187,8 @@ class ServiceActivitySignalTests(unittest.IsolatedAsyncioTestCase):
 
             state["loaded"] = True
             self.assertEqual((await pub_client.get("/health")).status, 200)
-            self.assertEqual((await pub_client.get("/v1/models")).status, 200)
+            self.assertEqual((await pub_client.get("/v1/models")).status, 401)
+            self.assertEqual((await pub_client.get("/v1/models", headers=auth)).status, 200)
             after_polls = await (await ctl_client.get("/state")).json()
             self.assertTrue(after_polls["ready"])
             self.assertFalse(after_polls["busy"])
@@ -202,7 +205,7 @@ class ServiceActivitySignalTests(unittest.IsolatedAsyncioTestCase):
             state["processing"] = False
 
             # Short inference finishing between polls increments work_count and reports idle age.
-            self.assertEqual((await pub_client.post("/v1/chat/completions", json={"messages": []})).status, 200)
+            self.assertEqual((await pub_client.post("/v1/chat/completions", headers=auth, json={"messages": []})).status, 200)
             after_infer = await (await ctl_client.get("/state")).json()
             self.assertFalse(after_infer["busy"])
             self.assertEqual(after_infer["activity"]["work_count"], 2)

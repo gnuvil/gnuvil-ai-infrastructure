@@ -76,7 +76,7 @@ sudo python3 -B scripts/polystrata.py
 
 - 각 기록의 `via`는 `portal` 또는 `api`다. API 호출 기록에는 인증된 API 키 소유자의 `user.uid`와 프록시가 전달한 클라이언트 `ip`가 함께 남는다.
 - 첨부 이미지의 base64는 저장하지 않는다. API 키와 요청 헤더도 저장하지 않는다. 30일이 지난 파일은 게이트웨이가 지운다(`LLM_CHAT_LOG_DAYS`).
-- 게이트웨이와 기록 모듈은 Compose로 마운트하므로 바꿔도 CUDA 이미지를 다시 빌드하지 않는다. 기록 디렉터리는 `sudo install -d -o 65534 -g 65534 -m 0700 /srv/ai-data/logs/polystrata`로 만든다. 기록을 끄려면 compose.yaml의 `LLM_CHAT_LOG_DIR`를 지운다.
+- 게이트웨이와 기록 모듈은 Compose로 마운트하므로 바꿔도 CUDA 이미지를 다시 빌드하지 않는다. 기록 디렉터리는 `sudo install -d -o 65534 -g 65534 -m 0700 /srv/ai-data/logs/polystrata`로 만든다. 기록을 끄려면 운영 환경에 `GNUVIL_LLM_CHAT_LOG_DIR=`로 빈 값을 설정한다.
 
 ## 운영 전 통과 조건
 
