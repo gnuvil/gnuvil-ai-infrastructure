@@ -434,7 +434,7 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
         self.assertNotIn("/srv/secret", sanitized.text)
 
     def test_update_classifier_treats_llm_api_as_portal_bundle(self):
-        plan = changes_for(["scripts/llm_api.py", "scripts/strata_ui.py"])
+        plan = changes_for(["scripts/llm_api.py"])
         self.assertEqual(plan, {"portal": True, "build": True, "controller": False,
                                 "discord": False, "migration": False})
 

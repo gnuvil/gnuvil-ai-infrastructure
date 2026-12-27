@@ -25,11 +25,11 @@ fi
 
 빌드 병렬도는 VM RAM 16GiB를 고려하여 기본 4개로 낮췄다. 필요하면 `sudo LLAMACPP_BUILD_JOBS=2 make build SERVICE=llamacpp`처럼 조정한다. Qwen4 모델 파일이 있을 때 models.ini의 주석 예제를 활성화한다. 동적 Expert Cache는 별도 실험 옵션이며 MTP·Vision은 기본 활성화하지 않는다.
 
-## 내장 웹 UI
+## 포털 API 테스트
 
-서버와 같은 `b13098` 릴리스에서 제공하는 UI 아카이브를 [고정 SHA-256](ui-b13098.sha256)으로 검증한 후 `ui/apps/chat/dist`에 추출한다. Ivy Bridge의 Rolldown 네이티브 바인딩에서 보고된 SIGILL을 피하기 위해 CMake로 정적 에셋을 임베드한다. 공식 UI의 선택적 Hugging Face 연동 기능은 자체 빌드와 다를 수 있다. UI는 `/`에서 제공된다. 새 upstream CORS 정책에 맞춰 LAN, SSH 터널 및 정식 서비스 origin을 명시한다. 추가 origin이 필요하면 `LLAMACPP_CORS_ORIGINS`에 정확한 목록을 지정한다. 모델 상태 SSE는 추론 작업으로 계산하지 않으며, 클라이언트 연결이 끊기면 조용한 구독도 정리한다. 대화 목록은 브라우저에 남는다. 기본 Compose 설정에서는 서버에도 생성 요청과 응답을 저장한다([대화 기록](#대화-기록) 참조).
-
-UI와 API는 동일한 접근 권한을 사용한다.
+서버는 `--no-ui`로 실행하며 브라우저 UI 자산을 빌드하거나 내려받지 않는다.
+포털의 `/services/llamacpp#api-test`에서 모델을 조회하고 선택한 모델로 추론을 테스트한다.
+모델 다운로드와 삭제는 기존 포털 모델 관리자에서 처리한다.
 
 ## 대화 기록
 
@@ -80,7 +80,7 @@ curl --fail http://127.0.0.1:8081/v1/models
 
 로그에서 CUDA 장치, GPU 오프로딩 계층, 응답과 VRAM 사용량을 확인한다. 라우터의 `/health`는 라우터 준비 상태이며 개별 모델의 로딩이나 추론 성공을 보장하지 않는다. 모델 로딩 실패 또는 언로드 지연 시 로그와 `nvidia-smi`를 확인한다.
 
-API의 호스트 바인딩은 루프백(`127.0.0.1:8081`)을 기본으로 유지하며, 외부·내부망 개발 도구에서는 포털의 **사용자 설정 → 언어 모델 개인 API 키**에서 발급받은 개인 API 키(`gnv_…`)로 `https://ai.gnuvil.org/api/llamacpp/v1`(`/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`)을 호출한다. 웹 UI는 `https://llamacpp.ai.gnuvil.org`를 사용한다. 전환 기간에는 기존 주소도 허용한다. `LLAMACPP_CORS_ORIGINS`를 덮어쓸 경우 신규 주소와 `https://llamacpp.gnuvil.org`를 모두 포함한다. 원격 운영자는 필요한 경우 `ssh -L 8081:127.0.0.1:8081 <vm-계정>@<vm-주소>`를 사용한다.
+API의 호스트 바인딩은 루프백(`127.0.0.1:8081`)을 기본으로 유지하며, 외부·내부망 개발 도구에서는 포털의 **사용자 설정 → 언어 모델 개인 API 키**에서 발급받은 개인 API 키(`gnv_…`)로 `https://ai.gnuvil.org/api/llamacpp/v1`(`/v1/models`, `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`)을 호출한다. 원격 운영자는 필요한 경우 `ssh -L 8081:127.0.0.1:8081 <vm-계정>@<vm-주소>`를 사용한다.
 
 Gnuvil AI Lab 포털에서 llama.cpp를 시작·종료하고 다른 GPU 서비스로 전환할 수 있다. 종료 요청 시 서비스가 새 작업을 잠시 차단하고 전달 중인 API 요청, 모델 로딩, 각 모델의 실행·대기 작업을 확인한다. 작업이 있거나 상태를 확인할 수 없으면 요청 접수를 재개하고 전환을 취소한다. 호스트 Controller는 `/run/gnuvil-llamacpp/lifecycle.sock`을 사용한다. 이 디렉터리는 `portal` Ansible 역할에서 준비한다.
 
@@ -89,8 +89,8 @@ Gnuvil AI Lab 포털에서 llama.cpp를 시작·종료하고 다른 GPU 서비�
 ## 업데이트 및 롤백
 
 - upstream 사전 릴리스 `b13098` (`7b9a6d7ec0d29416186e768d3e8c3800f7f06821`)
-- 새 이미지 `gnuvil-ai/llamacpp:b13098-cu129-upstream1`
-- 이전 이미지 `gnuvil-ai/llamacpp:0a06981-cu129-ui3`
+- 새 이미지 `gnuvil-ai/llamacpp:b13098-cu129-api1`
+- 이전 이미지 `gnuvil-ai/llamacpp:b13098-cu129-upstream1`
 
 배포 전 실제 실행 중인 이미지와 로컬 프리셋을 기록하고 롤백용 이미지와 설정을 보존한다. AI VM의 배포 디렉터리에서 일반 사용자로 정적 검사와 테스트를 실행하고 운영자 권한으로 빌드한다.
 
@@ -107,6 +107,6 @@ sudo make status
 sudo make switch SERVICE=llamacpp
 ```
 
-기존 모델의 로딩·추론, 다음 모델 요청 시 모델 전환과 VRAM 사용량, UI·SSE·인증 프록시를 확인한다. 포털 종료 요청은 추론 중에 보류되고 작업이 끝나면 정상 종료되는지 확인한다.
+기존 모델의 로딩·추론, 다음 모델 요청 시 모델 전환과 VRAM 사용량, 포털 API 테스트와 스트리밍를 확인한다. 포털 종료 요청은 추론 중에 보류되고 작업이 끝나면 정상 종료되는지 확인한다.
 
 롤백 시 GPU 서비스를 정상 종료하고 이전 배포의 **llamacpp Compose, lifecycle.py 및 호환되는 models.ini**를 복구한 후 보존한 이전 이미지로 실행한다. 새 이미지의 실제 빌드와 VM/GPU 회귀 검증은 운영자가 수행한다.

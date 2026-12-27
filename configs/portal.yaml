@@ -38,7 +38,7 @@ services:
     description: GGUF 모델을 사용하는 로컬 언어 모델 API
     category: 언어 모델
     icon: chip
-    url: https://llamacpp.ai.gnuvil.org
+    url: null
     gpu_service: llamacpp
   bitda:
     name: 빚다 (2D → 3D)

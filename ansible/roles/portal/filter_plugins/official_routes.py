@@ -13,10 +13,12 @@ def official_routes(project_root, domain):
     # Compatibility for sites with host-keyed token files and pre-transition catalogs.
     legacy = {
         "comfyui": "comfyui.gnuvil.org", "studio": "ai-studio.gnuvil.org",
-        "bitda": "bitda.gnuvil.org", "llamacpp": "llamacpp.gnuvil.org",
+        "bitda": "bitda.gnuvil.org",
         "live2d": "live2d.gnuvil.org",
     }
     for name, service in services.items():
+        if name in {"llamacpp", "strata", "polystrata"}:
+            continue
         host = f"{name}.{domain}"
         if not (service.get("url") == f"https://{host}"
                 or (name in legacy and service.get("url") == f"https://{legacy[name]}")

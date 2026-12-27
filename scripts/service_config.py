@@ -63,9 +63,7 @@ def load_portal(path):
     # Site-specific portal.yaml stays intact across releases.
     portal = load_yaml(path)
     portal["services"]["strata"] = STRATA["card"].copy()
-    portal["services"]["strata"]["url"] = portal["public_origin"].rstrip("/") + "/strata/"
     portal["services"]["polystrata"] = POLYSTRATA["card"].copy()
-    portal["services"]["polystrata"]["url"] = portal["public_origin"].rstrip("/") + "/polystrata/"
     portal["services"] = {"polystrata": portal["services"]["polystrata"], **portal["services"]}
     return portal
 

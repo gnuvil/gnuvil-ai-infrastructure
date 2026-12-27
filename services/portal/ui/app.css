@@ -788,3 +788,7 @@
     .metric-label .icon { display: none; }
   }
 }
+
+llm-test [data-answer] { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; }
+llm-test :is(textarea, select) { width: 100%; min-width: 0; }
+llm-test { scroll-margin-top: 5rem; }
