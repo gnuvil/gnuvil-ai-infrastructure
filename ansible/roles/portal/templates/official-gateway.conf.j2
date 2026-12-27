@@ -1,0 +1,52 @@
+# Official services only. The Host never supplies an upstream IP or port.
+map $host $official_service {
+    default "";
+{% for id, route in official_services | dictsort %}
+    {{ id }}.{{ member_gateway_portal_host }} {{ id }};
+{% endfor %}
+}
+map $official_service $official_upstream {
+    default "";
+{% for id, route in official_services | dictsort %}
+    {{ id }} 127.0.0.1:{{ route.port }};
+{% endfor %}
+}
+map $official_service $official_identity_host {
+    default "";
+{% for id, route in official_services | dictsort %}
+    {{ id }} {{ route.identity }};
+{% endfor %}
+}
+map $official_identity_host $official_identity_token {
+    default "";
+    include /etc/gnuvil-ai/builtin-gpu-identity-map.conf;
+}
+
+server {
+    listen {{ member_gateway_bind }}:8092;
+    server_name *.{{ member_gateway_portal_host }};
+    allow {{ member_gateway_npm_ip }};
+    deny all;
+    client_max_body_size 32m;
+    if ($official_service = "") { return 404; }
+    if ($http_x_authentik_uid = "") { return 403; }
+    proxy_hide_header Set-Cookie;
+{% set route_prefix = 'official' %}
+{% include 'gpu-gateway-locations.conf.j2' %}
+
+}
+
+# Exact names override the GPU wildcard only for explicitly static CPU apps.
+{% for id, route in official_services | dictsort if not route.gpu %}
+server {
+    listen {{ member_gateway_bind }}:8092;
+    server_name {{ id }}.{{ member_gateway_portal_host }};
+    allow {{ member_gateway_npm_ip }};
+    deny all;
+    client_max_body_size 1k;
+
+{% set static_upstream = '$official_upstream' %}
+{% include 'static-gateway-locations.conf.j2' %}
+
+}
+{% endfor %}
