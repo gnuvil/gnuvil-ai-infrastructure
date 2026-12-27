@@ -8,17 +8,17 @@
     {% if lease_view.now_position is not none %}
     <span class="boundary boundary-now" data-left="{{ lease_view.now_position }}"><b>지금 {{ clock(lease_view.now, 'axis') }}</b></span>
     {% endif %}
-    {% for left, tone, label in lease_view.markers %}
-    <span class="boundary boundary-{{ tone }}" data-left="{{ left }}"><b>{{ label }}</b></span>
+    {% for left, tone, label, instant in lease_view.markers %}
+    <span class="boundary boundary-{{ tone }}" data-left="{{ left }}"><b>{{ label }}{% if instant %} {{ clock(instant, 'axis') }}{% endif %}</b></span>
     {% endfor %}
     <ol aria-label="GPU 작업 시간">
       {% for slot in lease_view.slots %}
       <li>
         <button type="button" class="slot slot-{{ slot.kind }}" data-left="{{ slot.left }}" data-width="{{ slot.width }}"
                 aria-label="{{ slot.name }} · {{ slot.who }} · {{ slot.minutes|minutes }} 상세 정보">
-          <span class="slot-name">{% if slot.own %}<span class="slot-owner">내 작업 · </span>{% endif %}{{ slot.name }}<span class="slot-length"> · {{ slot.minutes|minutes }}</span></span>
+          <span class="slot-name">{% if slot.own and slot.role != 'active' %}<span class="slot-owner">내 작업 · </span>{% endif %}{{ slot.name }}<span class="slot-length"> · {{ slot.minutes|minutes }}</span></span>
           <span class="slot-short">{{ slot.short_minutes|minutes }}</span>
-          <span class="slot-meta">{% if slot.role == 'active' %}{{ slot.who }} · {{ clock(slot.end, 'axis') }}까지{% else %}{{ clock(slot.start, 'axis') }} – {{ clock(slot.end, 'axis') }}{% endif %}{% if slot.estimated %} 예상{% endif %}</span>
+          <span class="slot-meta">{% if slot.role == 'active' %}{{ '내 작업' if slot.own else slot.who }}{% else %}{{ clock(slot.start, 'axis') }} – {{ clock(slot.end, 'axis') }}{% if slot.estimated %} 예상{% endif %}{% endif %}</span>
           {% if slot.continues %}<span class="slot-more" aria-label="이후에도 계속">→</span>{% endif %}
         </button>
         <div class="slot-detail">

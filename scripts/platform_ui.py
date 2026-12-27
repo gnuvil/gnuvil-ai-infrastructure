@@ -182,21 +182,25 @@ def _timeline(view, result, now):
     target = target or next((s for s in slots if s["own"] and s["role"] != "active"), None)
     target = target or next((s for s in slots if s["own"]), None)
     markers = view["markers"]
+
+    def active_end(slot):
+        label = "종료 예정" if slot["estimated"] else "종료"
+        return (position(slot["end"]), "end", label, slot["end"])
+
     if target:
         prefix = "약 " if target["estimated"] else ""
         if target["role"] != "active":
-            markers.append((target["left"], "mine", prefix + target["until_start"] + " 시작"))
-        if not target["continues"]:
-            label = prefix + target["until_end"] + " 종료"
-            if target["role"] == "active":
-                label = prefix + humanize_minutes(ceil((target["end"] - now).total_seconds() / 60)) + " 남음"
-            markers.append((position(target["end"]), "end", label))
+            markers.append((target["left"], "mine", prefix + target["until_start"] + " 시작", None))
+            if not target["continues"]:
+                markers.append((position(target["end"]), "end", prefix + target["until_end"] + " 종료", None))
+        elif not target["continues"]:
+            markers.append(active_end(target))
     elif slots and not view["unknown"]:
         first = slots[0]
         if first["role"] == "active" and not first["continues"]:
-            markers.append((position(first["end"]), "end", "약 " + first["until_end"] + " 종료"))
+            markers.append(active_end(first))
         elif first["role"] == "reserved" and first["start"] > now:
-            markers.append((first["left"], "end", first["until_start"] + " 예약 시작"))
+            markers.append((first["left"], "end", first["until_start"] + " 예약 시작", None))
 
 
 def lease_view(result, now=None):

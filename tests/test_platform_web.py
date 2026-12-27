@@ -810,7 +810,7 @@ class LeaseTimelineTests(unittest.TestCase):
         view = platform_ui.lease_view(result, now)
         self.assertEqual(view["now_position"], 5)
         self.assertEqual([(s["left"], s["width"]) for s in view["slots"]], [(5, 12.5), (17.5, 25), (50, 37.5)])
-        self.assertEqual(view["markers"], [(17.5, "mine", "약 30분 뒤 시작"), (42.5, "end", "약 1시간 30분 뒤 종료")])
+        self.assertEqual(view["markers"], [(17.5, "mine", "약 30분 뒤 시작", None), (42.5, "end", "약 1시간 30분 뒤 종료", None)])
         self.assertEqual([t.strftime("%H:%M") for t in view["ticks"]],
                          ["16:30", "17:00", "17:30", "18:00", "18:30", "19:00", "19:30", "20:00", "20:30"])
 
@@ -830,12 +830,19 @@ class LeaseTimelineTests(unittest.TestCase):
         self.assertEqual(view["slots"][0]["width"], 95)
         self.assertEqual(len(view["markers"]), 1)
 
-    def test_own_remaining_time_and_half_hour_rollover(self):
+    def test_own_end_clock_and_half_hour_rollover(self):
         result = {**self.RESULT, "active": {**self.RESULT["active"], "own": True}, "waiting": []}
         before = platform_ui.lease_view(result, self.NOW.replace(minute=29, second=59))
         after = platform_ui.lease_view(result, self.NOW.replace(minute=30))
         self.assertEqual(before["ticks"][1], after["ticks"][0])
-        self.assertEqual(after["markers"], [(37.5, "end", "1시간 30분 남음")])
+        self.assertEqual(after["markers"], [(37.5, "end", "종료", self.NOW.replace(hour=9))])
+        html = platform_ui.Jinja2Templates(directory=Path(platform_ui.__file__).resolve().parents[1] / "services/portal/templates")
+        html.env.filters["minutes"] = platform_ui.humanize_minutes
+        text = html.env.get_template("gpu_timeline.html").render(lease_view=after)
+        self.assertIn('<b>종료 <time data-local-time="axis" datetime="2026-12-06T09:00:00+00:00">', text)
+        self.assertIn('<span class="slot-name">ComfyUI<span class="slot-length"> · 2시간</span></span>', text)
+        self.assertIn('<span class="slot-meta">내 작업</span>', text)
+        self.assertNotIn("남음", text)
 
     def test_short_jobs_retain_minute_precision(self):
         result = {"ok": True, "waiting": [{**self.RESULT["waiting"][0], "requested_minutes": 1}]}
@@ -847,7 +854,7 @@ class LeaseTimelineTests(unittest.TestCase):
         html.env.filters["minutes"] = platform_ui.humanize_minutes
         text = html.env.get_template("gpu_timeline.html").render(lease_view=platform_ui.lease_view(self.RESULT, self.NOW))
         self.assertNotIn("style=", text)
-        self.assertIn("완두콩", text)
+        self.assertIn('<span class="slot-meta">완두콩</span>', text)
         self.assertIn('data-local-time="clock"', text)
         self.assertIn("약 2시간 뒤 시작", text)
         axis = text.split('class="timeline-axis">')[1].split("</div>")[0]
