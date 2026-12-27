@@ -86,9 +86,18 @@ class ConfigTests(unittest.TestCase):
     def test_studio_supports_loopback_gateway_and_has_a_lifecycle_probe(self):
         studio = load_yaml(ROOT / "services/studio/compose.yaml")["services"]["studio"]
         self.assertEqual(studio["ports"], ["127.0.0.1:8190:8000", "${GNUVIL_GPU_PROXY_BIND:-127.0.0.2}:8190:8000"])
-        self.assertEqual(self.portal["services"]["studio"]["url"], "https://ai-studio.gnuvil.org")
         self.assertEqual(service_spec("comfyui", self.policy["services"]["comfyui"])["companion_probe_sockets"],
                          ["/run/gnuvil-studio/lifecycle.sock"])
+
+    def test_primary_service_links_and_legacy_llamacpp_cors(self):
+        for key in ("studio", "llamacpp", "bitda", "live2d"):
+            self.assertEqual(self.portal["services"][key]["url"], f"https://{key}.ai.gnuvil.org")
+        self.assertIsNone(self.portal["services"]["comfyui"]["url"])
+        command = load_yaml(ROOT / "services/llamacpp/compose.yaml")["services"]["llamacpp"]["command"]
+        origins = command[command.index("--cors-origins") + 1].rstrip("}").split(",")
+        self.assertIn("https://llamacpp.ai.gnuvil.org", origins)
+        self.assertIn("https://llamacpp.gnuvil.org", origins)
+
     def test_two_cards_can_control_one_registered_gpu_group(self):
         self.portal["services"]["second-card"] = dict(self.portal["services"]["comfyui"])
         validate_portal(self.portal, self.policy)

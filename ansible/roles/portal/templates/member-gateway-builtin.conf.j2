@@ -15,10 +15,13 @@ map $host $builtin_upstream {
     bitda.gnuvil.org 127.0.0.1:8195;
 }
 
-# Needs root-owned entries mapping each service hostname above to its
-# backend X-Identity-Token value (ai-studio and bitda each have their own).
-map $host $builtin_identity_token {
+# Prefer service IDs. Older installations still have hostname keys.
+map $host $builtin_legacy_token {
     default "";
+    include /etc/gnuvil-ai/builtin-gpu-identity-map.conf;
+}
+map $builtin_service $builtin_identity_token {
+    default $builtin_legacy_token;
     include /etc/gnuvil-ai/builtin-gpu-identity-map.conf;
 }
 

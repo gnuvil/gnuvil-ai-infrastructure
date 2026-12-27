@@ -1,7 +1,7 @@
 """빚다 (bitda): one illustration in, a textured and auto-rigged 3D character out.
 
 A GPU service of the club AI Lab: the platform starts it for one member's GPU lease, the member gateway
-proxies https://bitda.gnuvil.org to it with an X-Identity-Token, and the controller drains it through the
+proxies https://bitda.ai.gnuvil.org to it with an X-Identity-Token, and the controller drains it through the
 host-only lifecycle socket before stopping it (configs/gpu-policy.yaml)."""
 
 import asyncio

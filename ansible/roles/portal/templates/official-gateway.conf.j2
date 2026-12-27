@@ -17,8 +17,13 @@ map $official_service $official_identity_host {
     {{ id }} {{ route.identity }};
 {% endfor %}
 }
-map $official_identity_host $official_identity_token {
+# Prefer service IDs. Older installations still have hostname keys.
+map $official_identity_host $official_legacy_token {
     default "";
+    include /etc/gnuvil-ai/builtin-gpu-identity-map.conf;
+}
+map $official_service $official_identity_token {
+    default $official_legacy_token;
     include /etc/gnuvil-ai/builtin-gpu-identity-map.conf;
 }
 
