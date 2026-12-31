@@ -17,17 +17,20 @@ SAFE_HEADER_VALUE = re.compile(r"[\x20-\x7e]{1,256}\Z")
 SAFE_IP = re.compile(r"[A-Fa-f0-9:.]{2,64}\Z")
 
 DEFAULT_UPSTREAMS = {
+    "muse": "http://muse:8094",
     "strata": "http://strata:8092",
     "polystrata": "http://polystrata:8093",
     "llamacpp": "http://llamacpp:8080",
 }
 
 DEFAULT_SECRETS = {
+    "muse": Path("/run/secrets/muse"),
     "strata": Path("/run/secrets/strata"),
     "polystrata": Path("/run/secrets/polystrata"),
 }
 
 SERVICE_ENDPOINTS = {
+    "muse": {("GET", "models"), ("POST", "chat/completions")},
     "strata": {
         ("GET", "models"),
         ("POST", "chat/completions"),
@@ -58,6 +61,13 @@ PASSTHROUGH_ERROR_CODES = {400, 404, 409, 413, 415, 422, 429, 503}
 def llm_api_endpoints(public_origin):
     base = public_origin.rstrip("/")
     return {
+        "muse": {
+            "id": "muse",
+            "name": "Lapilli",
+            "openai_base_url": f"{base}/api/muse/v1",
+            "endpoints": ["/v1/models", "/v1/chat/completions"],
+            "note": "모델 ID는 muse-glimmer입니다. 256K 문맥과 도구 호출을 지원합니다.",
+        },
         "polystrata": {
             "id": "polystrata",
             "name": "PolyStrata",
@@ -184,7 +194,7 @@ def configure_llm_api(app, controller_request, secret_getter, *, upstreams=None,
 
     async def relay(request, service, path, body, auth_result):
         upstream_headers = {}
-        if service in ("strata", "polystrata"):
+        if service in DEFAULT_SECRETS:
             backend_key = read_backend_key(service)
             if not backend_key:
                 return api_error(503, "언어 모델 백엔드 연결 설정을 확인해 주세요.", "api_error")

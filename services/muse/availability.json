@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "min_available_gib": 16,
+  "reason": "운영자가 Lapilli 사용 신청을 일시 중지했습니다.",
+  "card": {
+    "name": "Lapilli",
+    "description": "Muse Glimmer 1.5 30B 모델을 실행합니다.",
+    "category": "언어 모델",
+    "icon": "chip",
+    "gpu_service": "muse",
+    "url": null
+  }
+}

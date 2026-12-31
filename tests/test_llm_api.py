@@ -127,6 +127,7 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
         self.gpu = Mock(COMPOSE=("docker", "compose"))
         self.gpu.active_containers.return_value = []
         gpu_policy = {"services": {
+            "muse": {"mode": "service"},
             "strata": {"mode": "service"},
             "polystrata": {"mode": "service"},
             "llamacpp": {"mode": "service"},
@@ -136,7 +137,7 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
                                       project="test", compose={})
         self.proofs = {
             name: {"gpu": "GPU-11111111-2222-3333-4444-555555555555", "targets": {name: ["cid", "img", "now"]}}
-            for name in ("strata", "polystrata", "llamacpp")
+            for name in ("muse", "strata", "polystrata", "llamacpp")
         }
         self.runtime._proof = Mock(side_effect=lambda key, **_: self.proofs[key])
         self.dispatcher.gpu_runtime = self.runtime
@@ -269,6 +270,20 @@ class LlmApiPortalAndRelayTests(unittest.TestCase):
                                         data={"key_id": str(key_id)})
         self.assertEqual(revoked_resp.status_code, 200)
         self.assertEqual(self.store.list_api_keys(MEMBER), [])
+
+    def test_muse_lease_is_separate_from_qwen(self):
+        headers = {**self.proxy_only, "Authorization": "Bearer " + self.store.create_api_key(MEMBER, "Test")["key"]}
+        self.assertEqual(self.client.get("/api/muse/v1/models", headers=headers).status_code, 403)
+        self.start_ready_lease("muse", owner=MEMBER, visibility="private")
+        self.assertEqual(self.client.get("/api/strata/v1/models", headers=headers).status_code, 403)
+        secret = self.root / "muse-key"
+        secret.write_text("internal-muse-secret")
+        with patch.dict(llm_api.DEFAULT_SECRETS, {"muse": secret}):
+            result = self.client.post("/api/muse/v1/chat/completions", headers=headers,
+                                      json={"model": "muse-glimmer", "messages": [], "stream": True})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.captured[-1].url.host, "muse")
+        self.assertEqual(self.captured[-1].headers["Authorization"], "Bearer internal-muse-secret")
 
     def test_api_relay_enforces_key_membership_and_lease_visibility(self):
         owner_key = self.store.create_api_key(MEMBER, "Owner")["key"]

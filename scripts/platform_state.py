@@ -24,7 +24,7 @@ API_KEY_PREFIX = "gnv_"
 API_KEY_PATTERN = re.compile(r"gnv_[A-Za-z0-9_-]{43}\Z")
 API_KEY_EXPIRY_DAYS = (7, 30, 90, 365)
 MAX_API_KEYS_PER_MEMBER = 10
-LLM_API_SERVICES = ("strata", "polystrata", "llamacpp")
+LLM_API_SERVICES = ("muse", "strata", "polystrata", "llamacpp")
 
 
 @dataclass(frozen=True)

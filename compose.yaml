@@ -9,5 +9,6 @@ include:
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/llamacpp/compose.yaml
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/studio/compose.yaml
   - ${GNUVIL_GPU_SERVICE_ROOT:-./services}/bitda/compose.yaml
+  - ./services/muse/compose.yaml
   - ./services/strata/compose.yaml
   - ./services/polystrata/compose.yaml

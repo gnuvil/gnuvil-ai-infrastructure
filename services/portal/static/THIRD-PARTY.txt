@@ -32,3 +32,7 @@ SHA-256: slimselect.js 6e1d382e356c70f009a295bf071245865bf33c2b87f2c2e9af38b6451
 Strata v0.2.32 web favicon (strata-logo.svg)
 Source: https://github.com/Niko1221/Strata/blob/5b5df5c206da229f3b68069034b8f85d7eff482b/app/host/public/favicon.svg
 MIT licence: STRATA-LICENSE.txt
+
+Lapilli V100 logo (lapilli-logo.svg)
+Source: https://github.com/darkirt/lapilli-v100/blob/5f754e37a12122bdf0db37418db910295886147b/serve/web/lapilli-logo.svg
+MIT licence: LAPILLI-LICENSE.txt

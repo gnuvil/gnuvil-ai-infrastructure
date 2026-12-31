@@ -24,3 +24,6 @@
 !services/polystrata/
 !services/polystrata/availability.json
 !scripts/llm_api.py
+
+!services/muse/
+!services/muse/availability.json

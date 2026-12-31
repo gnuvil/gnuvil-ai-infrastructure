@@ -31,6 +31,7 @@
           </div>
         </dd>
       </div>
+      {% if api.anthropic_base_url is defined %}
       <div>
         <dt>Anthropic 호환 주소</dt>
         <dd>
@@ -40,6 +41,7 @@
           </div>
         </dd>
       </div>
+      {% endif %}
       <div>
         <dt>지원 엔드포인트</dt>
         <dd class="row">{% for endpoint in api.endpoints %}<code class="code-inline">{{ endpoint }}</code>{% endfor %}</dd>
@@ -73,7 +75,7 @@
     <select id="test-model" data-no-slimselect disabled><option value="">모델을 조회해 주세요</option></select>
     {% if selected.id == 'polystrata' %}
       <button class="btn btn-secondary" data-load disabled>모델 전환</button>
-    {% else %}
+    {% elif selected.id != "muse" %}
       <small class="muted">다른 모델을 선택해 실행하면 모델 로딩에 시간이 걸릴 수 있습니다.</small>
     {% endif %}
     <small class="muted" data-state role="status"></small>

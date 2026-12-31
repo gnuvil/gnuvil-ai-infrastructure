@@ -393,7 +393,7 @@ def transition(project, service, policy, config, *, confirm_stop=False, safe=Fal
         raise ControlRefused("난방은 포털의 GPU 사용권으로만 실행할 수 있습니다.")
     if service in START_BLOCKS:
         raise ControlRefused(START_BLOCKS[service])
-    if service in {"strata", "polystrata"} and (reason := strata_memory_block(service)):
+    if service in {"strata", "polystrata", "muse"} and (reason := strata_memory_block(service)):
         raise ControlRefused(reason)
     with gpu_lock():
         if guard is not None:
@@ -419,7 +419,7 @@ def transition(project, service, policy, config, *, confirm_stop=False, safe=Fal
             if spec["mode"] == "job":
                 run_job(project, service, policy)
             else:
-                start_service(project, spec, {**policy, "ready_timeout_seconds": 600} if service == "polystrata" else policy)
+                start_service(project, spec, {**policy, "ready_timeout_seconds": 600} if service in {"polystrata", "muse"} else policy)
             return True
 
 
