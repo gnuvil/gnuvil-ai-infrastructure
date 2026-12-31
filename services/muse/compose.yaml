@@ -1,0 +1,58 @@
+---
+services:
+  muse:
+    image: gnuvil-ai/muse:5f754e37-cu129-cache1
+    platform: linux/amd64
+    profiles: [muse]
+    restart: "no"
+    pull_policy: never
+    gpus: all
+    init: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:size=512m,nosuid,nodev"]
+    mem_limit: 24g
+    memswap_limit: 24g
+    cpus: 8
+    pids_limit: 512
+    ulimits:
+      memlock: -1
+    environment:
+      HOME: /tmp
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      OMP_NUM_THREADS: "6"
+      MUSE_AFFINE: "0"
+      MUSE_HOST_EMBED: "1"
+      MUSE_HOST_SELECTOR: "0"
+      MUSE_VOLTA_WBUF_MIB: "144"
+      MUSE_VOLTA_OUT_MIB: "72"
+      BASALT_CKD_SYNC: "1"
+    ports: ["127.0.0.1:8094:8094"]
+    volumes:
+      - type: bind
+        source: ./gateway.py
+        target: /opt/gateway/gateway.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/ai-data/muse/model.basalt
+        target: /models/model.basalt
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/gnuvil-ai/muse/api-key
+        target: /run/secrets/muse
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/gnuvil-muse
+        target: /run/gnuvil-muse
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, /usr/bin/python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8094/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 600s
+      retries: 4
