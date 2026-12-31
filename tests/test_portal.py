@@ -982,6 +982,15 @@ class WebTests(unittest.TestCase):
             self.assertEqual(response.text, "data: [DONE]\n\n")
             self.assertTrue(client.is_closed)
 
+    def test_lapilli_service_card(self):
+        self.data["services"]["muse"] = {"state": "stopped"}
+        for path in ("/services", "/services/muse", "/status?view=services&service_id=muse"):
+            response = self.client.get(path, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Lapilli", response.text)
+            self.assertIn("Muse Glimmer 1.5 30B 모델을 실행합니다.", response.text)
+            self.assertIn("/static/lapilli-logo.svg", response.text)
+
     def test_strata_request_available_after_memory_upgrade(self):
         self.data["services"]["strata"] = {"state": "stopped"}
         response = self.client.get("/services/strata", headers=self.headers)
